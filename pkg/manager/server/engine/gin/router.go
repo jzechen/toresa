@@ -29,6 +29,8 @@ func (g *Engine) CreateHandler() http.Handler {
 	material.POST("/refinements", g.triggerRefinement)
 	material.GET("/refinements/:taskID", g.getRefinement)
 	material.GET("/sources/:sourceID", g.getSourceMaterial)
+	material.GET("/sources", g.listSourceMaterials)
+	material.GET("/sources/:sourceID/file", g.getSourceFile)
 	material.GET("/sources/:sourceID/variants", g.listVariants)
 
 	// 素材域：审核页（内网，不设登录）与终审裁决
