@@ -36,5 +36,8 @@ go.work
 .env
 .env.*
 
+# Machine-specific compose overrides (e.g. pin mongo to a locally available image)
+docker-compose.override.yml
+
 # Local data volumes (docker-compose bind mounts)
 /data/
