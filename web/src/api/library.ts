@@ -1,12 +1,14 @@
 /**
- * 素材库端点（票 #33）：
+ * 素材库端点（票 #33、#34）：
  *   GET  /material/sources                源素材分页列表（筛选/分页）
  *   GET  /material/sources/:sourceID/file 源素材文件（缩略图代理，<img> 直引）
  *   POST /material/refinements            批量触发改造（复用端点）
  *   GET  /material/refinements/:taskID    改造进度轮询（复用端点）
+ *   GET  /material/trace/:sourceID        全过程详情聚合（票 #34）
  * DTO 与 pkg/manager/dto/define.go 保持一致。
  */
 import { MATERIAL_BASE, getJSON, postJSON } from './client'
+import { CollectTaskRsp } from './collect'
 
 /** 源素材状态（mdb/items.go）：改造失败停留 refining 并带 refineError */
 export type SourceStatus = 'collected' | 'refining' | 'pending_review'
@@ -101,4 +103,60 @@ export function triggerRefinement(req: TriggerRefinementReq): Promise<TriggerRef
 
 export function getRefinement(taskID: string): Promise<RefinementRsp> {
   return getJSON<RefinementRsp>(`${MATERIAL_BASE}/refinements/${encodeURIComponent(taskID)}`)
+}
+
+/* ---- 全过程详情聚合（票 #34，spec §7.4）---- */
+
+/** 源素材详情版 DTO（含 Caption 与署名义务字段，区别于列表版） */
+export interface SourceMaterialRsp {
+  sourceID: string
+  mediaType: string
+  title: string
+  sourceURL: string
+  foreignLandingURL: string
+  license: string
+  licenseVersion: string
+  licenseURL: string
+  creator: string
+  creatorURL: string
+  attribution: string
+  caption?: string
+  status: SourceStatus
+  refineError?: string
+  collectedAt: string
+}
+
+/** 变体详情：生成参数可追溯（ADR-0003），不含感知指纹字段 */
+export interface AssetRsp {
+  assetID: string
+  sourceID: string
+  taskID: string
+  variantNo: number
+  status: 'pending_review' | 'published' | 'rejected'
+  storageKey: string
+  profile: string
+  model: string
+  prompt: string
+  seed: number
+  score: number
+  rejectReason?: string
+  createdAt: string
+}
+
+/** 全过程详情：源素材 → 采集任务（可 null）→ 改造任务 → 全部变体（含被拒） */
+export interface MaterialTraceRsp {
+  source: SourceMaterialRsp
+  collect: CollectTaskRsp | null
+  refinements: RefinementRsp[]
+  assets: AssetRsp[]
+}
+
+/** 全过程详情：单请求返回该源素材的完整链路（采集→改造→变体→裁决） */
+export function getMaterialTrace(sourceID: string): Promise<MaterialTraceRsp> {
+  return getJSON<MaterialTraceRsp>(`${MATERIAL_BASE}/trace/${encodeURIComponent(sourceID)}`)
+}
+
+/** 变体文件地址（同源代理端点，<img> 直引；被拒变体不可访问该端点） */
+export function assetFileURL(assetID: string): string {
+  return `${MATERIAL_BASE}/assets/${encodeURIComponent(assetID)}/file`
 }

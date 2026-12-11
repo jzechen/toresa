@@ -166,6 +166,22 @@ type ListVariantsReq struct {
 	SourceID string `uri:"sourceID" binding:"required,max=64"`
 }
 
+// GetMaterialTraceReq 查询源素材全过程详情（聚合端点，spec §7.4）。
+type GetMaterialTraceReq struct {
+	SourceID string `uri:"sourceID" binding:"required,max=64"`
+}
+
+// MaterialTraceRsp 源素材全过程详情：单请求覆盖 源素材 → 采集任务 →
+// 改造任务 → 全部变体（含被拒）的完整链路。
+// collect 由 source.task_id 反查，任务缺失时为 null；
+// refinements 为涉及该源素材的全部改造任务（含失败与重试，按创建时间升序）。
+type MaterialTraceRsp struct {
+	Source      *SourceMaterialRsp `json:"source"`
+	Collect     *CollectTaskRsp    `json:"collect"`
+	Refinements []RefinementRsp    `json:"refinements"`
+	Assets      []AssetRsp         `json:"assets"`
+}
+
 // ListVariantsRsp 源素材的变体列表。
 type ListVariantsRsp struct {
 	Assets []AssetRsp `json:"assets"`

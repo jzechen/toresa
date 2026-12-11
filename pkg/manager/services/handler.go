@@ -100,6 +100,10 @@ func (h *Handler) ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*
 	return h.Material.ListVariants(ctx, req)
 }
 
+func (h *Handler) GetMaterialTrace(ctx context.Context, req *dto.GetMaterialTraceReq) (*dto.MaterialTraceRsp, error) {
+	return h.Material.GetMaterialTrace(ctx, req)
+}
+
 func (h *Handler) ListReviewQueue(ctx context.Context, req *dto.GetReviewQueueReq) (*dto.ReviewQueueRsp, error) {
 	return h.Material.ListReviewQueue(ctx, req)
 }

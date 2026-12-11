@@ -123,6 +123,14 @@ func (h *Handler) ensureIndexes() {
 	if err != nil {
 		klog.Fatalf("create source_material collected_at index failed with %v", err)
 	}
+
+	// 全过程详情聚合：反查涉及某源素材的改造任务（source_ids 多键索引）
+	_, err = h.refine.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "source_ids", Value: 1}},
+	})
+	if err != nil {
+		klog.Fatalf("create refine_task source_ids index failed with %v", err)
+	}
 }
 
 // CreateCollectTask 创建采集任务并异步触发执行。

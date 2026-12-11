@@ -4,6 +4,7 @@
  * → 失败素材同参一键重发（重发语义 = 同参 POST /refinements，spec §7.2）。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   ListSourcesReq,
   ListSourcesRsp,
@@ -50,6 +51,7 @@ const STATUS_LABELS: Record<string, string> = {
 }
 
 export default function LibraryPage() {
+  const navigate = useNavigate()
   // 筛选条件（输入态）与生效态（点「查询」后应用）分离，避免边输边刷
   const [filters, setFilters] = useState<ListSourcesReq>({})
   const [list, setList] = useState<ListSourcesRsp>({ total: 0, sources: [] })
@@ -280,7 +282,13 @@ export default function LibraryPage() {
           </thead>
           <tbody>
             {list.sources.map((s) => (
-              <SourceRow key={s.sourceID} source={s} picked={selected.has(s.sourceID)} onToggle={() => toggleSelect(s.sourceID)} />
+              <SourceRow
+                key={s.sourceID}
+                source={s}
+                picked={selected.has(s.sourceID)}
+                onToggle={() => toggleSelect(s.sourceID)}
+                onOpen={() => navigate(`/lib/trace/${encodeURIComponent(s.sourceID)}`)}
+              />
             ))}
             {list.sources.length === 0 && !loading && (
               <tr>
@@ -381,10 +389,12 @@ function SourceRow({
   source,
   picked,
   onToggle,
+  onOpen,
 }: {
   source: SourceMaterialListRsp
   picked: boolean
   onToggle: () => void
+  onOpen: () => void
 }) {
   const label = STATUS_LABELS[source.status] ?? source.status
   const cls = source.status === 'pending_review' ? 'tag ok' : 'tag'
@@ -396,14 +406,24 @@ function SourceRow({
       </td>
       <td>
         <img
-          className="thumb"
+          className="thumb thumb-clickable"
           src={sourceThumbnailURL(source.sourceID)}
           alt={source.title}
           loading="lazy"
+          onClick={onOpen}
         />
       </td>
       <td>
-        <div className="source-title" title={source.title}>
+        <div
+          className="source-title source-title-clickable"
+          title={source.title}
+          onClick={onOpen}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') onOpen()
+          }}
+        >
           {source.title || '（无标题）'}
         </div>
         <div className="dim small">{source.creator}</div>

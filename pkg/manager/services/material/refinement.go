@@ -180,22 +180,8 @@ func (h *Handler) ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*
 	}
 
 	rsp := &dto.ListVariantsRsp{Assets: make([]dto.AssetRsp, 0, len(assets))}
-	for _, a := range assets {
-		rsp.Assets = append(rsp.Assets, dto.AssetRsp{
-			AssetID:      a.Id_,
-			SourceID:     a.SourceID,
-			TaskID:       a.TaskID,
-			VariantNo:    a.VariantNo,
-			Status:       a.Status,
-			StorageKey:   a.StorageKey,
-			Profile:      a.Profile,
-			Model:        a.Model,
-			Prompt:       a.Prompt,
-			Seed:         a.Seed,
-			Score:        a.Score,
-			RejectReason: a.RejectReason,
-			CreatedAt:    a.CreatedAt,
-		})
+	for i := range assets {
+		rsp.Assets = append(rsp.Assets, assetToRsp(&assets[i]))
 	}
 	return rsp, nil
 }

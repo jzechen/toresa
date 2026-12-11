@@ -33,6 +33,8 @@ type Interface interface {
 	GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceFileRsp, error)
 	// ListVariants 查询某源素材产出的全部变体（含完整生成参数）
 	ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*dto.ListVariantsRsp, error)
+	// GetMaterialTrace 源素材全过程详情聚合（源素材/采集任务/改造任务/全部变体）
+	GetMaterialTrace(ctx context.Context, req *dto.GetMaterialTraceReq) (*dto.MaterialTraceRsp, error)
 
 	// ListReviewQueue 审核队列：待审素材与其源素材、Caption、生成参数对照
 	ListReviewQueue(ctx context.Context, req *dto.GetReviewQueueReq) (*dto.ReviewQueueRsp, error)
