@@ -134,6 +134,16 @@ type CollectTask struct {
 	UpdatedAt  time.Time `bson:"updated_at"`
 }
 
+// AdminAccount 管理端管理员账号（ADR-0006）：settings 集合中 `_id` 固定为
+// "admin" 的单文档；密码只存 bcrypt 哈希，首启无账号时从 yaml/env 引导初始化。
+type AdminAccount struct {
+	Id_          string    `bson:"_id"` // 恒为 "admin"
+	Username     string    `bson:"username"`
+	PasswordHash string    `bson:"password_hash"`
+	CreatedAt    time.Time `bson:"created_at"`
+	UpdatedAt    time.Time `bson:"updated_at"`
+}
+
 type Account struct {
 	Id_      string `bson:"_id"`
 	Password string `bson:"password"`
