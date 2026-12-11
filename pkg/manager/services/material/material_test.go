@@ -859,6 +859,37 @@ func TestRefinementCaptionFailure(t *testing.T) {
 	require.Empty(t, src["caption"], "no caption should be persisted on failure")
 }
 
+// TestRefinementTaskRecordedWhenTriggerFails 任务先入库再置状态：全部源素材
+// 不可改造导致触发失败时，任务记录已存在且为 failed（不会留下"改造中"的
+// 源素材却查不到任务的中间态）。
+func TestRefinementTaskRecordedWhenTriggerFails(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	raw, err := json.Marshal(map[string]interface{}{
+		"sourceIDs":       []string{"no-such-source"},
+		"captionProfile":  "vlm-caption",
+		"generateProfile": "image-gen",
+		"variantCount":    4,
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/v1/collector/manager/material/refinements", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+
+	// 任务已入库且被置为 failed，错误原因可查
+	coll, err := mgo.GetCollection("toresa_test", mdb.RefineTaskCollection)
+	require.NoError(t, err)
+	var task mdb.RefineTask
+	require.NoError(t, coll.FindOne(context.Background(), bson.D{}).Decode(&task))
+	require.Equal(t, mdb.RefineTaskFailed, task.Status)
+	require.NotEmpty(t, task.Error)
+}
+
 // TestRefinementValidation 触发改造的参数校验：
 // 未配置的 profile、不存在的源素材均被拒绝。
 func TestRefinementValidation(t *testing.T) {

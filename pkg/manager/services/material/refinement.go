@@ -58,6 +58,12 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 		UpdatedAt:       now,
 	}
 
+	// 任务先入库再置状态：置状态失败时任务已有记录可置为 failed，
+	// 不会出现源素材停在"改造中"却查不到任务的中间态
+	if _, err := h.refine.InsertOne(ctx, task); err != nil {
+		return nil, fmt.Errorf("insert refine task failed with %w", err)
+	}
+
 	// 逐条置为"改造中"：已采集可改造，改造失败的可重试；其余状态跳过。
 	// 不用事务（本地部署常为单机 mongod），跳过/缺失的源素材保持原状态。
 	var missing []string
@@ -72,7 +78,9 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 				{Key: "updated_at", Value: now},
 			}}})
 		if err != nil {
-			return nil, fmt.Errorf("mark source material refining failed with %w", err)
+			err = fmt.Errorf("mark source material refining failed with %w", err)
+			h.failTaskBeforeRun(task, err)
+			return nil, err
 		}
 		if res.MatchedCount == 0 {
 			missing = append(missing, id)
@@ -80,15 +88,12 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 	}
 	if len(missing) == len(req.SourceIDs) {
 		// 全部不可改造：不存在或已待审/已上架
-		klog.InfoS("no source materials eligible for refinement", "missing", missing)
+		err := fmt.Errorf("no source materials eligible for refinement: %v", missing)
+		h.failTaskBeforeRun(task, err)
 		return nil, errcode.NotFound
 	}
 	if len(missing) > 0 {
 		klog.InfoS("some source materials skipped for refinement", "missing", missing)
-	}
-
-	if _, err := h.refine.InsertOne(ctx, task); err != nil {
-		return nil, fmt.Errorf("insert refine task failed with %w", err)
 	}
 
 	// 异步执行：任务进度通过 GetRefinement 轮询
@@ -463,6 +468,15 @@ func (h *Handler) updateRefineProgress(taskID string, done, succeeded, failed in
 		}},
 	})
 	return err
+}
+
+// failTaskBeforeRun 任务已入库但尚未开始执行时的失败收尾：
+// 任务置为 failed 并记录原因，避免留下永远 pending 的任务。
+func (h *Handler) failTaskBeforeRun(task mdb.RefineTask, cause error) {
+	klog.ErrorS(cause, "refine task failed before run", "taskID", task.Id_)
+	if err := h.updateRefineStatus(task.Id_, mdb.RefineTaskFailed, cause.Error()); err != nil {
+		klog.ErrorS(err, "mark refine task failed failed", "taskID", task.Id_)
+	}
 }
 
 // failRefinement 整个改造任务失败（如存储不可用）：置为 failed 并记录错误。
