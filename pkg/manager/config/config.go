@@ -22,11 +22,12 @@ import (
 
 type CollectorManager struct {
 	OriginConf *viper.Viper
-	Server     ServerConfig    `yaml:"server"`
-	Mongo      MongoConfig     `yaml:"mongo"`
-	Scraper    ScrapeConfig    `yaml:"scraper"`
-	Drive      DriveConfig     `yaml:"drive"`
-	Openverse  OpenverseConfig `yaml:"openverse"`
+	Server     ServerConfig     `yaml:"server"`
+	Mongo      MongoConfig      `yaml:"mongo"`
+	Scraper    ScrapeConfig     `yaml:"scraper"`
+	Drive      DriveConfig      `yaml:"drive"`
+	Openverse  OpenverseConfig  `yaml:"openverse"`
+	Generation GenerationConfig `yaml:"generation"`
 }
 
 type ServerConfig struct {
