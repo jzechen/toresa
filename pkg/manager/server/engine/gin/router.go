@@ -40,6 +40,11 @@ func (g *Engine) CreateHandler() http.Handler {
 	material.GET("/review", g.reviewPage)
 	material.POST("/assets/:assetID/decision", g.decideAsset)
 
+	// 素材域：终审队列（管理端能力，ADR-0006 挂 JWT；HTML 审核页下线前的并行入口）
+	materialAuthed := material.Group("")
+	materialAuthed.Use(middleware.JWTAuth())
+	materialAuthed.GET("/review-queue", g.listReviewQueue)
+
 	// 素材域：上架浏览与下载
 	material.GET("/assets", g.browseAssets)
 	material.GET("/assets/:assetID/file", g.getAssetFile)
