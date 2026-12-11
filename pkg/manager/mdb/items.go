@@ -61,6 +61,7 @@ type SourceMaterial struct {
 	Keyword           string    `bson:"keyword"`    // 采集关键词
 	Title             string    `bson:"title"`
 	SourceURL         string    `bson:"source_url"`          // 原图 URL（源站 CDN），唯一
+	Thumbnail         string    `bson:"thumbnail"`           // 缩略图 URL（源站/聚合 API 提供，可空）
 	ForeignLandingURL string    `bson:"foreign_landing_url"` // 源站落地页，署名指向
 	License           string    `bson:"license"`
 	LicenseVersion    string    `bson:"license_version"`

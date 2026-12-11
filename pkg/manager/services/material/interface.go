@@ -27,6 +27,10 @@ type Interface interface {
 	GetRefinement(ctx context.Context, req *dto.GetRefinementReq) (*dto.RefinementRsp, error)
 	// GetSourceMaterial 查询单条源素材（含 Caption 与改造状态）
 	GetSourceMaterial(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceMaterialRsp, error)
+	// ListSourceMaterials 源素材分页列表（素材库页数据源，按任务/状态/关键词/媒体类型筛选）
+	ListSourceMaterials(ctx context.Context, req *dto.ListSourceMaterialsReq) (*dto.ListSourceMaterialsRsp, error)
+	// GetSourceMaterialFile 读取源素材文件（缩略图/原图代理）
+	GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceFileRsp, error)
 	// ListVariants 查询某源素材产出的全部变体（含完整生成参数）
 	ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*dto.ListVariantsRsp, error)
 
