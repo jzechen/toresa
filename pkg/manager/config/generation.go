@@ -9,10 +9,11 @@ package config
 
 import "fmt"
 
-// Provider Profile 类型（ADR-0002：OpenAI 兼容协议主干；score 类型由初筛票扩展）
+// Provider Profile 类型（ADR-0002：OpenAI 兼容协议主干，非标协议走 Adapter）
 const (
 	ProviderTypeCaption  = "caption"  // 视觉理解：源素材特征描述
 	ProviderTypeGenerate = "generate" // 图片生成：变体产出
+	ProviderTypeScore    = "score"    // 美学评分：初筛自动淘汰低分变体
 )
 
 // ProviderProfile 生成配置（Provider Profile）：指向某个生成服务的连接配置
@@ -30,9 +31,23 @@ type ProviderProfile struct {
 	Model string `yaml:"model"`
 }
 
-// GenerationConfig 生成配置段：多个 Provider Profile 的集合。
+// ScreeningConfig 初筛配置：变体进入待审队列前的自动评分与感知指纹去重。
+// profile 未配置时初筛整体关闭（改造产物全部直接进入待审，保持既有行为）。
+type ScreeningConfig struct {
+	// Profile score 类 profile 名；为空表示不启用初筛
+	Profile string `yaml:"profile"`
+	// AestheticThreshold 美学阈值：评分低于该值的变体自动淘汰；
+	// 0 表示不按分数淘汰（评分仍持久化，供终审对照）
+	AestheticThreshold float64 `yaml:"aestheticThreshold"`
+	// DedupDistance 感知指纹判重距离（汉明距离 ≤ 该值判为雷同并淘汰）；
+	// 0 表示仅完全相同的指纹判重
+	DedupDistance int `yaml:"dedupDistance"`
+}
+
+// GenerationConfig 生成配置段：多个 Provider Profile 的集合与初筛配置。
 type GenerationConfig struct {
-	Profiles []ProviderProfile `yaml:"profiles"`
+	Profiles  []ProviderProfile `yaml:"profiles"`
+	Screening ScreeningConfig   `yaml:"screening"`
 }
 
 // Profile 按 profile 名与期望类型查找配置；名字不存在或类型不匹配均为配置错误。
