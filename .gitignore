@@ -19,3 +19,22 @@
 
 # Go workspace file
 go.work
+
+# Build output
+/bin/
+/build/
+
+# IDE
+.idea/
+
+# Claude Code local state (per-user settings & agent worktrees)
+.claude/settings.local.json
+.claude/worktrees/
+
+# Local secrets & config overrides (config.yaml itself only holds placeholders)
+*.local.yaml
+.env
+.env.*
+
+# Local data volumes (docker-compose bind mounts)
+/data/

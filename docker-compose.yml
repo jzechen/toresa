@@ -1,0 +1,61 @@
+# 本地开发环境自启动：MongoDB（元数据）+ MinIO（素材文件，ADR-0004）
+#
+# 用法：
+#   docker compose up -d
+#
+# 连接参数与 cmd/manager/config.yaml 默认值一致：
+#   mongo:  mongodb://root:root@127.0.0.1:27017   （config.yaml 中的 172.17.0.1 是 docker 网桥地址，二者等价）
+#   minio:  127.0.0.1:9000  控制台 http://127.0.0.1:9001  （minioadmin/minioadmin）
+# minio-init 会自动创建 toresa 桶，manager 启动即用。
+
+services:
+  mongo:
+    image: mongo:7.0.0
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: root
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "-u", "root", "-p", "root", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    # MinIO 社区版镜像已归档（dl.min.io 已下线 410），此为可用的历史版本；
+    # 拉取失败时可用官方任一 RELEASE.* 替代，或自建静态二进制镜像（见 ADR-0004 相关测试）
+    image: minio/minio:RELEASE.2024-01-16T16-07-38Z
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 minioadmin minioadmin &&
+      mc mb --ignore-existing local/toresa &&
+      echo 'bucket toresa ready'"
+
+volumes:
+  mongo-data:
+  minio-data:
