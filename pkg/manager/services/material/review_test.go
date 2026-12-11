@@ -154,6 +154,78 @@ func TestDownloadPublishedAssetWithAttribution(t *testing.T) {
 	require.Equal(t, sm.License, rec.Header().Get("X-License"))
 }
 
+// TestReviewPageGrid 覆盖：审核页（Go template，内网无登录）以网格展示
+// 待审素材及其源素材、Caption、生成参数对照，并含一键通过/淘汰的表单按钮。
+func TestReviewPageGrid(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	_, assetIDs := refineOneSource(t, h, mgo, "sunset")
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/review", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Header().Get("Content-Type"), "text/html")
+	body := rec.Body.String()
+
+	for _, assetID := range assetIDs {
+		// 每个待审素材一张卡片，图片经文件端点加载
+		require.Contains(t, body, assetID)
+		require.Contains(t, body, "/v1/collector/manager/material/assets/"+assetID+"/file")
+		// 一键通过/淘汰按钮（表单 POST）
+		require.Contains(t, body, "/v1/collector/manager/material/assets/"+assetID+"/decision")
+		require.Contains(t, body, `value="publish"`)
+		require.Contains(t, body, `value="reject"`)
+	}
+
+	// 源素材 / Caption / 生成参数对照出现在页面
+	require.Contains(t, body, "A watercolor painting of a golden retriever running in a sunny meadow.", "caption 对照")
+	require.Contains(t, body, "image-gen", "生成 profile")
+	require.Contains(t, body, "wanx-v1", "生成模型")
+	require.Contains(t, body, "by", "license")
+	require.Contains(t, body, "flickr", "来源落地页可追溯")
+	require.Contains(t, body, "live.staticflickr.com", "源素材原图 URL")
+}
+
+// TestReviewPageEmpty 无待审素材时审核页正常渲染空态。
+func TestReviewPageEmpty(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, _ := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/review", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "暂无")
+}
+
+// TestAssetFileEndpoint 文件端点返回落库对象本体；不存在素材 404。
+func TestAssetFileEndpoint(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	_, assetIDs := refineOneSource(t, h, mgo, "lake")
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/assets/"+assetIDs[0]+"/file", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, testPNG(t), rec.Body.Bytes())
+	require.Contains(t, rec.Header().Get("Content-Type"), "image/png")
+
+	req = httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/assets/no-such/file", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+}
+
 func browseAssetIDs(browse map[string]interface{}) []string {
 	var ids []string
 	if assets, ok := browse["assets"].([]interface{}); ok {

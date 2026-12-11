@@ -21,6 +21,80 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
+// assetWithScore 在 Asset 之上容忍可选的初筛评分字段
+//（初筛票提供 score 时存在；缺省为空，审核页不渲染评分行）。
+type assetWithScore struct {
+	mdb.Asset `bson:",inline"`
+	Score     *float64 `bson:"score,omitempty"`
+}
+
+// ListReviewQueue 审核队列：待审素材与其源素材、Caption、生成参数对照。
+func (h *Handler) ListReviewQueue(ctx context.Context, req *dto.GetReviewQueueReq) (*dto.ReviewQueueRsp, error) {
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+
+	filter := bson.D{{Key: "status", Value: mdb.AssetPendingReview}}
+	total, err := h.asset.CountDocuments(ctx, filter)
+	if err != nil {
+		return nil, fmt.Errorf("count pending assets failed with %w", err)
+	}
+
+	opts := options.Find().
+		SetSort(bson.D{{Key: "created_at", Value: 1}}).
+		SetLimit(int64(limit))
+	cur, err := h.asset.Find(ctx, filter, opts)
+	if err != nil {
+		return nil, fmt.Errorf("find pending assets failed with %w", err)
+	}
+	var assets []assetWithScore
+	if err := cur.All(ctx, &assets); err != nil {
+		return nil, fmt.Errorf("decode assets failed with %w", err)
+	}
+
+	sources, err := h.loadSources(ctx, stripScores(assets))
+	if err != nil {
+		return nil, err
+	}
+
+	rsp := &dto.ReviewQueueRsp{Total: int32(total), Items: make([]dto.ReviewItemRsp, 0, len(assets))}
+	for _, a := range assets {
+		sm := sources[a.SourceID]
+		rsp.Items = append(rsp.Items, dto.ReviewItemRsp{
+			AssetID:   a.Id_,
+			SourceID:  a.SourceID,
+			VariantNo: a.VariantNo,
+			MediaType: a.MediaType,
+			Status:    a.Status,
+			Profile:   a.Profile,
+			Model:     a.Model,
+			Prompt:    a.Prompt,
+			Seed:      a.Seed,
+			Score:     a.Score,
+			CreatedAt: a.CreatedAt,
+
+			Caption:           sm.Caption,
+			SourceTitle:       sm.Title,
+			SourceURL:         sm.SourceURL,
+			SourceCreator:     sm.Creator,
+			SourceLicense:     sm.License,
+			Attribution:       sm.Attribution,
+			ForeignLandingURL: sm.ForeignLandingURL,
+		})
+	}
+	return rsp, nil
+}
+
+// stripScores 把带评分的素材列表降为普通素材列表（供 loadSources 取源素材）。
+func stripScores(assets []assetWithScore) []mdb.Asset {
+	out := make([]mdb.Asset, 0, len(assets))
+	for _, a := range assets {
+		out = append(out, a.Asset)
+	}
+	return out
+}
+
 // DecideAsset 终审裁决：仅"待审"素材可裁决，通过 → 上架，淘汰 → 淘汰
 //（保留记录，不对外可见）。重复裁决或对已裁决素材再裁决报冲突。
 func (h *Handler) DecideAsset(ctx context.Context, req *dto.DecideAssetReq) (*dto.NullRsp, error) {

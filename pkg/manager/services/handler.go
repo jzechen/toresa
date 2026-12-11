@@ -65,6 +65,10 @@ func (h *Handler) ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*
 	return h.Material.ListVariants(ctx, req)
 }
 
+func (h *Handler) ListReviewQueue(ctx context.Context, req *dto.GetReviewQueueReq) (*dto.ReviewQueueRsp, error) {
+	return h.Material.ListReviewQueue(ctx, req)
+}
+
 func (h *Handler) DecideAsset(ctx context.Context, req *dto.DecideAssetReq) (*dto.NullRsp, error) {
 	return h.Material.DecideAsset(ctx, req)
 }

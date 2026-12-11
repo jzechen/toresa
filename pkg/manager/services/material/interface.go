@@ -30,6 +30,8 @@ type Interface interface {
 	// ListVariants 查询某源素材产出的全部变体（含完整生成参数）
 	ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*dto.ListVariantsRsp, error)
 
+	// ListReviewQueue 审核队列：待审素材与其源素材、Caption、生成参数对照
+	ListReviewQueue(ctx context.Context, req *dto.GetReviewQueueReq) (*dto.ReviewQueueRsp, error)
 	// DecideAsset 终审裁决：通过（上架）或淘汰
 	DecideAsset(ctx context.Context, req *dto.DecideAssetReq) (*dto.NullRsp, error)
 	// BrowseAssets 浏览已上架素材（含许可证与署名信息）
