@@ -39,6 +39,9 @@ type ServerConfig struct {
 	Limit          int           `yaml:"limit"`
 	Burst          int           `yaml:"burst"`
 	RequestTimeout time.Duration `yaml:"requestTimeout"`
+	// CORSOrigins 跨域白名单：为空时不启用 CORS（生产同源托管）；
+	// 开发期配置 vite dev 来源（如 http://localhost:5173）
+	CORSOrigins []string `yaml:"corsOrigins"`
 }
 
 type MongoConfig struct {
