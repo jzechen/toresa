@@ -1,7 +1,7 @@
 /**
  * 终审队列与裁决端点（spec §7.3）：
  *   GET  /material/review-queue?limit=100   待审队列（管理端，挂 JWT）
- *   POST /material/assets/:assetID/decision publish/reject 一键裁决（现有端点沿用）
+ *   POST /material/assets/:assetID/decision publish/reject 一键裁决（管理端，挂 JWT）
  * DTO 与 pkg/manager/dto/define.go 的 ReviewItemRsp / ReviewQueueRsp 保持一致。
  */
 import { MATERIAL_BASE, getJSON, postJSON } from './client'

@@ -188,17 +188,15 @@ func TestReviewQueueAdvancesAfterDecision(t *testing.T) {
 
 	sourceID, assetIDs := refineOneSource(t, h, mgo, "lake")
 
-	// 一键通过：待审 → 上架
-	doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/assets/"+assetIDs[0]+"/decision",
-		map[string]interface{}{"decision": "publish"})
+	// 一键通过：待审 → 上架（裁决端点挂 JWT，票 #39）
+	require.Equal(t, http.StatusOK, postDecision(t, h, token, assetIDs[0], "publish", "json"))
 
 	data := authedQueueGET(t, h, token, "")
 	require.Equal(t, float64(3), data["total"], "上架后队列前进")
 	require.NotContains(t, queueItemIDs(data), assetIDs[0])
 
 	// 一键淘汰：待审 → 淘汰（保留记录，不对外可见）
-	doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/assets/"+assetIDs[1]+"/decision",
-		map[string]interface{}{"decision": "reject"})
+	require.Equal(t, http.StatusOK, postDecision(t, h, token, assetIDs[1], "reject", "json"))
 
 	data = authedQueueGET(t, h, token, "")
 	require.Equal(t, float64(2), data["total"])
