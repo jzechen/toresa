@@ -1,16 +1,8 @@
-import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
 
-// https://vite.dev/config/
+// 开发期跨域不走 proxy：manager 的 CORS 中间件已放行 http://localhost:5173
+// （cmd/manager/config.yaml server.corsOrigins），前端直连 API_BASE。
 export default defineConfig({
   plugins: [react()],
-  server: {
-    // 开发期把 API 请求代理到本机 manager（9302），生产由 manager 同源托管
-    proxy: {
-      '/v1/collector/manager': {
-        target: 'http://localhost:9302',
-        changeOrigin: true,
-      },
-    },
-  },
 })
