@@ -1,0 +1,251 @@
+/**
+ * @Time: 2026/12/11 15:10
+ * @Author: jzechen
+ * @File: generation.go
+ * @Software: GoLand toresa
+ */
+
+package generation
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/jzechen/toresa/pkg/manager/config"
+	"k8s.io/klog/v2"
+)
+
+// ProviderProfile 生成配置（Provider Profile），别名自 config 包。
+type ProviderProfile = config.ProviderProfile
+
+// 请求默认值
+const (
+	DefaultTimeout = 5 * time.Minute
+)
+
+// Interface 生成客户端接缝（缝隙 B，ADR-0002：OpenAI 兼容协议主干）。
+// 实现按 Provider Profile 构造请求，可被假服务端（httptest）替换。
+type Interface interface {
+	// Caption 调用视觉理解模型生成源素材的特征描述（Caption）
+	Caption(ctx context.Context, req *CaptionRequest) (string, error)
+	// GenerateImage 以固定 seed 调用图片生成服务，产出一张变体图片
+	GenerateImage(ctx context.Context, req *GenerateRequest) (*GeneratedImage, error)
+}
+
+// CaptionRequest 特征描述请求。
+type CaptionRequest struct {
+	// ImageURL 源素材原图 URL（源站 CDN）
+	ImageURL string
+	// Prompt 特征描述指令
+	Prompt string
+}
+
+// GenerateRequest 图片生成请求。
+type GenerateRequest struct {
+	// Prompt 由 Caption 驱动的生成提示词
+	Prompt string
+	// Seed 随机种子，保证产物可追溯可复现（ADR-0003）
+	Seed int64
+	// Size 生成尺寸，如 1024x1024；空则用服务端默认
+	Size string
+}
+
+// GeneratedImage 生成的图片。
+type GeneratedImage struct {
+	// Data 图片字节
+	Data []byte
+	// Seed 本次生成实际使用的种子（响应未回传时等于请求值）
+	Seed int64
+	// URL 生成服务的临时 URL（b64 响应时为空）
+	URL string
+}
+
+// Client OpenAI 兼容协议生成客户端。
+type Client struct {
+	profile ProviderProfile
+	http    *http.Client
+}
+
+var _ Interface = (*Client)(nil)
+
+// NewClient 按 profile 构造 OpenAI 兼容客户端。
+func NewClient(profile ProviderProfile) *Client {
+	return &Client{
+		profile: profile,
+		http:    &http.Client{Timeout: DefaultTimeout},
+	}
+}
+
+// chatRequest/chatResponse 仅覆盖 OpenAI Chat Completions 的最小子集。
+type chatRequest struct {
+	Model    string        `json:"model"`
+	Messages []chatMessage `json:"messages"`
+}
+
+type chatMessage struct {
+	Role    string                   `json:"role"`
+	Content []map[string]interface{} `json:"content"`
+}
+
+type chatResponse struct {
+	Choices []struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+}
+
+// Caption 实现见接口注释：user 消息携带 text + image_url 两个内容块。
+func (c *Client) Caption(ctx context.Context, req *CaptionRequest) (string, error) {
+	body := chatRequest{
+		Model: c.profile.Model,
+		Messages: []chatMessage{{
+			Role: "user",
+			Content: []map[string]interface{}{
+				{"type": "text", "text": req.Prompt},
+				{"type": "image_url", "image_url": map[string]string{"url": req.ImageURL}},
+			},
+		}},
+	}
+
+	raw, err := c.post(ctx, "/chat/completions", body)
+	if err != nil {
+		return "", fmt.Errorf("caption request failed with %w", err)
+	}
+
+	var rsp chatResponse
+	if err := json.Unmarshal(raw, &rsp); err != nil {
+		return "", fmt.Errorf("decode caption response failed with %w", err)
+	}
+	if len(rsp.Choices) == 0 {
+		return "", fmt.Errorf("caption response has no choices")
+	}
+	return rsp.Choices[0].Message.Content, nil
+}
+
+// imageRequest 仅覆盖 OpenAI Images API 的最小子集；seed 为大量 OpenAI 兼容
+// 网关（DashScope/SiliconFlow 等）共用的扩展参数，保证产物可复现（ADR-0003）。
+type imageRequest struct {
+	Model          string `json:"model"`
+	Prompt         string `json:"prompt"`
+	N              int    `json:"n"`
+	Seed           int64  `json:"seed"`
+	Size           string `json:"size,omitempty"`
+	ResponseFormat string `json:"response_format,omitempty"`
+}
+
+type imageResponse struct {
+	Data []struct {
+		B64JSON string `json:"b64_json"`
+		URL     string `json:"url"`
+	} `json:"data"`
+}
+
+// GenerateImage 实现见接口注释：单图请求（n=1），seed 随请求下发。
+func (c *Client) GenerateImage(ctx context.Context, req *GenerateRequest) (*GeneratedImage, error) {
+	body := imageRequest{
+		Model:          c.profile.Model,
+		Prompt:         req.Prompt,
+		N:              1,
+		Seed:           req.Seed,
+		Size:           req.Size,
+		ResponseFormat: "b64_json",
+	}
+
+	raw, err := c.post(ctx, "/images/generations", body)
+	if err != nil {
+		return nil, fmt.Errorf("generate image request failed with %w", err)
+	}
+
+	var rsp imageResponse
+	if err := json.Unmarshal(raw, &rsp); err != nil {
+		return nil, fmt.Errorf("decode generate response failed with %w", err)
+	}
+	if len(rsp.Data) == 0 {
+		return nil, fmt.Errorf("generate response has no data")
+	}
+
+	item := rsp.Data[0]
+	img := &GeneratedImage{Seed: req.Seed, URL: item.URL}
+	switch {
+	case item.B64JSON != "":
+		data, err := base64.StdEncoding.DecodeString(item.B64JSON)
+		if err != nil {
+			return nil, fmt.Errorf("decode b64 image failed with %w", err)
+		}
+		img.Data = data
+	case item.URL != "":
+		data, err := c.download(ctx, item.URL)
+		if err != nil {
+			return nil, fmt.Errorf("download generated image failed with %w", err)
+		}
+		img.Data = data
+	default:
+		return nil, fmt.Errorf("generate response item has neither b64_json nor url")
+	}
+	return img, nil
+}
+
+// post 发送 JSON 请求并返回 2xx 响应体。
+func (c *Client) post(ctx context.Context, path string, body interface{}) ([]byte, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("marshal request failed with %w", err)
+	}
+
+	url := c.profile.BaseURL + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.profile.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.profile.APIKey)
+	}
+
+	klog.V(4).InfoS("generation request", "url", url, "model", c.profile.Model)
+	rsp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer rsp.Body.Close()
+
+	data, err := io.ReadAll(rsp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
+		return nil, fmt.Errorf("provider returned %d: %s", rsp.StatusCode, truncate(string(data), 512))
+	}
+	return data, nil
+}
+
+// download 拉取生成服务返回的临时图片 URL。
+func (c *Client) download(ctx context.Context, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	rsp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
+		return nil, fmt.Errorf("download returned %d", rsp.StatusCode)
+	}
+	return io.ReadAll(rsp.Body)
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
