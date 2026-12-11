@@ -30,8 +30,9 @@ var reviewTemplate = template.Must(
 // reviewItemView 审核页单张卡片：待审素材对照信息 + 路由层补全的链接。
 type reviewItemView struct {
 	dto.ReviewItemRsp
-	ImageURL    string // 变体图片（文件端点）
-	DecisionURL string // 一键通过/淘汰的表单提交地址
+	ImageURL    string  // 变体图片（文件端点）
+	DecisionURL string  // 一键通过/淘汰的表单提交地址
+	ScoreValue  float64 // 初筛评分（Score 解引用；模板以 Score 的 nil 判断是否渲染）
 }
 
 // reviewPageData 审核页模板数据。
@@ -55,11 +56,15 @@ func (g *Engine) reviewPage(ctx *gin.Context) {
 
 	data := reviewPageData{Title: "素材终审", Items: make([]reviewItemView, 0, len(rsp.Items))}
 	for _, it := range rsp.Items {
-		data.Items = append(data.Items, reviewItemView{
+		view := reviewItemView{
 			ReviewItemRsp: it,
 			ImageURL:      "/v1/collector/manager/material/assets/" + it.AssetID + "/file",
 			DecisionURL:   "/v1/collector/manager/material/assets/" + it.AssetID + "/decision",
-		})
+		}
+		if it.Score != nil {
+			view.ScoreValue = *it.Score // 解引用渲染，真实的 0.0 评分也能显示
+		}
+		data.Items = append(data.Items, view)
 	}
 	ctx.HTML(http.StatusOK, "review.html", data)
 }

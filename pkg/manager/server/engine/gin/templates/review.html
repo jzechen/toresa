@@ -34,7 +34,7 @@
 {{range .Items}}
   <div class="card">
     <img class="variant" src="{{.ImageURL}}" alt="变体 #{{.VariantNo}}">
-    <h3>变体 #{{.VariantNo}}{{if .Score}} · 初筛评分 {{.Score}}{{end}}</h3>
+    <h3>变体 #{{.VariantNo}}{{if ne .Score nil}} · 初筛评分 {{.ScoreValue}}{{end}}</h3>
     <table>
       <tr><td class="label">Caption</td><td>{{.Caption}}</td></tr>
       <tr><td class="label">提示词</td><td>{{.Prompt}}</td></tr>

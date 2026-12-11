@@ -181,6 +181,9 @@ func TestReviewPageGrid(t *testing.T) {
 		require.Contains(t, body, `value="reject"`)
 	}
 
+	// 评分徽章：未启用初筛时分数为 0.0（非 nil），真实的 0 分也要渲染出来
+	require.Contains(t, body, "初筛评分 0", "a genuine 0.0 score should still render the badge")
+
 	// 源素材 / Caption / 生成参数对照出现在页面
 	require.Contains(t, body, "A watercolor painting of a golden retriever running in a sunny meadow.", "caption 对照")
 	require.Contains(t, body, "image-gen", "生成 profile")
