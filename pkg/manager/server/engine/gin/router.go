@@ -24,6 +24,12 @@ func (g *Engine) CreateHandler() http.Handler {
 	material.POST("/collections", g.createCollectTask)
 	material.GET("/collections/:taskID", g.getCollectTask)
 
+	// 素材域：改造（Caption → 再生成）
+	material.POST("/refinements", g.triggerRefinement)
+	material.GET("/refinements/:taskID", g.getRefinement)
+	material.GET("/sources/:sourceID", g.getSourceMaterial)
+	material.GET("/sources/:sourceID/variants", g.listVariants)
+
 	// TODO: add router handle here
 
 	return g
@@ -63,4 +69,44 @@ func (g *Engine) getCollectTask(ctx *gin.Context) {
 	klog.V(4).InfoS("material/getCollectTask", "req", req)
 	rsp, err := g.services.GetCollectTask(ctx.Request.Context(), &req)
 	response.JsonResponse(ctx, "material/getCollectTask", rsp, err)
+}
+
+func (g *Engine) triggerRefinement(ctx *gin.Context) {
+	req := dto.TriggerRefinementReq{}
+	err := ctx.ShouldBind(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "material/triggerRefinement", "validate", err)
+
+	klog.V(4).InfoS("material/triggerRefinement", "req", req)
+	rsp, err := g.services.TriggerRefinement(ctx.Request.Context(), &req)
+	response.JsonResponse(ctx, "material/triggerRefinement", rsp, err)
+}
+
+func (g *Engine) getRefinement(ctx *gin.Context) {
+	req := dto.GetRefinementReq{}
+	err := ctx.ShouldBindUri(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "material/getRefinement", "validate", err)
+
+	klog.V(4).InfoS("material/getRefinement", "req", req)
+	rsp, err := g.services.GetRefinement(ctx.Request.Context(), &req)
+	response.JsonResponse(ctx, "material/getRefinement", rsp, err)
+}
+
+func (g *Engine) getSourceMaterial(ctx *gin.Context) {
+	req := dto.GetSourceMaterialReq{}
+	err := ctx.ShouldBindUri(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "material/getSourceMaterial", "validate", err)
+
+	klog.V(4).InfoS("material/getSourceMaterial", "req", req)
+	rsp, err := g.services.GetSourceMaterial(ctx.Request.Context(), &req)
+	response.JsonResponse(ctx, "material/getSourceMaterial", rsp, err)
+}
+
+func (g *Engine) listVariants(ctx *gin.Context) {
+	req := dto.ListVariantsReq{}
+	err := ctx.ShouldBindUri(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "material/listVariants", "validate", err)
+
+	klog.V(4).InfoS("material/listVariants", "req", req)
+	rsp, err := g.services.ListVariants(ctx.Request.Context(), &req)
+	response.JsonResponse(ctx, "material/listVariants", rsp, err)
 }

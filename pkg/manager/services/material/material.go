@@ -18,6 +18,7 @@ import (
 	"github.com/jzechen/toresa/pkg/manager/dto"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	"github.com/jzechen/toresa/pkg/manager/openverse"
+	"github.com/jzechen/toresa/pkg/manager/storage"
 	"github.com/jzechen/toresa/pkg/manager/utils/errcode"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -31,8 +32,11 @@ import (
 type Handler struct {
 	conf   *config.CollectorManager
 	client *openverse.Client
+	store  *storage.Client   // 对象存储（MinIO），未配置时为 nil
 	source *mongo.Collection // 源素材集合
 	task   *mongo.Collection // 采集任务集合
+	refine *mongo.Collection // 改造任务集合
+	asset  *mongo.Collection // 素材（变体）集合
 }
 
 // NewMaterialHandler 构造素材域服务，集合与索引在构造期初始化
@@ -46,6 +50,22 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 	if err != nil {
 		klog.Fatal(err)
 	}
+	refine, err := mongo.GetCollection(cfg.Mongo.Database, mdb.RefineTaskCollection)
+	if err != nil {
+		klog.Fatal(err)
+	}
+	asset, err := mongo.GetCollection(cfg.Mongo.Database, mdb.AssetCollection)
+	if err != nil {
+		klog.Fatal(err)
+	}
+
+	var store *storage.Client
+	if cfg.Storage.Endpoint != "" {
+		store, err = storage.NewClient(&cfg.Storage)
+		if err != nil {
+			klog.Fatalf("create storage client failed with %v", err)
+		}
+	}
 
 	h := &Handler{
 		conf: cfg,
@@ -55,8 +75,11 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 			ClientSecret:    cfg.Openverse.ClientSecret,
 			RequestInterval: cfg.Openverse.RequestInterval,
 		}),
+		store:  store,
 		source: source,
 		task:   task,
+		refine: refine,
+		asset:  asset,
 	}
 	h.ensureIndexes()
 	return h
@@ -189,6 +212,7 @@ func (h *Handler) saveSourceMaterial(ctx context.Context, task mdb.CollectTask, 
 		Height:            int32(item.Height),
 		Status:            mdb.SourceMaterialCollected,
 		CollectedAt:       time.Now(),
+		UpdatedAt:         time.Now(),
 	}
 	_, err := h.source.InsertOne(ctx, sm)
 	if isDuplicateKeyError(err) {

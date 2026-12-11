@@ -13,15 +13,17 @@ func _() {
 	_ = x[JsonMarshal-2]
 	_ = x[ServerErr-3]
 	_ = x[NotFound-4]
+	_ = x[InvalidArgument-5]
 }
 
-const _ErrCode_name = "successdatabase operation errorjson marshall or unmarshall errorserver errornot found"
+const _ErrCode_name = "successdatabase operation errorjson marshall or unmarshall errorserver errornot foundinvalid argument"
 
-var _ErrCode_index = [...]uint8{0, 7, 31, 64, 76, 85}
+var _ErrCode_index = [...]uint8{0, 7, 31, 64, 76, 85, 101}
 
 func (i ErrCode) String() string {
-	if i < 0 || i >= ErrCode(len(_ErrCode_index)-1) {
+	if i < 0 || i > 5 {
 		return "ErrCode(" + strconv.FormatInt(int64(i), 10) + ")"
 	}
-	return _ErrCode_name[_ErrCode_index[i]:_ErrCode_index[i+1]]
+	idx := int64(i) - 0
+	return _ErrCode_name[_ErrCode_index[idx]:_ErrCode_index[idx+1]]
 }

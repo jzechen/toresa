@@ -13,11 +13,12 @@ type ErrCode int
 //go:generate stringer -type ErrCode -linecomment
 const (
 	// Common Errors
-	OK          ErrCode = iota // success
-	DBErr                      // database operation error
-	JsonMarshal                // json marshall or unmarshall error
-	ServerErr                  // server error
-	NotFound                   // not found
+	OK              ErrCode = iota // success
+	DBErr                          // database operation error
+	JsonMarshal                    // json marshall or unmarshall error
+	ServerErr                      // server error
+	NotFound                       // not found
+	InvalidArgument                // invalid argument
 
 	// TODO: add error code here
 )

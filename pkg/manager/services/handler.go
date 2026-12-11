@@ -48,3 +48,19 @@ func (h *Handler) CreateCollectTask(ctx context.Context, req *dto.CreateCollectT
 func (h *Handler) GetCollectTask(ctx context.Context, req *dto.GetCollectTaskReq) (*dto.CollectTaskRsp, error) {
 	return h.Material.GetCollectTask(ctx, req)
 }
+
+func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinementReq) (*dto.TriggerRefinementRsp, error) {
+	return h.Material.TriggerRefinement(ctx, req)
+}
+
+func (h *Handler) GetRefinement(ctx context.Context, req *dto.GetRefinementReq) (*dto.RefinementRsp, error) {
+	return h.Material.GetRefinement(ctx, req)
+}
+
+func (h *Handler) GetSourceMaterial(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceMaterialRsp, error) {
+	return h.Material.GetSourceMaterial(ctx, req)
+}
+
+func (h *Handler) ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*dto.ListVariantsRsp, error) {
+	return h.Material.ListVariants(ctx, req)
+}

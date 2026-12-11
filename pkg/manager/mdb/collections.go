@@ -13,4 +13,8 @@ const (
 	SourceMaterialCollection = "source_material"
 	// CollectTaskCollection 采集任务集合
 	CollectTaskCollection = "collect_task"
+	// RefineTaskCollection 改造任务集合
+	RefineTaskCollection = "refine_task"
+	// AssetCollection 素材（变体）集合
+	AssetCollection = "asset"
 )

@@ -13,11 +13,20 @@ import (
 	"github.com/jzechen/toresa/pkg/manager/dto"
 )
 
-// Interface 素材域服务接口：本票覆盖采集任务端点，
-// 改造触发、审核队列、裁决、上架浏览由后续服务/端点在同一域内扩展。
+// Interface 素材域服务接口：本票覆盖采集任务与改造触发端点，
+// 审核队列、裁决、上架浏览由后续服务/端点在同一域内扩展。
 type Interface interface {
 	// CreateCollectTask 创建并触发一次 Openverse 源素材采集任务
 	CreateCollectTask(ctx context.Context, req *dto.CreateCollectTaskReq) (*dto.CreateCollectTaskRsp, error)
 	// GetCollectTask 查询采集任务进度
 	GetCollectTask(ctx context.Context, req *dto.GetCollectTaskReq) (*dto.CollectTaskRsp, error)
+
+	// TriggerRefinement 对一批源素材触发改造：Caption → 再生成，变体直接进入待审
+	TriggerRefinement(ctx context.Context, req *dto.TriggerRefinementReq) (*dto.TriggerRefinementRsp, error)
+	// GetRefinement 查询改造任务进度
+	GetRefinement(ctx context.Context, req *dto.GetRefinementReq) (*dto.RefinementRsp, error)
+	// GetSourceMaterial 查询单条源素材（含 Caption 与改造状态）
+	GetSourceMaterial(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceMaterialRsp, error)
+	// ListVariants 查询某源素材产出的全部变体（含完整生成参数）
+	ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*dto.ListVariantsRsp, error)
 }

@@ -1,0 +1,384 @@
+/**
+ * @Time: 2026/12/11 16:00
+ * @Author: jzechen
+ * @File: refinement.go
+ * @Software: GoLand toresa
+ */
+
+package material
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand"
+	"time"
+
+	"github.com/jzechen/toresa/pkg/manager/config"
+	"github.com/jzechen/toresa/pkg/manager/dto"
+	"github.com/jzechen/toresa/pkg/manager/generation"
+	"github.com/jzechen/toresa/pkg/manager/mdb"
+	"github.com/jzechen/toresa/pkg/manager/utils/errcode"
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
+	"k8s.io/klog/v2"
+)
+
+// captionPrompt 特征描述指令（ADR-0003：Caption 是再生成的驱动输入）。
+const captionPrompt = "请描述这张图片的主体、构图、风格与色调，" +
+	"输出一段可直接用于文生图模型的中文描述，不要包含图片中的人物身份信息。"
+
+// TriggerRefinement 对一批源素材触发改造：创建改造任务、把源素材置为"改造中"，
+// 异步执行 Caption → 再生成；变体全部进入"待审"（本票不做初筛）。
+func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinementReq) (*dto.TriggerRefinementRsp, error) {
+	// profile 在触发时校验：名字不存在或类型不匹配立即报错，不进异步流程
+	if _, err := h.conf.Generation.Profile(req.CaptionProfile, config.ProviderTypeCaption); err != nil {
+		klog.ErrorS(err, "caption profile not configured", "profile", req.CaptionProfile)
+		return nil, errcode.InvalidArgument
+	}
+	if _, err := h.conf.Generation.Profile(req.GenerateProfile, config.ProviderTypeGenerate); err != nil {
+		klog.ErrorS(err, "generate profile not configured", "profile", req.GenerateProfile)
+		return nil, errcode.InvalidArgument
+	}
+	if h.store == nil {
+		return nil, errcode.ServerErr
+	}
+
+	now := time.Now()
+	task := mdb.RefineTask{
+		Id_:             primitive.NewObjectID().Hex(),
+		CaptionProfile:  req.CaptionProfile,
+		GenerateProfile: req.GenerateProfile,
+		VariantCount:    int32(req.VariantCount),
+		SourceIDs:       req.SourceIDs,
+		Status:          mdb.RefineTaskPending,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+
+	// 逐条置为"改造中"：已采集可改造，改造失败的可重试；其余状态跳过。
+	// 不用事务（本地部署常为单机 mongod），跳过/缺失的源素材保持原状态。
+	var missing []string
+	for _, id := range req.SourceIDs {
+		res, err := h.source.UpdateOne(ctx,
+			bson.D{{Key: "_id", Value: id}, {Key: "status", Value: bson.D{
+				{Key: "$in", Value: bson.A{mdb.SourceMaterialCollected, mdb.SourceMaterialRefining}},
+			}}},
+			bson.D{{Key: "$set", Value: bson.D{
+				{Key: "status", Value: mdb.SourceMaterialRefining},
+				{Key: "refine_error", Value: ""},
+				{Key: "updated_at", Value: now},
+			}}})
+		if err != nil {
+			return nil, fmt.Errorf("mark source material refining failed with %w", err)
+		}
+		if res.MatchedCount == 0 {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == len(req.SourceIDs) {
+		// 全部不可改造：不存在或已待审/已上架
+		klog.InfoS("no source materials eligible for refinement", "missing", missing)
+		return nil, errcode.NotFound
+	}
+	if len(missing) > 0 {
+		klog.InfoS("some source materials skipped for refinement", "missing", missing)
+	}
+
+	if _, err := h.refine.InsertOne(ctx, task); err != nil {
+		return nil, fmt.Errorf("insert refine task failed with %w", err)
+	}
+
+	// 异步执行：任务进度通过 GetRefinement 轮询
+	go h.runRefinement(task)
+
+	klog.V(2).InfoS("refine task created", "taskID", task.Id_,
+		"sources", len(req.SourceIDs), "variantCount", task.VariantCount)
+	return &dto.TriggerRefinementRsp{TaskID: task.Id_}, nil
+}
+
+// GetRefinement 查询改造任务进度。
+func (h *Handler) GetRefinement(ctx context.Context, req *dto.GetRefinementReq) (*dto.RefinementRsp, error) {
+	var task mdb.RefineTask
+	err := h.refine.FindOne(ctx, bson.D{{Key: "_id", Value: req.TaskID}}).Decode(&task)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, errcode.NotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find refine task failed with %w", err)
+	}
+	return &dto.RefinementRsp{
+		TaskID:          task.Id_,
+		Status:          task.Status,
+		CaptionProfile:  task.CaptionProfile,
+		GenerateProfile: task.GenerateProfile,
+		VariantCount:    task.VariantCount,
+		Total:           int32(len(task.SourceIDs)),
+		DoneCount:       task.DoneCount,
+		SucceededCount:  task.SucceededCount,
+		FailedCount:     task.FailedCount,
+		Error:           task.Error,
+		SourceIDs:       task.SourceIDs,
+	}, nil
+}
+
+// GetSourceMaterial 查询单条源素材（含 Caption 与改造状态/错误）。
+func (h *Handler) GetSourceMaterial(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceMaterialRsp, error) {
+	var sm mdb.SourceMaterial
+	err := h.source.FindOne(ctx, bson.D{{Key: "_id", Value: req.SourceID}}).Decode(&sm)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, errcode.NotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find source material failed with %w", err)
+	}
+	return &dto.SourceMaterialRsp{
+		SourceID:          sm.Id_,
+		MediaType:         sm.MediaType,
+		Title:             sm.Title,
+		SourceURL:         sm.SourceURL,
+		ForeignLandingURL: sm.ForeignLandingURL,
+		License:           sm.License,
+		LicenseVersion:    sm.LicenseVersion,
+		LicenseURL:        sm.LicenseURL,
+		Creator:           sm.Creator,
+		CreatorURL:        sm.CreatorURL,
+		Attribution:       sm.Attribution,
+		Caption:           sm.Caption,
+		Status:            sm.Status,
+		RefineError:       sm.RefineError,
+		CollectedAt:       sm.CollectedAt,
+	}, nil
+}
+
+// ListVariants 查询某源素材产出的全部变体（含完整生成参数，可追溯 ADR-0003）。
+func (h *Handler) ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*dto.ListVariantsRsp, error) {
+	opts := options.Find().SetSort(bson.D{{Key: "variant_no", Value: 1}})
+	cur, err := h.asset.Find(ctx, bson.D{{Key: "source_id", Value: req.SourceID}}, opts)
+	if err != nil {
+		return nil, fmt.Errorf("find assets failed with %w", err)
+	}
+	var assets []mdb.Asset
+	if err := cur.All(ctx, &assets); err != nil {
+		return nil, fmt.Errorf("decode assets failed with %w", err)
+	}
+
+	rsp := &dto.ListVariantsRsp{Assets: make([]dto.AssetRsp, 0, len(assets))}
+	for _, a := range assets {
+		rsp.Assets = append(rsp.Assets, dto.AssetRsp{
+			AssetID:    a.Id_,
+			SourceID:   a.SourceID,
+			TaskID:     a.TaskID,
+			VariantNo:  a.VariantNo,
+			Status:     a.Status,
+			StorageKey: a.StorageKey,
+			Profile:    a.Profile,
+			Model:      a.Model,
+			Prompt:     a.Prompt,
+			Seed:       a.Seed,
+			CreatedAt:  a.CreatedAt,
+		})
+	}
+	return rsp, nil
+}
+
+// runRefinement 执行改造任务：逐条源素材 生成 Caption → 批量产出变体 →
+// 文件入 MinIO → 变体入库（待审）。单条源素材失败不停整批：记录错误、
+// 源素材停留"改造中"（可重试），继续处理其余源素材。
+func (h *Handler) runRefinement(task mdb.RefineTask) {
+	ctx := context.Background() // 不随触发请求结束而取消
+
+	if err := h.updateRefineStatus(task.Id_, mdb.RefineTaskRunning, ""); err != nil {
+		klog.ErrorS(err, "mark refine task running failed", "taskID", task.Id_)
+		return
+	}
+	if err := h.store.EnsureBucket(ctx); err != nil {
+		h.failRefinement(task, fmt.Errorf("ensure bucket: %w", err))
+		return
+	}
+
+	captionProfile, err := h.conf.Generation.Profile(task.CaptionProfile, config.ProviderTypeCaption)
+	if err != nil {
+		h.failRefinement(task, err)
+		return
+	}
+	generateProfile, err := h.conf.Generation.Profile(task.GenerateProfile, config.ProviderTypeGenerate)
+	if err != nil {
+		h.failRefinement(task, err)
+		return
+	}
+	captionClient := generation.NewClient(*captionProfile)
+	generateClient := generation.NewClient(*generateProfile)
+
+	done, succeeded, failed := int32(0), int32(0), int32(0)
+	for _, sourceID := range task.SourceIDs {
+		if err := h.refineOneSource(ctx, task, sourceID, captionClient, generateClient, generateProfile.Model); err != nil {
+			klog.ErrorS(err, "refine source material failed", "taskID", task.Id_, "sourceID", sourceID)
+			failed++
+		} else {
+			succeeded++
+		}
+		done++
+
+		// 每条处理完即更新进度，查询端可见
+		if err := h.updateRefineProgress(task.Id_, done, succeeded, failed); err != nil {
+			klog.ErrorS(err, "update refine task progress failed", "taskID", task.Id_)
+		}
+	}
+
+	// 终态：全部成功 succeeded；存在失败 failed（错误已记录在源素材上，可重试）
+	status := mdb.RefineTaskSucceeded
+	errMsg := ""
+	if failed > 0 {
+		status = mdb.RefineTaskFailed
+		errMsg = fmt.Sprintf("%d/%d source materials failed to refine", failed, len(task.SourceIDs))
+	}
+	if err := h.updateRefineStatus(task.Id_, status, errMsg); err != nil {
+		klog.ErrorS(err, "mark refine task terminal failed", "taskID", task.Id_)
+	}
+	klog.V(2).InfoS("refine task finished", "taskID", task.Id_,
+		"succeeded", succeeded, "failed", failed)
+}
+
+// refineOneSource 改造单条源素材：Caption → N 个变体 → MinIO → 变体入库。
+// 返回 error 时源素材停留"改造中"并已记录 refine_error。
+func (h *Handler) refineOneSource(
+	ctx context.Context,
+	task mdb.RefineTask,
+	sourceID string,
+	captionClient generation.Interface,
+	generateClient generation.Interface,
+	generateModel string,
+) error {
+	var sm mdb.SourceMaterial
+	err := h.source.FindOne(ctx, bson.D{{Key: "_id", Value: sourceID}}).Decode(&sm)
+	if err != nil {
+		return h.failSource(sourceID, fmt.Errorf("load source material: %w", err))
+	}
+
+	// 1. Caption：视觉理解模型生成特征描述并持久化
+	caption, err := captionClient.Caption(ctx, &generation.CaptionRequest{
+		ImageURL: sm.SourceURL,
+		Prompt:   captionPrompt,
+	})
+	if err != nil {
+		return h.failSource(sourceID, fmt.Errorf("caption: %w", err))
+	}
+	if err := h.setCaption(sourceID, caption); err != nil {
+		return h.failSource(sourceID, err)
+	}
+
+	// 2. 再生成：按变体数批量产出，每个变体独立 seed（可追溯可复现，ADR-0003）；
+	// Caption 即生成提示词，保证参数可追溯
+	for i := int32(1); i <= task.VariantCount; i++ {
+		seed := rand.Int63()
+		img, err := generateClient.GenerateImage(ctx, &generation.GenerateRequest{
+			Prompt: caption,
+			Seed:   seed,
+		})
+		if err != nil {
+			return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
+		}
+
+		// 3. 变体文件入 MinIO；key 确定性生成，重试覆盖旧对象（ADR-0004）
+		key := fmt.Sprintf("assets/%s/%s/v%d.png", sourceID, task.Id_, i)
+		if err := h.store.Put(ctx, key, img.Data, "image/png"); err != nil {
+			return h.failSource(sourceID, fmt.Errorf("store variant %d: %w", i, err))
+		}
+
+		// 4. 变体入库：全部进入待审（本票不做初筛）
+		asset := mdb.Asset{
+			Id_:        primitive.NewObjectID().Hex(),
+			MediaType:  "image",
+			SourceID:   sourceID,
+			TaskID:     task.Id_,
+			VariantNo:  i,
+			Status:     mdb.AssetPendingReview,
+			StorageKey: key,
+			Profile:    task.GenerateProfile,
+			Model:      generateModel,
+			Prompt:     caption,
+			Seed:       seed,
+			CreatedAt:  time.Now(),
+		}
+		if _, err := h.asset.InsertOne(ctx, asset); err != nil {
+			return h.failSource(sourceID, fmt.Errorf("insert asset %d: %w", i, err))
+		}
+	}
+
+	// 5. 全部变体产出：源素材进入待审
+	now := time.Now()
+	_, err = h.source.UpdateByID(ctx, sourceID, bson.D{
+		{Key: "$set", Value: bson.D{
+			{Key: "status", Value: mdb.SourceMaterialPendingReview},
+			{Key: "refine_error", Value: ""},
+			{Key: "updated_at", Value: now},
+		}},
+	})
+	if err != nil {
+		return h.failSource(sourceID, err)
+	}
+	return nil
+}
+
+// failSource 改造失败：源素材停留"改造中"并记录错误（可重试）。
+func (h *Handler) failSource(sourceID string, cause error) error {
+	klog.ErrorS(cause, "refine source material failed", "sourceID", sourceID)
+	_, err := h.source.UpdateByID(context.Background(), sourceID, bson.D{
+		{Key: "$set", Value: bson.D{
+			{Key: "refine_error", Value: cause.Error()},
+			{Key: "updated_at", Value: time.Now()},
+		}},
+	})
+	if err != nil {
+		klog.ErrorS(err, "record refine error failed", "sourceID", sourceID)
+	}
+	return cause
+}
+
+// setCaption 持久化特征描述。
+func (h *Handler) setCaption(sourceID, caption string) error {
+	_, err := h.source.UpdateByID(context.Background(), sourceID, bson.D{
+		{Key: "$set", Value: bson.D{
+			{Key: "caption", Value: caption},
+			{Key: "updated_at", Value: time.Now()},
+		}},
+	})
+	if err != nil {
+		return fmt.Errorf("save caption failed with %w", err)
+	}
+	return nil
+}
+
+func (h *Handler) updateRefineStatus(taskID, status, errMsg string) error {
+	_, err := h.refine.UpdateByID(context.Background(), taskID, bson.D{
+		{Key: "$set", Value: bson.D{
+			{Key: "status", Value: status},
+			{Key: "error", Value: errMsg},
+			{Key: "updated_at", Value: time.Now()},
+		}},
+	})
+	return err
+}
+
+func (h *Handler) updateRefineProgress(taskID string, done, succeeded, failed int32) error {
+	_, err := h.refine.UpdateByID(context.Background(), taskID, bson.D{
+		{Key: "$set", Value: bson.D{
+			{Key: "done_count", Value: done},
+			{Key: "succeeded_count", Value: succeeded},
+			{Key: "failed_count", Value: failed},
+			{Key: "updated_at", Value: time.Now()},
+		}},
+	})
+	return err
+}
+
+// failRefinement 整个改造任务失败（如存储不可用）：置为 failed 并记录错误。
+func (h *Handler) failRefinement(task mdb.RefineTask, cause error) {
+	klog.ErrorS(cause, "refine task failed", "taskID", task.Id_)
+	if err := h.updateRefineStatus(task.Id_, mdb.RefineTaskFailed, cause.Error()); err != nil {
+		klog.ErrorS(err, "mark refine task failed failed", "taskID", task.Id_)
+	}
+}

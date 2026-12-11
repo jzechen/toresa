@@ -39,3 +39,24 @@ openverse:
     - "by-sa"
     - "cc0"
     - "pdm"
+# 生成配置（Provider Profile）：OpenAI 兼容协议，任务按 profile 名引用（ADR-0002）
+# type: caption 视觉理解（源素材特征描述）/ generate 图片生成（变体产出）
+generation:
+  profiles:
+    - name: "qwen-vl-caption"
+      type: "caption"
+      baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+      apiKey: ""
+      model: "qwen-vl-max"
+    - name: "wanx-generate"
+      type: "generate"
+      baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+      apiKey: ""
+      model: "wanx2.1-t2i-turbo"
+# 对象存储（MinIO，S3 兼容）：素材文件入桶，MongoDB 只存元数据（ADR-0004）
+storage:
+  endpoint: "127.0.0.1:9000"
+  accessKey: "minioadmin"
+  secretKey: "minioadmin"
+  bucket: "toresa"
+  useSSL: false

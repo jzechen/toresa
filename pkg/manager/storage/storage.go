@@ -1,0 +1,77 @@
+/**
+ * @Time: 2026/12/11 15:30
+ * @Author: jzechen
+ * @File: storage.go
+ * @Software: GoLand toresa
+ */
+
+package storage
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+
+	"github.com/jzechen/toresa/pkg/manager/config"
+	"github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7/pkg/credentials"
+)
+
+// Client 对象存储客户端（S3 兼容，MinIO 为本地部署形态，ADR-0004）。
+// MongoDB 只存元数据，素材文件一律经此入桶。
+type Client struct {
+	mc     *minio.Client
+	bucket string
+}
+
+// NewClient 构造对象存储客户端（连接惰性建立，构造不产生网络 IO）。
+func NewClient(cfg *config.StorageConfig) (*Client, error) {
+	mc, err := minio.New(cfg.Endpoint, &minio.Options{
+		Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
+		Secure: cfg.UseSSL,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create minio client failed with %w", err)
+	}
+	return &Client{mc: mc, bucket: cfg.Bucket}, nil
+}
+
+// EnsureBucket 确保素材桶存在；已存在时幂等。
+func (c *Client) EnsureBucket(ctx context.Context) error {
+	exists, err := c.mc.BucketExists(ctx, c.bucket)
+	if err != nil {
+		return fmt.Errorf("check bucket failed with %w", err)
+	}
+	if exists {
+		return nil
+	}
+	if err := c.mc.MakeBucket(ctx, c.bucket, minio.MakeBucketOptions{}); err != nil {
+		return fmt.Errorf("create bucket failed with %w", err)
+	}
+	return nil
+}
+
+// Put 写入一个对象。
+func (c *Client) Put(ctx context.Context, key string, data []byte, contentType string) error {
+	_, err := c.mc.PutObject(ctx, c.bucket, key, bytes.NewReader(data), int64(len(data)),
+		minio.PutObjectOptions{ContentType: contentType})
+	if err != nil {
+		return fmt.Errorf("put object %s failed with %w", key, err)
+	}
+	return nil
+}
+
+// Get 读取一个对象；对象不存在时返回错误。
+func (c *Client) Get(ctx context.Context, key string) ([]byte, error) {
+	obj, err := c.mc.GetObject(ctx, c.bucket, key, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("get object %s failed with %w", key, err)
+	}
+	defer obj.Close()
+
+	var buf bytes.Buffer
+	if _, err := buf.ReadFrom(obj); err != nil {
+		return nil, fmt.Errorf("read object %s failed with %w", key, err)
+	}
+	return buf.Bytes(), nil
+}

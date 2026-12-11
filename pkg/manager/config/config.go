@@ -28,6 +28,7 @@ type CollectorManager struct {
 	Drive      DriveConfig      `yaml:"drive"`
 	Openverse  OpenverseConfig  `yaml:"openverse"`
 	Generation GenerationConfig `yaml:"generation"`
+	Storage    StorageConfig    `yaml:"storage"`
 }
 
 type ServerConfig struct {
