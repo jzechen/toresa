@@ -62,6 +62,15 @@ func ErrorHandler() gin.HandlerFunc {
 					ctx.JSON(http.StatusNotFound, gin.H{"code": ec, "msg": ec.Error()})
 					return
 				}
+				if ec == errcode.Conflict {
+					ctx.JSON(http.StatusConflict, gin.H{"code": ec, "msg": ec.Error()})
+					return
+				}
+				// 服务端内部错误（服务器/数据库故障）不属于 400 语义
+				if ec == errcode.ServerErr || ec == errcode.DBErr {
+					ctx.JSON(http.StatusInternalServerError, gin.H{"code": ec, "msg": ec.Error()})
+					return
+				}
 				ctx.JSON(http.StatusBadRequest, gin.H{
 					"code": ec,
 					"msg":  ec.Error(),

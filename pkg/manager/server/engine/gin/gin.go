@@ -26,6 +26,8 @@ func NewGinEngine(svc services.Interface) engine.Interface {
 		Engine:   createEngine(),
 		services: svc,
 	}
+	// 注册审核页模板（内网渲染，不设登录）
+	e.SetHTMLTemplate(reviewTemplate)
 
 	return e
 }

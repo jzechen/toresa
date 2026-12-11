@@ -52,6 +52,7 @@ func NewMongoDBImpl(ctx context.Context, cfg *config.MongoConfig) (Interface, er
 	}
 	err = c.Ping(ctx, readpref.Primary())
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	mgo := &MongoImpl{

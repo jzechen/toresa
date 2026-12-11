@@ -1,5 +1,139 @@
 package mdb
 
+import "time"
+
+// 源素材状态（状态机：已采集 → 改造中 → 待审 → 上架/淘汰；
+// 改造失败停留"改造中"并记录错误，可重试）
+const (
+	SourceMaterialCollected     = "collected"      // 已采集
+	SourceMaterialRefining      = "refining"       // 改造中
+	SourceMaterialPendingReview = "pending_review" // 待审（本票不做初筛，变体直接进入待审）
+)
+
+// 改造任务状态（失败停留 failed 并记录错误，可重试）
+const (
+	RefineTaskPending   = "pending"   // 已创建待执行
+	RefineTaskRunning   = "running"   // 执行中
+	RefineTaskSucceeded = "succeeded" // 全部源素材处理完成且无失败
+	RefineTaskFailed    = "failed"    // 存在失败，错误已记录
+)
+
+// 采集任务状态（失败停留 failed 并记录错误，可重试）
+const (
+	CollectTaskPending   = "pending"   // 已创建待执行
+	CollectTaskRunning   = "running"   // 执行中
+	CollectTaskSucceeded = "succeeded" // 全部页完成
+	CollectTaskFailed    = "failed"    // 失败，记录错误
+)
+
+// 素材状态（状态机：待审 → 上架/淘汰。初筛产生淘汰（低分/判重），
+// 终审裁决流转上架/淘汰；淘汰保留记录但不对外可见）
+const (
+	AssetPendingReview = "pending_review" // 待审（通过初筛）
+	AssetPublished     = "published"      // 上架（终审通过）
+	AssetRejected      = "rejected"       // 淘汰（初筛低分/感知指纹判重，或终审不通过），保留记录但不进入待审队列
+)
+
+// 淘汰原因（初筛阶段）
+const (
+	AssetRejectLowScore  = "score_below_threshold" // 美学分低于初筛阈值
+	AssetRejectDuplicate = "duplicate"             // 感知指纹判重（与未淘汰素材雷同）
+)
+
+// 终审裁决取值
+const (
+	ReviewDecisionPublish = "publish" // 通过 → 上架
+	ReviewDecisionReject  = "reject"  // 淘汰 → 淘汰
+)
+
+// 采集任务类型
+const (
+	CollectTaskTypeOpenverse = "openverse"
+)
+
+// SourceMaterial 源素材：从开放许可聚合 API（Openverse）采集的原始素材元数据。
+// 来源 URL 全局唯一约束保证重复采集不产生重复源素材；
+// license/attribution/creator 字段满足 CC 署名义务。
+type SourceMaterial struct {
+	Id_               string    `bson:"_id"`        // Openverse 素材标识
+	MediaType         string    `bson:"media_type"` // 素材类型：image（音频/视频/3D 预留）
+	TaskID            string    `bson:"task_id"`    // 采集自哪个任务
+	Keyword           string    `bson:"keyword"`    // 采集关键词
+	Title             string    `bson:"title"`
+	SourceURL         string    `bson:"source_url"`          // 原图 URL（源站 CDN），唯一
+	ForeignLandingURL string    `bson:"foreign_landing_url"` // 源站落地页，署名指向
+	License           string    `bson:"license"`
+	LicenseVersion    string    `bson:"license_version"`
+	LicenseURL        string    `bson:"license_url"`
+	Creator           string    `bson:"creator"`
+	CreatorURL        string    `bson:"creator_url"`
+	Attribution       string    `bson:"attribution"`
+	Provider          string    `bson:"provider"`
+	Source            string    `bson:"source"`
+	Width             int32     `bson:"width"`
+	Height            int32     `bson:"height"`
+	Caption           string    `bson:"caption"`      // 特征描述：改造阶段生成（ADR-0003）
+	RefineError       string    `bson:"refine_error"` // 最近一次改造失败的错误，成功后清空
+	Status            string    `bson:"status"`
+	CollectedAt       time.Time `bson:"collected_at"`
+	UpdatedAt         time.Time `bson:"updated_at"`
+}
+
+// RefineTask 改造任务：对一批源素材执行 Caption → 再生成 的配置与进度。
+// 失败的源素材停留"改造中"并记录错误，可再次触发重试。
+type RefineTask struct {
+	Id_             string    `bson:"_id"`
+	CaptionProfile  string    `bson:"caption_profile"`  // 视觉理解 profile 名
+	GenerateProfile string    `bson:"generate_profile"` // 图片生成 profile 名
+	VariantCount    int32     `bson:"variant_count"`    // 每条源素材的变体数（4~8）
+	SourceIDs       []string  `bson:"source_ids"`
+	Status          string    `bson:"status"`
+	DoneCount       int32     `bson:"done_count"`      // 已处理完（成功+失败）的源素材数
+	SucceededCount  int32     `bson:"succeeded_count"` // 全部变体产出的源素材数
+	FailedCount     int32     `bson:"failed_count"`    // 改造失败的源素材数
+	Error           string    `bson:"error"`
+	CreatedAt       time.Time `bson:"created_at"`
+	UpdatedAt       time.Time `bson:"updated_at"`
+}
+
+// Asset 素材：由源素材改造产出的变体（ADR-0003：caption 再生成）。
+// 初筛在入库前完成：美学分与感知指纹随变体持久化；低于阈值或判重淘汰的
+// 变体保留完整记录（含分数与淘汰原因），但不出现在待审队列。
+// 文件在 MinIO，这里只存元数据（ADR-0004）。
+type Asset struct {
+	Id_          string    `bson:"_id"`
+	MediaType    string    `bson:"media_type"` // image（音频/视频/3D 预留）
+	SourceID     string    `bson:"source_id"`  // 所属源素材
+	TaskID       string    `bson:"task_id"`    // 产出该变体的改造任务
+	VariantNo    int32     `bson:"variant_no"` // 同源素材内的序号（1 起）
+	Status       string    `bson:"status"`
+	StorageKey   string    `bson:"storage_key"`             // MinIO 对象 key
+	Profile      string    `bson:"profile"`                 // 生成 profile 名
+	Model        string    `bson:"model"`                   // 生成模型
+	Prompt       string    `bson:"prompt"`                  // 由 Caption 驱动的生成提示词
+	Seed         int64     `bson:"seed"`                    // 随机种子，可追溯可复现
+	Score        float64   `bson:"score"`                   // 初筛美学分（未启用初筛时为 0）
+	Phash        int64     `bson:"phash"`                   // 感知指纹（64 位 pHash，位型保存在 int64 中）
+	RejectReason string    `bson:"reject_reason,omitempty"` // 淘汰原因（未淘汰为空）
+	CreatedAt    time.Time `bson:"created_at"`
+}
+
+// CollectTask 采集任务：一次 Openverse 采集的配置与进度。
+type CollectTask struct {
+	Id_        string    `bson:"_id"`
+	Type       string    `bson:"type"`
+	Keyword    string    `bson:"keyword"`
+	Pages      int32     `bson:"pages"`
+	Licenses   []string  `bson:"licenses"`
+	Status     string    `bson:"status"`
+	DonePages  int32     `bson:"done_pages"`
+	FoundCount int32     `bson:"found_count"`
+	SavedCount int32     `bson:"saved_count"`
+	Error      string    `bson:"error"`
+	CreatedAt  time.Time `bson:"created_at"`
+	UpdatedAt  time.Time `bson:"updated_at"`
+}
+
 type Account struct {
 	Id_      string `bson:"_id"`
 	Password string `bson:"password"`

@@ -1,0 +1,68 @@
+/**
+ * @Time: 2026/12/11 15:00
+ * @Author: jzechen
+ * @File: generation.go
+ * @Software: GoLand toresa
+ */
+
+package config
+
+import "fmt"
+
+// Provider Profile 类型（ADR-0002：OpenAI 兼容协议主干，非标协议走 Adapter）
+const (
+	ProviderTypeCaption  = "caption"  // 视觉理解：源素材特征描述
+	ProviderTypeGenerate = "generate" // 图片生成：变体产出
+	ProviderTypeScore    = "score"    // 美学评分：初筛自动淘汰低分变体
+)
+
+// ProviderProfile 生成配置（Provider Profile）：指向某个生成服务的连接配置
+// （地址、密钥、模型），任务按 profile 名引用，可随时切换服务而不改代码。
+type ProviderProfile struct {
+	// Name profile 名，任务按此引用，需唯一
+	Name string `yaml:"name"`
+	// Type 服务类型：caption / generate
+	Type string `yaml:"type"`
+	// BaseURL OpenAI 兼容协议根地址
+	BaseURL string `yaml:"baseURL"`
+	// APIKey 服务密钥
+	APIKey string `yaml:"apiKey"`
+	// Model 模型名
+	Model string `yaml:"model"`
+	// Adapter 非标协议适配器名（ADR-0002）：为空表示 OpenAI 兼容协议主干；
+	// 配置后由同名 Adapter 接入，其余连接参数仍从本 profile 读取
+	Adapter string `yaml:"adapter"`
+}
+
+// ScreeningConfig 初筛配置：变体进入待审队列前的自动评分与感知指纹去重。
+// profile 未配置时初筛整体关闭（改造产物全部直接进入待审，保持既有行为）。
+type ScreeningConfig struct {
+	// Profile score 类 profile 名；为空表示不启用初筛
+	Profile string `yaml:"profile"`
+	// AestheticThreshold 美学阈值：评分低于该值的变体自动淘汰；
+	// 0 表示不按分数淘汰（评分仍持久化，供终审对照）
+	AestheticThreshold float64 `yaml:"aestheticThreshold"`
+	// DedupDistance 感知指纹判重距离（汉明距离 ≤ 该值判为雷同并淘汰）；
+	// 0 表示仅完全相同的指纹判重
+	DedupDistance int `yaml:"dedupDistance"`
+}
+
+// GenerationConfig 生成配置段：多个 Provider Profile 的集合与初筛配置。
+type GenerationConfig struct {
+	Profiles  []ProviderProfile `yaml:"profiles"`
+	Screening ScreeningConfig   `yaml:"screening"`
+}
+
+// Profile 按 profile 名与期望类型查找配置；名字不存在或类型不匹配均为配置错误。
+func (g *GenerationConfig) Profile(name, typ string) (*ProviderProfile, error) {
+	for i := range g.Profiles {
+		p := &g.Profiles[i]
+		if p.Name == name {
+			if p.Type != typ {
+				return nil, fmt.Errorf("provider profile %q is type %q, want %q", name, p.Type, typ)
+			}
+			return p, nil
+		}
+	}
+	return nil, fmt.Errorf("provider profile %q (type %s) not configured", name, typ)
+}

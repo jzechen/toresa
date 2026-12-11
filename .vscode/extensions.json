@@ -1,0 +1,13 @@
+{
+  // 本仓库推荐扩展：打开仓库时 VSCode 会提示安装缺失项
+  "recommendations": [
+    "golang.go",
+    "spmeesseman.vscode-taskexplorer",
+    "mongodb.mongodb-vscode",
+    "ms-azuretools.vscode-containers",
+    "redhat.vscode-yaml",
+    "humao.rest-client",
+    "github.vscode-pull-request-github",
+    "github.vscode-github-actions"
+  ]
+}

@@ -1,0 +1,216 @@
+/**
+ * @Time: 2026/12/11 15:10
+ * @Author: jzechen
+ * @File: generation_test.go
+ * @Software: GoLand toresa
+ */
+
+package generation_test
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/jzechen/toresa/pkg/manager/generation"
+	"github.com/stretchr/testify/require"
+)
+
+// fakeOpenAI 按 OpenAI 兼容协议响应 /chat/completions 与 /images/generations，
+// 并记录请求体供断言（缝隙 B：验证客户端按 profile 构造正确请求、解析正确响应）。
+type fakeOpenAI struct {
+	server       *httptest.Server
+	captionReqs  []map[string]interface{}
+	generateReqs []map[string]interface{}
+	authHdrs     []string
+	failStatus   int // >0 时所有端点返回该状态码，模拟故障
+}
+
+func newFakeOpenAI(t *testing.T) *fakeOpenAI {
+	t.Helper()
+	f := &fakeOpenAI{}
+	mux := http.NewServeMux()
+
+	// Chat Completions：视觉模型生成 Caption
+	mux.HandleFunc("/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		if f.failStatus > 0 {
+			http.Error(w, "injected failure", f.failStatus)
+			return
+		}
+		var body map[string]interface{}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		f.captionReqs = append(f.captionReqs, body)
+		f.authHdrs = append(f.authHdrs, r.Header.Get("Authorization"))
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"id":     "chatcmpl-test",
+			"object": "chat.completion",
+			"choices": []map[string]interface{}{
+				{
+					"index":         0,
+					"finish_reason": "stop",
+					"message": map[string]interface{}{
+						"role":    "assistant",
+						"content": "A watercolor painting of a dog in a sunny meadow.",
+					},
+				},
+			},
+		})
+	})
+
+	// Images：文生图（b64_json 响应）
+	mux.HandleFunc("/images/generations", func(w http.ResponseWriter, r *http.Request) {
+		if f.failStatus > 0 {
+			http.Error(w, "injected failure", f.failStatus)
+			return
+		}
+		var body map[string]interface{}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		f.generateReqs = append(f.generateReqs, body)
+		f.authHdrs = append(f.authHdrs, r.Header.Get("Authorization"))
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"created": 1700000000,
+			"data": []map[string]interface{}{
+				{"b64_json": base64.StdEncoding.EncodeToString(fakePNG)},
+			},
+		})
+	})
+
+	// 供 URL 模式响应下载的固定图片
+	mux.HandleFunc("/fixed-image.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(fakePNG)
+	})
+
+	f.server = httptest.NewServer(mux)
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+// fakePNG 1x1 像素 PNG，作为假生成结果。
+var fakePNG = []byte{
+	0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+	0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+	0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+	0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x62, 0x00, 0x01, 0x00, 0x00,
+	0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+	0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+}
+
+func (f *fakeOpenAI) profile() generation.ProviderProfile {
+	return generation.ProviderProfile{
+		Name:    "fake",
+		BaseURL: f.server.URL,
+		APIKey:  "sk-test",
+		Model:   "fake-model",
+	}
+}
+
+func (f *fakeOpenAI) captionBodies() []map[string]interface{} { return f.captionReqs }
+func (f *fakeOpenAI) generateBodies() []map[string]interface{} {
+	return f.generateReqs
+}
+
+func (f *fakeOpenAI) authorizations() []string { return f.authHdrs }
+
+// TestCaption 按视觉理解 profile 调用 chat/completions，携带图片 URL 与提示词，
+// 解析出特征描述文本。
+func TestCaption(t *testing.T) {
+	fake := newFakeOpenAI(t)
+	client := generation.NewClient(fake.profile())
+
+	text, err := client.Caption(context.Background(), &generation.CaptionRequest{
+		ImageURL: "https://live.staticflickr.com/example.jpg",
+		Prompt:   "请描述这张图片的主体、构图、风格与色调",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "A watercolor painting of a dog in a sunny meadow.", text)
+
+	bodies := fake.captionBodies()
+	require.Len(t, bodies, 1)
+	require.Equal(t, "fake-model", bodies[0]["model"])
+	messages := bodies[0]["messages"].([]interface{})
+	require.Len(t, messages, 1)
+	msg := messages[0].(map[string]interface{})
+	require.Equal(t, "user", msg["role"])
+	content := msg["content"].([]interface{})
+	require.Len(t, content, 2)
+
+	textPart := content[0].(map[string]interface{})
+	require.Equal(t, "text", textPart["type"])
+	require.Equal(t, "请描述这张图片的主体、构图、风格与色调", textPart["text"])
+
+	imagePart := content[1].(map[string]interface{})
+	require.Equal(t, "image_url", imagePart["type"])
+	imageURL := imagePart["image_url"].(map[string]interface{})
+	require.Equal(t, "https://live.staticflickr.com/example.jpg", imageURL["url"])
+
+	require.Equal(t, []string{"Bearer sk-test"}, fake.authorizations())
+}
+
+// TestGenerateImages 文生图按 profile 构造请求（model/prompt/seed），解析
+// b64_json 响应为图片字节。
+func TestGenerateImages(t *testing.T) {
+	fake := newFakeOpenAI(t)
+	client := generation.NewClient(fake.profile())
+
+	img, err := client.GenerateImage(context.Background(), &generation.GenerateRequest{
+		Prompt: "A watercolor painting of a dog in a sunny meadow.",
+		Seed:   42,
+		Size:   "1024x1024",
+	})
+	require.NoError(t, err)
+	require.Equal(t, fakePNG, img.Data)
+	require.Equal(t, int64(42), img.Seed)
+
+	bodies := fake.generateBodies()
+	require.Len(t, bodies, 1)
+	require.Equal(t, "fake-model", bodies[0]["model"])
+	require.Equal(t, "A watercolor painting of a dog in a sunny meadow.", bodies[0]["prompt"])
+	require.Equal(t, float64(42), bodies[0]["seed"])
+	require.Equal(t, "1024x1024", bodies[0]["size"])
+
+	require.Equal(t, []string{"Bearer sk-test"}, fake.authorizations())
+}
+
+// TestGenerateImagesURLResponse 生成服务返回 url 而非 b64_json 时，客户端下载图片字节。
+func TestGenerateImagesURLResponse(t *testing.T) {
+	fake := newFakeOpenAI(t)
+	// 用返回 url 的假服务端替换 images 端点
+	fake.server.Config.Handler = http.NewServeMux()
+	fake.server.Config.Handler.(*http.ServeMux).HandleFunc("/images/generations", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"data": []map[string]interface{}{
+				{"url": fake.server.URL + "/fixed-image.png"},
+			},
+		})
+	})
+	fake.server.Config.Handler.(*http.ServeMux).HandleFunc("/fixed-image.png", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(fakePNG)
+	})
+
+	client := generation.NewClient(fake.profile())
+	img, err := client.GenerateImage(context.Background(), &generation.GenerateRequest{Prompt: "p", Seed: 1})
+	require.NoError(t, err)
+	require.Equal(t, fakePNG, img.Data)
+}
+
+// TestProviderErrors 生成服务返回非 2xx 时报错并包含状态码与响应体。
+func TestProviderErrors(t *testing.T) {
+	fake := newFakeOpenAI(t)
+	fake.failStatus = http.StatusInternalServerError
+	client := generation.NewClient(fake.profile())
+
+	_, err := client.Caption(context.Background(), &generation.CaptionRequest{ImageURL: "http://x/y.jpg", Prompt: "p"})
+	require.ErrorContains(t, err, "500")
+
+	_, err = client.GenerateImage(context.Background(), &generation.GenerateRequest{Prompt: "p", Seed: 1})
+	require.ErrorContains(t, err, "500")
+}

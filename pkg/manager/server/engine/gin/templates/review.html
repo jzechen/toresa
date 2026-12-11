@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+<style>
+  body { font-family: "PingFang SC", "Microsoft YaHei", sans-serif; margin: 24px; color: #222; }
+  h1 { font-size: 20px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: 12px; }
+  .card img.variant { width: 100%; height: 260px; object-fit: contain; background: #f6f6f6; border-radius: 4px; }
+  .card table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+  .card td { padding: 3px 6px; vertical-align: top; border-bottom: 1px solid #f0f0f0; }
+  .card td.label { color: #666; white-space: nowrap; width: 84px; }
+  .source-img { max-width: 120px; max-height: 80px; display: block; }
+  .actions { margin-top: 10px; display: flex; gap: 8px; }
+  .actions form { margin: 0; }
+  .btn-publish { background: #1677ff; color: #fff; border: 0; border-radius: 4px; padding: 6px 16px; cursor: pointer; }
+  .btn-reject  { background: #fff; color: #d4380d; border: 1px solid #d4380d; border-radius: 4px; padding: 6px 16px; cursor: pointer; }
+  .empty { color: #888; }
+  .muted { color: #888; }
+  a { color: #1677ff; text-decoration: none; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>{{.Title}}（待审 {{len .Items}} 条）</h1>
+
+{{if not .Items}}
+<p class="empty">暂无待审素材</p>
+{{end}}
+
+<div class="grid">
+{{range .Items}}
+  <div class="card">
+    <img class="variant" src="{{.ImageURL}}" alt="变体 #{{.VariantNo}}">
+    <h3>变体 #{{.VariantNo}}{{if ne .Score nil}} · 初筛评分 {{.ScoreValue}}{{end}}</h3>
+    <table>
+      <tr><td class="label">Caption</td><td>{{.Caption}}</td></tr>
+      <tr><td class="label">提示词</td><td>{{.Prompt}}</td></tr>
+      <tr><td class="label">生成参数</td><td>profile {{.Profile}} · 模型 {{.Model}} · seed {{.Seed}}</td></tr>
+      <tr><td class="label">源素材</td><td>
+        {{.SourceTitle}} · {{.SourceCreator}} · {{.SourceLicense}}<br>
+        <img class="source-img" src="{{.SourceURL}}" alt="源素材">
+      </td></tr>
+      <tr><td class="label">署名</td><td>{{.Attribution}}</td></tr>
+      <tr><td class="label">来源</td><td><a href="{{.ForeignLandingURL}}" target="_blank" rel="noreferrer">来源落地页</a></td></tr>
+    </table>
+    <div class="actions">
+      <form method="POST" action="{{.DecisionURL}}">
+        <input type="hidden" name="decision" value="publish">
+        <button class="btn-publish" type="submit">通过（上架）</button>
+      </form>
+      <form method="POST" action="{{.DecisionURL}}">
+        <input type="hidden" name="decision" value="reject">
+        <button class="btn-reject" type="submit">淘汰</button>
+      </form>
+    </div>
+  </div>
+{{end}}
+</div>
+</body>
+</html>

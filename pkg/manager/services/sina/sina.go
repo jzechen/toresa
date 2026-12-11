@@ -181,7 +181,7 @@ func (hd *Handler) saveToMgo(userName, password, cookie string) error {
 	opts := options.Update().SetUpsert(true)
 
 	// 执行upsert操作
-	filter := bson.D{{"_id", userName}}
+	filter := bson.D{{Key: "_id", Value: userName}}
 	updateResult, err := hd.account.UpdateOne(context.Background(), filter, update, opts)
 	if err != nil {
 		return err
