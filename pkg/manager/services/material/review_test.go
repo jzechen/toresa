@@ -205,14 +205,14 @@ func TestReviewPageEmpty(t *testing.T) {
 }
 
 // TestAssetFileEndpoint 文件端点返回落库对象本体；不存在素材 404；
-// 淘汰素材不可访问（仅待审与已上架可见）。
+// 淘汰素材不可访问（仅待审与已上架可见）；MinIO 对象缺失返回 404 而非 500。
 func TestAssetFileEndpoint(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
-	_, storageCfg := startMinIOStorage(t)
+	store, storageCfg := startMinIOStorage(t)
 	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
 
-	_, assetIDs := refineOneSource(t, h, mgo, "lake")
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "lake")
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/assets/"+assetIDs[0]+"/file", nil)
 	rec := httptest.NewRecorder()
@@ -232,6 +232,22 @@ func TestAssetFileEndpoint(t *testing.T) {
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusNotFound, rec.Code)
+
+	// MinIO 对象缺失：404 而非 500
+	variants := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/"+sourceID+"/variants", nil)
+	var pendingKey string
+	for _, a := range variants["assets"].([]interface{}) {
+		asset := a.(map[string]interface{})
+		if asset["assetID"] == assetIDs[1] {
+			pendingKey = asset["storageKey"].(string)
+		}
+	}
+	require.NotEmpty(t, pendingKey)
+	require.NoError(t, store.Delete(context.Background(), pendingKey))
+	req = httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/assets/"+assetIDs[1]+"/file", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusNotFound, rec.Code, "missing object should be 404, body: %s", rec.Body.String())
 }
 
 func browseAssetIDs(browse map[string]interface{}) []string {

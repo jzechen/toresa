@@ -15,6 +15,7 @@ import (
 
 	"github.com/jzechen/toresa/pkg/manager/dto"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
+	"github.com/jzechen/toresa/pkg/manager/storage"
 	"github.com/jzechen/toresa/pkg/manager/utils/errcode"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
@@ -246,6 +247,9 @@ func (h *Handler) readAssetFile(ctx context.Context, asset *mdb.Asset) (*dto.Ass
 	}
 	data, err := h.store.Get(ctx, asset.StorageKey)
 	if err != nil {
+		if storage.IsNoSuchKey(err) {
+			return nil, errcode.NotFound // 对象缺失按 404 处理，而非服务器错误
+		}
 		return nil, fmt.Errorf("get object %s failed with %w", asset.StorageKey, err)
 	}
 	return &dto.AssetFileRsp{Data: data, ContentType: fileContentType(asset.StorageKey)}, nil

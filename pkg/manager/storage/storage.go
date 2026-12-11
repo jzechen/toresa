@@ -10,6 +10,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jzechen/toresa/pkg/manager/config"
@@ -61,7 +62,7 @@ func (c *Client) Put(ctx context.Context, key string, data []byte, contentType s
 	return nil
 }
 
-// Get 读取一个对象；对象不存在时返回错误。
+// Get 读取一个对象；对象不存在时返回错误（可用 IsNoSuchKey 识别）。
 func (c *Client) Get(ctx context.Context, key string) ([]byte, error) {
 	obj, err := c.mc.GetObject(ctx, c.bucket, key, minio.GetObjectOptions{})
 	if err != nil {
@@ -82,4 +83,14 @@ func (c *Client) Delete(ctx context.Context, key string) error {
 		return fmt.Errorf("remove object %s failed with %w", key, err)
 	}
 	return nil
+}
+
+// IsNoSuchKey 判断错误是否为对象不存在（MinIO NoSuchKey），
+// 供调用方把缺失对象映射为 NotFound 而非服务器错误。
+func IsNoSuchKey(err error) bool {
+	var resp minio.ErrorResponse
+	if errors.As(err, &resp) {
+		return resp.Code == "NoSuchKey"
+	}
+	return false
 }
