@@ -48,8 +48,13 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 	}
 
 	h := &Handler{
-		conf:   cfg,
-		client: openverse.NewClient(&openverse.ClientConfig{BaseURL: cfg.Openverse.BaseURL}),
+		conf: cfg,
+		client: openverse.NewClient(&openverse.ClientConfig{
+			BaseURL:         cfg.Openverse.BaseURL,
+			ClientID:        cfg.Openverse.ClientID,
+			ClientSecret:    cfg.Openverse.ClientSecret,
+			RequestInterval: cfg.Openverse.RequestInterval,
+		}),
 		source: source,
 		task:   task,
 	}

@@ -33,10 +33,17 @@ import (
 
 // fakeOpenverse 记录收到的请求，并按 (q, page) 确定性地返回 page_size 条结果。
 type fakeOpenverse struct {
-	mu     sync.Mutex
-	server *httptest.Server
-	reqs   []url.Values // 按到达顺序记录的 query
-	times  []time.Time  // 按到达顺序记录的请求时间
+	mu       sync.Mutex
+	server   *httptest.Server
+	reqs     []url.Values // 按到达顺序记录的 query
+	times    []time.Time  // 按到达顺序记录的请求时间
+	authHdrs []string     // 图片搜索请求携带的 Authorization 头
+	tokens   []tokenReq   // 换取 token 的请求
+}
+
+type tokenReq struct {
+	clientID  string
+	grantType string
 }
 
 func (f *fakeOpenverse) record(q url.Values) {
@@ -44,6 +51,18 @@ func (f *fakeOpenverse) record(q url.Values) {
 	defer f.mu.Unlock()
 	f.reqs = append(f.reqs, q)
 	f.times = append(f.times, time.Now())
+}
+
+func (f *fakeOpenverse) recordAuth(auth string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.authHdrs = append(f.authHdrs, auth)
+}
+
+func (f *fakeOpenverse) recordToken(tr tokenReq) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tokens = append(f.tokens, tr)
 }
 
 func (f *fakeOpenverse) requestCount() int {
@@ -73,6 +92,18 @@ func (f *fakeOpenverse) requestGaps() []time.Duration {
 	return gaps
 }
 
+func (f *fakeOpenverse) tokenRequests() []tokenReq {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]tokenReq(nil), f.tokens...)
+}
+
+func (f *fakeOpenverse) authorizationHeaders() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.authHdrs...)
+}
+
 // baseURL 与官方 BaseURL 形态一致：https://api.openverse.org/v1
 func (f *fakeOpenverse) baseURL() string {
 	return f.server.URL + "/v1"
@@ -85,6 +116,7 @@ func newFakeOpenverse(t *testing.T) *fakeOpenverse {
 	mux.HandleFunc("/v1/images/", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		f.record(q)
+		f.recordAuth(r.Header.Get("Authorization"))
 
 		page, _ := strconv.Atoi(q.Get("page"))
 		pageSize, _ := strconv.Atoi(q.Get("page_size"))
@@ -126,6 +158,24 @@ func newFakeOpenverse(t *testing.T) *fakeOpenverse {
 			"results":      results,
 		})
 	})
+	// OAuth2 client credentials 换 token：仅接受 application/x-www-form-urlencoded
+	mux.HandleFunc("/v1/auth_tokens/token/", func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodPost, r.Method)
+		require.Equal(t, "application/x-www-form-urlencoded", r.Header.Get("Content-Type"))
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		f.recordToken(tokenReq{clientID: r.PostForm.Get("client_id"), grantType: r.PostForm.Get("grant_type")})
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"access_token": "test-access-token",
+			"token_type":   "Bearer",
+			"expires_in":   36000,
+			"scope":        "read write groups",
+		})
+	})
+
 	f.server = httptest.NewServer(mux)
 	t.Cleanup(f.server.Close)
 	return f
@@ -281,4 +331,107 @@ func TestCollectTaskFlow(t *testing.T) {
 		require.Equal(t, "collected", s.Status)
 		require.Equal(t, taskID, s.TaskID)
 	}
+}
+
+// TestCollectTaskDedup 重复触发同一采集任务不产生重复源素材（来源 URL 唯一约束）。
+func TestCollectTaskDedup(t *testing.T) {
+	fake := newFakeOpenverse(t)
+	mgo := startMongo(t)
+	h := newTestEngine(t, newTestConfig(fake.baseURL()), mgo)
+
+	create := func() string {
+		data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/collections", map[string]interface{}{
+			"keyword":  "dog",
+			"pages":    2,
+			"licenses": []string{"by", "cc0"},
+		})
+		taskID, _ := data["taskID"].(string)
+		require.NotEmpty(t, taskID)
+		return taskID
+	}
+
+	waitTaskDone(t, h, create())
+	require.Equal(t, int64(4), countSourceMaterials(t, mgo))
+
+	// 第二次触发同一任务：发现 4 条但全部命中唯一约束，不应新增
+	second := waitTaskDone(t, h, create())
+	require.Equal(t, float64(4), second["foundCount"])
+	require.Equal(t, float64(0), second["savedCount"], "all results should be duplicates")
+	require.Equal(t, int64(4), countSourceMaterials(t, mgo), "no duplicated source material should be inserted")
+}
+
+// TestCollectTaskRateLimit 采集请求遵循限速配置（相邻请求间隔不低于 requestInterval）。
+func TestCollectTaskRateLimit(t *testing.T) {
+	fake := newFakeOpenverse(t)
+	mgo := startMongo(t)
+	cfg := newTestConfig(fake.baseURL())
+	cfg.Openverse.RequestInterval = 100 * time.Millisecond
+	h := newTestEngine(t, cfg, mgo)
+
+	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/collections", map[string]interface{}{
+		"keyword":  "cat",
+		"pages":    3,
+		"licenses": []string{"cc0"},
+	})
+	taskID, _ := data["taskID"].(string)
+	require.NotEmpty(t, taskID)
+	waitTaskDone(t, h, taskID)
+
+	require.Equal(t, 3, fake.requestCount())
+	gaps := fake.requestGaps()
+	require.Len(t, gaps, 2)
+	for i, gap := range gaps {
+		require.GreaterOrEqual(t, gap, 95*time.Millisecond,
+			"request #%d came sooner than the configured interval", i+1)
+	}
+}
+
+// TestCollectTaskWithAPIKey 配置 API key 后按 OAuth2 client credentials 换取
+// token，并以 Bearer 头访问搜索接口；未配置时保持匿名（无 Authorization 头）。
+func TestCollectTaskWithAPIKey(t *testing.T) {
+	fake := newFakeOpenverse(t)
+	mgo := startMongo(t)
+	cfg := newTestConfig(fake.baseURL())
+	cfg.Openverse.ClientID = "test-client-id"
+	cfg.Openverse.ClientSecret = "test-client-secret"
+	h := newTestEngine(t, cfg, mgo)
+
+	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/collections", map[string]interface{}{
+		"keyword":  "rain",
+		"pages":    1,
+		"licenses": []string{"cc0"},
+	})
+	taskID, _ := data["taskID"].(string)
+	require.NotEmpty(t, taskID)
+	waitTaskDone(t, h, taskID)
+
+	tokens := fake.tokenRequests()
+	require.Len(t, tokens, 1, "token should be fetched once and cached")
+	require.Equal(t, "test-client-id", tokens[0].clientID)
+	require.Equal(t, "client_credentials", tokens[0].grantType)
+
+	hdrs := fake.authorizationHeaders()
+	require.Len(t, hdrs, 1)
+	require.Equal(t, "Bearer test-access-token", hdrs[0])
+}
+
+// TestAnonymousNoAuthHeader 匿名模式不携带 Authorization 头。
+func TestAnonymousNoAuthHeader(t *testing.T) {
+	fake := newFakeOpenverse(t)
+	mgo := startMongo(t)
+	h := newTestEngine(t, newTestConfig(fake.baseURL()), mgo)
+
+	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/collections", map[string]interface{}{
+		"keyword":  "cloud",
+		"pages":    1,
+		"licenses": []string{"cc0"},
+	})
+	taskID, _ := data["taskID"].(string)
+	require.NotEmpty(t, taskID)
+	waitTaskDone(t, h, taskID)
+
+	require.Empty(t, fake.tokenRequests(), "anonymous mode should not fetch a token")
+	hdrs := fake.authorizationHeaders()
+	require.Len(t, hdrs, 1)
+	require.Empty(t, hdrs[0])
 }
