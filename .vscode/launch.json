@@ -9,7 +9,7 @@
       "program": "${workspaceFolder}/cmd/manager",
       "args": ["-c=${workspaceFolder}/cmd/manager/config.yaml", "--v=4"],
       "cwd": "${workspaceFolder}",
-      // 前置条件：docker compose up -d（见 tasks: "deps: up"）
+      "preLaunchTask": "deps: up（MongoDB+MinIO 自启动）"
     },
     {
       "name": "Debug: 当前测试文件",
