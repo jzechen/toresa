@@ -27,3 +27,15 @@ drive:
   type: chrome
   port: 9005
   path: "browser"
+# Openverse 采集：API key（OAuth2 client credentials，留空则匿名）、限速与许可范围
+openverse:
+  baseURL: "https://api.openverse.org/v1"
+  clientID: ""
+  clientSecret: ""
+  pageSize: 20
+  requestInterval: 500ms
+  licenses:
+    - "by"
+    - "by-sa"
+    - "cc0"
+    - "pdm"

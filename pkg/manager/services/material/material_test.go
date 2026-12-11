@@ -35,10 +35,18 @@ import (
 type fakeOpenverse struct {
 	mu       sync.Mutex
 	server   *httptest.Server
+	failWith int          // >0 时图片搜索返回该状态码，模拟故障
 	reqs     []url.Values // 按到达顺序记录的 query
 	times    []time.Time  // 按到达顺序记录的请求时间
 	authHdrs []string     // 图片搜索请求携带的 Authorization 头
 	tokens   []tokenReq   // 换取 token 的请求
+}
+
+// failImages 让图片搜索返回指定状态码。
+func (f *fakeOpenverse) failImages(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failWith = status
 }
 
 type tokenReq struct {
@@ -114,6 +122,14 @@ func newFakeOpenverse(t *testing.T) *fakeOpenverse {
 	f := &fakeOpenverse{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/images/", func(w http.ResponseWriter, r *http.Request) {
+		if status := func() int {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.failWith
+		}(); status > 0 {
+			http.Error(w, "injected failure", status)
+			return
+		}
 		q := r.URL.Query()
 		f.record(q)
 		f.recordAuth(r.Header.Get("Authorization"))
@@ -261,14 +277,20 @@ func doJSON(t *testing.T, h http.Handler, method, path string, body interface{})
 // waitTaskDone 轮询任务直到终态，返回终态时的 data。
 func waitTaskDone(t *testing.T, h http.Handler, taskID string) map[string]interface{} {
 	t.Helper()
+	data := waitTaskTerminal(t, h, taskID)
+	require.Equal(t, mdb.CollectTaskSucceeded, data["status"], "task should succeed, got: %v", data)
+	return data
+}
+
+// waitTaskTerminal 轮询任务直到 succeeded 或 failed，返回终态时的 data。
+func waitTaskTerminal(t *testing.T, h http.Handler, taskID string) map[string]interface{} {
+	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		data := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/collections/"+taskID, nil)
 		switch data["status"] {
-		case mdb.CollectTaskSucceeded:
+		case mdb.CollectTaskSucceeded, mdb.CollectTaskFailed:
 			return data
-		case mdb.CollectTaskFailed:
-			t.Fatalf("task %s failed: %v", taskID, data["error"])
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("task %s not done in time, last: %v", taskID, data)
@@ -434,4 +456,37 @@ func TestAnonymousNoAuthHeader(t *testing.T) {
 	hdrs := fake.authorizationHeaders()
 	require.Len(t, hdrs, 1)
 	require.Empty(t, hdrs[0])
+}
+
+// TestCollectTaskFailure 采集失败时任务记录错误并停留在 failed 状态（可重试）。
+func TestCollectTaskFailure(t *testing.T) {
+	fake := newFakeOpenverse(t)
+	fake.failImages(http.StatusInternalServerError)
+	mgo := startMongo(t)
+	h := newTestEngine(t, newTestConfig(fake.baseURL()), mgo)
+
+	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/collections", map[string]interface{}{
+		"keyword":  "storm",
+		"pages":    2,
+		"licenses": []string{"cc0"},
+	})
+	taskID, _ := data["taskID"].(string)
+	require.NotEmpty(t, taskID)
+
+	terminal := waitTaskTerminal(t, h, taskID)
+	require.Equal(t, mdb.CollectTaskFailed, terminal["status"])
+	require.NotEmpty(t, terminal["error"], "failure reason should be recorded")
+	require.Equal(t, int64(0), countSourceMaterials(t, mgo))
+}
+
+// TestGetUnknownTask 查询不存在的任务返回 404。
+func TestGetUnknownTask(t *testing.T) {
+	fake := newFakeOpenverse(t)
+	mgo := startMongo(t)
+	h := newTestEngine(t, newTestConfig(fake.baseURL()), mgo)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/collections/no-such-task", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusNotFound, rec.Code)
 }
