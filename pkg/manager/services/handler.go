@@ -14,6 +14,7 @@ import (
 	"github.com/jzechen/toresa/pkg/manager/dto"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	"github.com/jzechen/toresa/pkg/manager/services/admin"
+	agentdomain "github.com/jzechen/toresa/pkg/manager/services/agent"
 	"github.com/jzechen/toresa/pkg/manager/services/material"
 	"github.com/jzechen/toresa/pkg/manager/services/sina"
 )
@@ -23,6 +24,7 @@ type Handler struct {
 	Sina     *sina.Handler
 	Material *material.Handler
 	Admin    *admin.Handler
+	Agent    *agentdomain.Handler
 }
 
 // NewHandler 构造聚合服务。
@@ -31,6 +33,7 @@ func NewHandler(cfg *config.CollectorManager, mgo mdb.Interface) *Handler {
 		Sina:     sina.NewSinaHandler(cfg, mgo),
 		Material: material.NewMaterialHandler(cfg, mgo),
 		Admin:    admin.NewAdminHandler(cfg, mgo),
+		Agent:    agentdomain.NewAgentHandler(cfg, mgo),
 	}
 }
 
@@ -122,4 +125,20 @@ func (h *Handler) GetAssetFile(ctx context.Context, req *dto.GetAssetFileReq) (*
 
 func (h *Handler) DownloadAsset(ctx context.Context, req *dto.GetAssetFileReq) (*dto.DownloadAssetRsp, error) {
 	return h.Material.DownloadAsset(ctx, req)
+}
+
+func (h *Handler) CreateChat(ctx context.Context, req *dto.NullRsp) (*dto.CreateChatRsp, error) {
+	return h.Agent.CreateChat(ctx, req)
+}
+
+func (h *Handler) ListChats(ctx context.Context, req *dto.ListChatsReq) (*dto.ListChatsRsp, error) {
+	return h.Agent.ListChats(ctx, req)
+}
+
+func (h *Handler) GetMessages(ctx context.Context, req *dto.GetChatReq) (*dto.ChatMessagesRsp, error) {
+	return h.Agent.GetMessages(ctx, req)
+}
+
+func (h *Handler) AppendAgentMessage(ctx context.Context, req *dto.SendAgentMessageReq, emit func(*dto.AgentEvent)) error {
+	return h.Agent.AppendAgentMessage(ctx, req, emit)
 }

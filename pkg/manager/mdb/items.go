@@ -204,3 +204,28 @@ type Comment struct {
 	LikeNum       int32  `bson:"like_num"`
 	CrawlTime     int32  `bson:"crawl_time"`
 }
+
+// agent 消息角色（OpenAI 兼容 chat message role）
+const (
+	AgentRoleSystem    = "system"
+	AgentRoleUser      = "user"
+	AgentRoleAssistant = "assistant"
+)
+
+// AgentChatMessage agent 会话内嵌消息（spec §8：单会话单文档内嵌，不单独成集合）。
+type AgentChatMessage struct {
+	Id_       string    `bson:"_id"` // 消息级 ID（SSE done 帧 messageID 取此值）
+	Role      string    `bson:"role"`
+	Content   string    `bson:"content"`
+	CreatedAt time.Time `bson:"created_at"`
+}
+
+// AgentChat agent 会话：会话元信息 + 内嵌全部消息。库内保留全量，
+// 发送给模型的上下文取最近 AgentContextWindow 条滚动窗口（spec §8）。
+type AgentChat struct {
+	Id_       string             `bson:"_id"`     // chatID（ObjectID hex）
+	Summary   string             `bson:"summary"` // 会话列表摘要：首条用户消息截断
+	Messages  []AgentChatMessage `bson:"messages"`
+	CreatedAt time.Time          `bson:"created_at"`
+	UpdatedAt time.Time          `bson:"updated_at"`
+}
