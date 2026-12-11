@@ -8,7 +8,11 @@
 package material_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jzechen/toresa/pkg/manager/mdb"
@@ -106,4 +110,75 @@ func browseAssetIDs(browse map[string]interface{}) []string {
 		}
 	}
 	return ids
+}
+
+// postDecision 发起终审裁决请求；encoding 为 json 或 form。
+// 返回 HTTP 状态码（不要求成功）。
+func postDecision(t *testing.T, h http.Handler, assetID, decision, encoding string) int {
+	t.Helper()
+	path := "/v1/collector/manager/material/assets/" + assetID + "/decision"
+	var req *http.Request
+	if encoding == "form" {
+		req = httptest.NewRequest(http.MethodPost, path, strings.NewReader("decision=" + decision))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	} else {
+		raw, err := json.Marshal(map[string]interface{}{"decision": decision})
+		require.NoError(t, err)
+		req = httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+// TestDecisionRejectExcludedAndValidation 覆盖：待审 → 淘汰（表单 POST），
+// 淘汰素材保留记录但不通过浏览端点访问；重复裁决/非法裁决/不存在素材的校验。
+func TestDecisionRejectExcludedAndValidation(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "cat")
+
+	// 表单编码（审核页按钮形态）：待审 → 淘汰
+	require.Equal(t, http.StatusOK, postDecision(t, h, assetIDs[1], "reject", "form"))
+
+	// 浏览端点：淘汰素材不可见
+	browse := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/assets", nil)
+	require.Equal(t, float64(0), browse["total"])
+	require.NotContains(t, browseAssetIDs(browse), assetIDs[1])
+
+	// 淘汰素材保留记录：变体查询仍可见，状态为 rejected
+	variants := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/"+sourceID+"/variants", nil)
+	found := false
+	for _, a := range variants["assets"].([]interface{}) {
+		asset := a.(map[string]interface{})
+		if asset["assetID"] == assetIDs[1] {
+			found = true
+			require.Equal(t, mdb.AssetRejected, asset["status"])
+		}
+	}
+	require.True(t, found, "rejected variant should be retained in variant listing")
+
+	// 重复裁决（已淘汰再淘汰）：409 冲突
+	require.Equal(t, http.StatusConflict, postDecision(t, h, assetIDs[1], "reject", "json"))
+	// 跨状态再裁决（已淘汰改上架）：409 冲突
+	require.Equal(t, http.StatusConflict, postDecision(t, h, assetIDs[1], "publish", "json"))
+
+	// 非法裁决取值：400
+	require.Equal(t, http.StatusBadRequest, postDecision(t, h, assetIDs[2], "maybe", "json"))
+
+	// 不存在的素材：404
+	require.Equal(t, http.StatusNotFound, postDecision(t, h, "no-such-asset", "publish", "json"))
+
+	// 待审素材仍未被误流转
+	variants = doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/"+sourceID+"/variants", nil)
+	for _, a := range variants["assets"].([]interface{}) {
+		asset := a.(map[string]interface{})
+		if asset["assetID"] == assetIDs[2] {
+			require.Equal(t, mdb.AssetPendingReview, asset["status"])
+		}
+	}
 }
