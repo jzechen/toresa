@@ -62,6 +62,10 @@ func ErrorHandler() gin.HandlerFunc {
 					ctx.JSON(http.StatusNotFound, gin.H{"code": ec, "msg": ec.Error()})
 					return
 				}
+				if ec == errcode.Conflict {
+					ctx.JSON(http.StatusConflict, gin.H{"code": ec, "msg": ec.Error()})
+					return
+				}
 				ctx.JSON(http.StatusBadRequest, gin.H{
 					"code": ec,
 					"msg":  ec.Error(),

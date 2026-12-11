@@ -26,9 +26,17 @@ const (
 	CollectTaskFailed    = "failed"    // 失败，记录错误
 )
 
-// 素材状态（本票只产生待审；上架/淘汰由终审票扩展）
+// 素材状态（状态机：待审 → 上架/淘汰；终审裁决流转，淘汰保留记录不对外可见）
 const (
 	AssetPendingReview = "pending_review" // 待审
+	AssetPublished     = "published"      // 上架（终审通过）
+	AssetRejected      = "rejected"       // 淘汰（终审不通过，保留记录）
+)
+
+// 终审裁决取值
+const (
+	ReviewDecisionPublish = "publish" // 通过 → 上架
+	ReviewDecisionReject  = "reject"  // 淘汰 → 淘汰
 )
 
 // 采集任务类型

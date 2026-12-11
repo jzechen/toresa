@@ -64,3 +64,11 @@ func (h *Handler) GetSourceMaterial(ctx context.Context, req *dto.GetSourceMater
 func (h *Handler) ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*dto.ListVariantsRsp, error) {
 	return h.Material.ListVariants(ctx, req)
 }
+
+func (h *Handler) DecideAsset(ctx context.Context, req *dto.DecideAssetReq) (*dto.NullRsp, error) {
+	return h.Material.DecideAsset(ctx, req)
+}
+
+func (h *Handler) BrowseAssets(ctx context.Context, req *dto.BrowseAssetsReq) (*dto.BrowseAssetsRsp, error) {
+	return h.Material.BrowseAssets(ctx, req)
+}

@@ -30,6 +30,12 @@ func (g *Engine) CreateHandler() http.Handler {
 	material.GET("/sources/:sourceID", g.getSourceMaterial)
 	material.GET("/sources/:sourceID/variants", g.listVariants)
 
+	// 素材域：终审裁决
+	material.POST("/assets/:assetID/decision", g.decideAsset)
+
+	// 素材域：上架浏览
+	material.GET("/assets", g.browseAssets)
+
 	// TODO: add router handle here
 
 	return g

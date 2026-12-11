@@ -19,6 +19,7 @@ const (
 	ServerErr                      // server error
 	NotFound                       // not found
 	InvalidArgument                // invalid argument
+	Conflict                       // conflict with current state
 
 	// TODO: add error code here
 )

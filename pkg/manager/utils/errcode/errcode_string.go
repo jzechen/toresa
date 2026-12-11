@@ -14,14 +14,15 @@ func _() {
 	_ = x[ServerErr-3]
 	_ = x[NotFound-4]
 	_ = x[InvalidArgument-5]
+	_ = x[Conflict-6]
 }
 
-const _ErrCode_name = "successdatabase operation errorjson marshall or unmarshall errorserver errornot foundinvalid argument"
+const _ErrCode_name = "successdatabase operation errorjson marshall or unmarshall errorserver errornot foundinvalid argumentconflict with current state"
 
-var _ErrCode_index = [...]uint8{0, 7, 31, 64, 76, 85, 101}
+var _ErrCode_index = [...]uint8{0, 7, 31, 64, 76, 85, 101, 128}
 
 func (i ErrCode) String() string {
-	if i < 0 || i > 5 {
+	if i < 0 || i > 6 {
 		return "ErrCode(" + strconv.FormatInt(int64(i), 10) + ")"
 	}
 	idx := int64(i) - 0
