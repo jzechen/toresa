@@ -38,8 +38,15 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 		klog.ErrorS(err, "caption profile not configured", "profile", req.CaptionProfile)
 		return nil, errcode.InvalidArgument
 	}
-	if _, err := h.conf.Generation.Profile(req.GenerateProfile, config.ProviderTypeGenerate); err != nil {
+	generateProfile, err := h.conf.Generation.Profile(req.GenerateProfile, config.ProviderTypeGenerate)
+	if err != nil {
 		klog.ErrorS(err, "generate profile not configured", "profile", req.GenerateProfile)
+		return nil, errcode.InvalidArgument
+	}
+	// 生成客户端按 adapter 配置构造（ADR-0002）：adapter 名未注册同样属于
+	// 配置错误，触发时即拒绝，不让任务进异步流程后才失败
+	if _, err := generation.NewGenerator(*generateProfile); err != nil {
+		klog.ErrorS(err, "generate client not available", "profile", req.GenerateProfile)
 		return nil, errcode.InvalidArgument
 	}
 	if h.store == nil {
@@ -218,7 +225,13 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 		return
 	}
 	captionClient := generation.NewClient(*captionProfile)
-	generateClient := generation.NewClient(*generateProfile)
+	// 生成走 NewGenerator 分发（ADR-0002）：profile 配了 adapter（如百炼生图
+	// 的 dashscope-image）走 Adapter，否则走 OpenAI 兼容主干
+	generateClient, err := generation.NewGenerator(*generateProfile)
+	if err != nil {
+		h.failRefinement(task, err)
+		return
+	}
 
 	// 初筛策略：未配置 score 类 profile 时为 nil（变体直接进入待审）
 	policy, err := h.buildScreeningPolicy()
