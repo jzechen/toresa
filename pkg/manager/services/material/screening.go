@@ -91,10 +91,12 @@ func (h *Handler) screenVariant(ctx context.Context, policy *screeningPolicy, da
 
 // findDuplicateFingerprint 感知指纹判重：与所有未淘汰变体的指纹比较，
 // 汉明距离 ≤ distance 即判为雷同。淘汰记录不作为判重基准——低分雷同
-// 不应连坐挡住后来同样图案的高分变体。
+// 不应连坐挡住后来同样图案的高分变体。指纹为 0 的记录不作为判重基准：
+// 图片解码失败的变体没有指纹（入库时落 0），近纯色图的指纹也可能退化
+// 为 0，把 0 当基准会让这类变体被误判为雷同。
 func (h *Handler) findDuplicateFingerprint(ctx context.Context, phash uint64, distance int) (bool, error) {
 	filter := bson.D{
-		{Key: "phash", Value: bson.D{{Key: "$ne", Value: nil}}},
+		{Key: "phash", Value: bson.D{{Key: "$ne", Value: 0}}},
 		{Key: "status", Value: bson.D{{Key: "$ne", Value: mdb.AssetRejected}}},
 	}
 	cur, err := h.asset.Find(ctx, filter,

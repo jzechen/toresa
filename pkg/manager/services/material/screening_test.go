@@ -540,3 +540,59 @@ func TestPartialFailureRetryLeavesOneVariantSet(t *testing.T) {
 	}
 	require.True(t, isDup, "expected duplicate key error, got: %v", err)
 }
+
+// solidPNG 生成一张纯色 PNG（近纯色图的 pHash 会退化为 0）。
+func solidPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for x := 0; x < 64; x++ {
+		for y := 0; y < 64; y++ {
+			img.Set(x, y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, img))
+	return buf.Bytes()
+}
+
+// TestScreeningDedupIgnoresFingerprintless 无指纹变体不作为判重基准：
+// 解码失败的变体没有指纹（入库落 0），纯色图的 pHash 也退化为 0，
+// 两者都不应把后来的变体连坐判重淘汰；判重本身仍然生效。
+func TestScreeningDedupIgnoresFingerprintless(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	// v1 非法图片字节（解码失败，无指纹）；v2 纯白图（pHash 退化为 0）；
+	// v3/v4 同一结构化图案（split 32）
+	fakes := newScreeningFakes(t,
+		func(call int) []byte {
+			switch call {
+			case 1:
+				return []byte("this is not an image")
+			case 2:
+				return solidPNG(t)
+			default:
+				return patternPNG(t, 32)
+			}
+		},
+		func(int) float64 { return 8.0 },
+	)
+	h, mgo, _ := screeningEngine(t, fakeOV, fakes, config.ScreeningConfig{
+		Profile:       "aesthetic",
+		DedupDistance: 0, // 仅完全相同指纹判重
+	}, false)
+
+	sourceID := firstSource(t, h, mgo, "fog")
+	terminal := triggerRefinement(t, h, []string{sourceID}, 4)
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "task data: %v", terminal)
+
+	assets := listVariantsOf(t, h, sourceID)
+	require.Len(t, assets, 4)
+	// v1：无指纹（phash 落 0）不参与判重，正常进入待审
+	require.Equal(t, mdb.AssetPendingReview, assets[0]["status"], "v1: %v", assets[0])
+	// v2：pHash 退化为 0，不得被无指纹变体连坐判重（关键断言）
+	require.Equal(t, mdb.AssetPendingReview, assets[1]["status"], "v2: %v", assets[1])
+	// v3：与已有待审变体指纹不同，进入待审
+	require.Equal(t, mdb.AssetPendingReview, assets[2]["status"], "v3: %v", assets[2])
+	// v4：与 v3 雷同，判重仍然生效
+	require.Equal(t, mdb.AssetRejected, assets[3]["status"], "v4: %v", assets[3])
+	require.Equal(t, mdb.AssetRejectDuplicate, strOf(assets[3], "rejectReason"))
+}
