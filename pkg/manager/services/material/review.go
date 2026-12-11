@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jzechen/toresa/pkg/manager/dto"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
@@ -113,6 +114,101 @@ func (h *Handler) BrowseAssets(ctx context.Context, req *dto.BrowseAssetsReq) (*
 		})
 	}
 	return rsp, nil
+}
+
+// GetAssetFile 读取素材文件本体（审核页预览）。
+func (h *Handler) GetAssetFile(ctx context.Context, req *dto.GetAssetFileReq) (*dto.AssetFileRsp, error) {
+	asset, err := h.getAsset(ctx, req.AssetID)
+	if err != nil {
+		return nil, err
+	}
+	return h.readAssetFile(ctx, asset)
+}
+
+// DownloadAsset 下载已上架素材：返回文件本体与源素材的许可证/署名元数据
+//（由 HTTP 层写入响应头，履行署名义务，ADR-0001）。
+// 待审素材尚未上架，淘汰素材保留记录但不对外可见，均不可下载。
+func (h *Handler) DownloadAsset(ctx context.Context, req *dto.GetAssetFileReq) (*dto.DownloadAssetRsp, error) {
+	asset, err := h.getAsset(ctx, req.AssetID)
+	if err != nil {
+		return nil, err
+	}
+	if asset.Status != mdb.AssetPublished {
+		return nil, errcode.NotFound
+	}
+
+	file, err := h.readAssetFile(ctx, asset)
+	if err != nil {
+		return nil, err
+	}
+
+	var sm mdb.SourceMaterial
+	err = h.source.FindOne(ctx, bson.D{{Key: "_id", Value: asset.SourceID}}).Decode(&sm)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, errcode.NotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find source material failed with %w", err)
+	}
+
+	return &dto.DownloadAssetRsp{
+		AssetFileRsp:   *file,
+		FileName:       asset.Id_ + fileExtension(asset.StorageKey),
+		SourceURL:      sm.SourceURL,
+		Creator:        sm.Creator,
+		CreatorURL:     sm.CreatorURL,
+		License:        sm.License,
+		LicenseVersion: sm.LicenseVersion,
+		LicenseURL:     sm.LicenseURL,
+		Attribution:    sm.Attribution,
+	}, nil
+}
+
+// getAsset 按 ID 取素材，不存在返回 NotFound。
+func (h *Handler) getAsset(ctx context.Context, assetID string) (*mdb.Asset, error) {
+	var asset mdb.Asset
+	err := h.asset.FindOne(ctx, bson.D{{Key: "_id", Value: assetID}}).Decode(&asset)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, errcode.NotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find asset failed with %w", err)
+	}
+	return &asset, nil
+}
+
+// readAssetFile 从对象存储读素材文件。
+func (h *Handler) readAssetFile(ctx context.Context, asset *mdb.Asset) (*dto.AssetFileRsp, error) {
+	if h.store == nil {
+		return nil, errcode.ServerErr
+	}
+	data, err := h.store.Get(ctx, asset.StorageKey)
+	if err != nil {
+		return nil, fmt.Errorf("get object %s failed with %w", asset.StorageKey, err)
+	}
+	return &dto.AssetFileRsp{Data: data, ContentType: fileContentType(asset.StorageKey)}, nil
+}
+
+// fileContentType 按对象 key 扩展名给出 Content-Type。
+func fileContentType(key string) string {
+	switch {
+	case strings.HasSuffix(key, ".png"):
+		return "image/png"
+	case strings.HasSuffix(key, ".jpg"), strings.HasSuffix(key, ".jpeg"):
+		return "image/jpeg"
+	case strings.HasSuffix(key, ".webp"):
+		return "image/webp"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+// fileExtension 取对象 key 的扩展名（含点）。
+func fileExtension(key string) string {
+	if i := strings.LastIndexByte(key, '.'); i >= 0 {
+		return key[i:]
+	}
+	return ""
 }
 
 // loadSources 按素材的所属源素材批量取源素材，返回 id → 源素材。

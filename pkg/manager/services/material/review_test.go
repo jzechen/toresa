@@ -9,6 +9,7 @@ package material_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	"github.com/stretchr/testify/require"
+	"go.mongodb.org/mongo-driver/bson"
 )
 
 // ---------------------------------------------------------------------------
@@ -99,6 +101,57 @@ func TestDecisionPublishAndBrowse(t *testing.T) {
 	}
 	require.True(t, statuses[mdb.AssetPublished], "published variant should be listed")
 	require.True(t, statuses[mdb.AssetPendingReview], "pending variants should remain")
+}
+
+// TestDownloadPublishedAssetWithAttribution 覆盖：下载已上架素材返回文件本体，
+// 响应携带许可证与署名信息（来源 URL、作者、license，ADR-0001）；
+// 待审与淘汰素材不可下载。
+func TestDownloadPublishedAssetWithAttribution(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "rain")
+
+	download := func(assetID string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/assets/"+assetID+"/download", nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 待审素材不可下载
+	require.Equal(t, http.StatusNotFound, download(assetIDs[0]).Code)
+
+	// 上架后可下载：文件本体 + 许可证/署名响应头
+	require.Equal(t, http.StatusOK, postDecision(t, h, assetIDs[0], "publish", "json"))
+	rec := download(assetIDs[0])
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, testPNG(t), rec.Body.Bytes(), "downloaded bytes should be the stored object")
+	require.Contains(t, rec.Header().Get("Content-Type"), "image/png")
+	require.NotEmpty(t, rec.Header().Get("Content-Disposition"))
+	require.Equal(t, "by", rec.Header().Get("X-License"), "license header should come from the source material")
+	require.Equal(t, "4.0", rec.Header().Get("X-License-Version"))
+	require.NotEmpty(t, rec.Header().Get("X-License-URL"))
+	require.NotEmpty(t, rec.Header().Get("X-Creator"), "author header should come from the source material")
+	require.NotEmpty(t, rec.Header().Get("X-Source-URL"), "source URL header should point at the origin image")
+	require.NotEmpty(t, rec.Header().Get("X-Attribution"))
+	require.Contains(t, rec.Header().Get("X-Attribution"), rec.Header().Get("X-Creator"))
+
+	// 淘汰素材不可下载（保留记录但不通过下载端点访问）
+	require.Equal(t, http.StatusOK, postDecision(t, h, assetIDs[1], "reject", "json"))
+	require.Equal(t, http.StatusNotFound, download(assetIDs[1]).Code)
+
+	// 源素材信息确实来自落库的源素材（对照 mdb 记录）
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	var sm mdb.SourceMaterial
+	require.NoError(t, coll.FindOne(context.Background(), bson.D{{Key: "_id", Value: sourceID}}).Decode(&sm))
+	require.Equal(t, sm.Creator, rec.Header().Get("X-Creator"))
+	require.Equal(t, sm.SourceURL, rec.Header().Get("X-Source-URL"))
+	require.Equal(t, sm.License, rec.Header().Get("X-License"))
 }
 
 func browseAssetIDs(browse map[string]interface{}) []string {

@@ -72,3 +72,11 @@ func (h *Handler) DecideAsset(ctx context.Context, req *dto.DecideAssetReq) (*dt
 func (h *Handler) BrowseAssets(ctx context.Context, req *dto.BrowseAssetsReq) (*dto.BrowseAssetsRsp, error) {
 	return h.Material.BrowseAssets(ctx, req)
 }
+
+func (h *Handler) GetAssetFile(ctx context.Context, req *dto.GetAssetFileReq) (*dto.AssetFileRsp, error) {
+	return h.Material.GetAssetFile(ctx, req)
+}
+
+func (h *Handler) DownloadAsset(ctx context.Context, req *dto.GetAssetFileReq) (*dto.DownloadAssetRsp, error) {
+	return h.Material.DownloadAsset(ctx, req)
+}

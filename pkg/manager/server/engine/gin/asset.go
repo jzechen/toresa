@@ -31,6 +31,47 @@ func (g *Engine) decideAsset(ctx *gin.Context) {
 	response.JsonResponse(ctx, "material/decideAsset", rsp, err)
 }
 
+// getAssetFile 返回素材文件本体（审核页图片预览）。
+func (g *Engine) getAssetFile(ctx *gin.Context) {
+	req := dto.AssetURIReq{}
+	err := ctx.ShouldBindUri(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "material/getAssetFile", "validate", err)
+
+	klog.V(4).InfoS("material/getAssetFile", "req", req)
+	rsp, err := g.services.GetAssetFile(ctx.Request.Context(), &req)
+	if err != nil {
+		ctx.Error(err)
+		return
+	}
+	ctx.Data(http.StatusOK, rsp.ContentType, rsp.Data)
+}
+
+// downloadAsset 下载已上架素材：文件本体 + 许可证/署名元数据写入响应头。
+func (g *Engine) downloadAsset(ctx *gin.Context) {
+	req := dto.AssetURIReq{}
+	err := ctx.ShouldBindUri(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "material/downloadAsset", "validate", err)
+
+	klog.V(4).InfoS("material/downloadAsset", "req", req)
+	rsp, err := g.services.DownloadAsset(ctx.Request.Context(), &req)
+	if err != nil {
+		ctx.Error(err)
+		return
+	}
+
+	hdr := ctx.Writer.Header()
+	hdr.Set("Content-Type", rsp.ContentType)
+	hdr.Set("Content-Disposition", `attachment; filename="`+rsp.FileName+`"`)
+	hdr.Set("X-Source-URL", rsp.SourceURL)
+	hdr.Set("X-Creator", rsp.Creator)
+	hdr.Set("X-Creator-URL", rsp.CreatorURL)
+	hdr.Set("X-License", rsp.License)
+	hdr.Set("X-License-Version", rsp.LicenseVersion)
+	hdr.Set("X-License-URL", rsp.LicenseURL)
+	hdr.Set("X-Attribution", rsp.Attribution)
+	ctx.Data(http.StatusOK, rsp.ContentType, rsp.Data)
+}
+
 // browseAssets 浏览已上架素材。
 func (g *Engine) browseAssets(ctx *gin.Context) {
 	req := dto.BrowseAssetsReq{}

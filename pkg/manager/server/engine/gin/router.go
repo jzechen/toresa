@@ -33,8 +33,10 @@ func (g *Engine) CreateHandler() http.Handler {
 	// 素材域：终审裁决
 	material.POST("/assets/:assetID/decision", g.decideAsset)
 
-	// 素材域：上架浏览
+	// 素材域：上架浏览与下载
 	material.GET("/assets", g.browseAssets)
+	material.GET("/assets/:assetID/file", g.getAssetFile)
+	material.GET("/assets/:assetID/download", g.downloadAsset)
 
 	// TODO: add router handle here
 
