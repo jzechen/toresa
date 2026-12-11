@@ -44,21 +44,25 @@ openverse:
 # 非标协议评分服务加 adapter 字段走 Adapter 接入，其余参数仍从本 profile 读取
 generation:
   profiles:
+    # 2026-12-11 选型（ADR-0007）：百炼为 caption/score/generate 主力；
+    # qwen-vl-max 已于 2026-10-10 下线，caption/score 换 qwen3-vl-plus（实测可用）
     - name: "qwen-vl-caption"
       type: "caption"
       baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
       apiKey: ""
-      model: "qwen-vl-max"
+      model: "qwen3-vl-plus"
     - name: "wanx-generate"
       type: "generate"
       baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
       apiKey: ""
-      model: "wanx2.1-t2i-turbo"
+      model: "z-image-turbo"      # ADR-0007：实测量优且无水印；百炼生图无 /images/generations
+                                  # 端点，接入需实现 dashscope 原生 messages 协议 Adapter
+      adapter: "dashscope-image"  # 待实现（ADR-0002 Adapter 机制）
     - name: "aesthetic"
       type: "score"
       baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
       apiKey: ""
-      model: "qwen-vl-max"
+      model: "qwen3-vl-plus"
       # adapter: "local-score"   # 本地评分模型（LAION aesthetic predictor 一类）时启用
   # 初筛：变体进入待审前自动评分与感知指纹判重；profile 为空表示关闭初筛
   screening:
