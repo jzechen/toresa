@@ -72,6 +72,14 @@ func (h *Handler) GetSourceMaterial(ctx context.Context, req *dto.GetSourceMater
 	return h.Material.GetSourceMaterial(ctx, req)
 }
 
+func (h *Handler) ListSourceMaterials(ctx context.Context, req *dto.ListSourceMaterialsReq) (*dto.ListSourceMaterialsRsp, error) {
+	return h.Material.ListSourceMaterials(ctx, req)
+}
+
+func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceFileRsp, error) {
+	return h.Material.GetSourceMaterialFile(ctx, req)
+}
+
 func (h *Handler) ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*dto.ListVariantsRsp, error) {
 	return h.Material.ListVariants(ctx, req)
 }
