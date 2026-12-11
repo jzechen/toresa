@@ -5,7 +5,7 @@ server:
   burst: 100
   requestTimeout: 60s
 mongo:
-  addr: "mongodb://root:root@172.17.0.1:27017"
+  addr: "mongodb://root:root@127.0.0.1:27017"
   database: "test"
   dialTimeout: "3s"
 scraper:
