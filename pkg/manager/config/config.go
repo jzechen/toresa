@@ -21,6 +21,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -34,6 +35,11 @@ type CollectorManager struct {
 	Generation GenerationConfig `yaml:"generation"`
 	Storage    StorageConfig    `yaml:"storage"`
 	Admin      AdminConfig      `yaml:"admin"`
+	Agent      AgentConfig      `yaml:"agent"`
+
+	// runtimeMu 保护可热更新配置段（Generation 等，见 runtime.go）：
+	// settings 集合写后整段替换，读侧取快照
+	runtimeMu sync.RWMutex
 }
 
 // AdminConfig 管理端管理员（ADR-0006）：单管理员账号密码登录。
@@ -122,7 +128,7 @@ func BuildConfig(opts *options.CollectorManagerOptions) (*CollectorManager, *vip
 		return nil, nil, err
 	}
 	if klog.V(4).Enabled() {
-		klog.Infoln("Using config: ", _config)
+		klog.Infoln("Using config: ", &_config)
 	}
 
 	return &_config, conf, nil
@@ -193,5 +199,13 @@ func (conf *CollectorManager) SetDefaultConfig() {
 	}
 	if conf.Admin.TokenTTL <= 0 {
 		conf.Admin.TokenTTL = DefaultAdminTokenTTL
+	}
+
+	// agent（spec §8）：护栏上限留空取默认；端点连接参数无默认（未配置即 agent 不可用）
+	if conf.Agent.MaxToolRounds <= 0 {
+		conf.Agent.MaxToolRounds = DefaultAgentMaxToolRounds
+	}
+	if conf.Agent.MaxRefineSources <= 0 {
+		conf.Agent.MaxRefineSources = DefaultAgentMaxRefineSources
 	}
 }

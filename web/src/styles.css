@@ -448,6 +448,26 @@ select {
   max-width: 560px;
 }
 
+/* ---- 密钥设置页（票 #30）---- */
+.settings-block {
+  margin-top: 14px;
+}
+.settings-block h3 {
+  margin: 4px 0 8px;
+  font-size: 14px;
+}
+.profile-fieldset {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 0 0 12px;
+  padding: 8px 12px 10px;
+}
+.profile-fieldset legend {
+  font-size: 13px;
+  color: var(--dim);
+  padding: 0 6px;
+}
+
 /* ---- 管理端：终审队列页（票 #31，延续 /review 审核页信息结构）---- */
 .admin-page .row h2 {
   margin: 0;

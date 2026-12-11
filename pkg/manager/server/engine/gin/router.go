@@ -53,6 +53,12 @@ func (g *Engine) CreateHandler() http.Handler {
 	authed.Use(middleware.JWTAuth())
 	authed.GET("/ping", g.adminPing)
 
+	// 密钥/Profile 配置（ADR-0006）：settings 集合读写 + 热生效
+	authed.GET("/settings/generation", g.adminGetGenerationSettings)
+	authed.PUT("/settings/generation", g.adminPutGenerationSettings)
+	authed.GET("/settings/agent", g.adminGetAgentSettings)
+	authed.PUT("/settings/agent", g.adminPutAgentSettings)
+
 	// TODO: add router handle here
 
 	return g
@@ -89,6 +95,38 @@ func (g *Engine) adminLogin(ctx *gin.Context) {
 func (g *Engine) adminPing(ctx *gin.Context) {
 	rsp, err := g.services.Ping(ctx.Request.Context(), &dto.NullRsp{})
 	response.JsonResponse(ctx, "admin/ping", rsp, err)
+}
+
+// adminGetGenerationSettings 查看生成配置（密钥掩码）。
+func (g *Engine) adminGetGenerationSettings(ctx *gin.Context) {
+	rsp, err := g.services.GetGenerationSettings(ctx.Request.Context(), &dto.NullRsp{})
+	response.JsonResponse(ctx, "admin/settings/generation", rsp, err)
+}
+
+// adminPutGenerationSettings 保存生成配置并热生效；apiKey 传 "" 表示保留旧值。
+func (g *Engine) adminPutGenerationSettings(ctx *gin.Context) {
+	req := dto.GenerationSettings{}
+	err := ctx.ShouldBind(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "admin/settings/generation", "validate", err)
+
+	rsp, err := g.services.PutGenerationSettings(ctx.Request.Context(), &req)
+	response.JsonResponse(ctx, "admin/settings/generation", rsp, err)
+}
+
+// adminGetAgentSettings 查看 agent 配置（密钥掩码）。
+func (g *Engine) adminGetAgentSettings(ctx *gin.Context) {
+	rsp, err := g.services.GetAgentSettings(ctx.Request.Context(), &dto.NullRsp{})
+	response.JsonResponse(ctx, "admin/settings/agent", rsp, err)
+}
+
+// adminPutAgentSettings 保存 agent 配置并热生效；apiKey 传 "" 表示保留旧值。
+func (g *Engine) adminPutAgentSettings(ctx *gin.Context) {
+	req := dto.AgentSettings{}
+	err := ctx.ShouldBind(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "admin/settings/agent", "validate", err)
+
+	rsp, err := g.services.PutAgentSettings(ctx.Request.Context(), &req)
+	response.JsonResponse(ctx, "admin/settings/agent", rsp, err)
 }
 
 func (g *Engine) createCollectTask(ctx *gin.Context) {

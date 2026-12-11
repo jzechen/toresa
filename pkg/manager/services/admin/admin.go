@@ -51,6 +51,7 @@ func NewAdminHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Handler
 		ttl:      cfg.Admin.TokenTTL,
 	}
 	h.bootstrapAdmin()
+	h.applyStoredSettings()
 	return h
 }
 

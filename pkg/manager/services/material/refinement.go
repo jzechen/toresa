@@ -33,12 +33,14 @@ const captionPrompt = "请描述这张图片的主体、构图、风格与色调
 // TriggerRefinement 对一批源素材触发改造：创建改造任务、把源素材置为"改造中"，
 // 异步执行 Caption → 再生成；变体全部进入"待审"（本票不做初筛）。
 func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinementReq) (*dto.TriggerRefinementRsp, error) {
-	// profile 在触发时校验：名字不存在或类型不匹配立即报错，不进异步流程
-	if _, err := h.conf.Generation.Profile(req.CaptionProfile, config.ProviderTypeCaption); err != nil {
+	// profile 在触发时校验：名字不存在或类型不匹配立即报错，不进异步流程。
+	// 读快照：settings 热更新（ADR-0006）会在运行中整段替换配置
+	gen := h.conf.GenerationSnapshot()
+	if _, err := gen.Profile(req.CaptionProfile, config.ProviderTypeCaption); err != nil {
 		klog.ErrorS(err, "caption profile not configured", "profile", req.CaptionProfile)
 		return nil, errcode.InvalidArgument
 	}
-	generateProfile, err := h.conf.Generation.Profile(req.GenerateProfile, config.ProviderTypeGenerate)
+	generateProfile, err := gen.Profile(req.GenerateProfile, config.ProviderTypeGenerate)
 	if err != nil {
 		klog.ErrorS(err, "generate profile not configured", "profile", req.GenerateProfile)
 		return nil, errcode.InvalidArgument
@@ -214,12 +216,15 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 		return
 	}
 
-	captionProfile, err := h.conf.Generation.Profile(task.CaptionProfile, config.ProviderTypeCaption)
+	// 取一次快照贯穿整批素材：settings 热更新后新任务用新值，
+	// 进行中的任务整批保持同一份配置（ADR-0006 热生效语义）
+	gen := h.conf.GenerationSnapshot()
+	captionProfile, err := gen.Profile(task.CaptionProfile, config.ProviderTypeCaption)
 	if err != nil {
 		h.failRefinement(task, err)
 		return
 	}
-	generateProfile, err := h.conf.Generation.Profile(task.GenerateProfile, config.ProviderTypeGenerate)
+	generateProfile, err := gen.Profile(task.GenerateProfile, config.ProviderTypeGenerate)
 	if err != nil {
 		h.failRefinement(task, err)
 		return

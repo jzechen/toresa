@@ -52,6 +52,22 @@ func (h *Handler) Ping(ctx context.Context, req *dto.NullRsp) (*dto.NullRsp, err
 	return h.Admin.Ping(ctx, req)
 }
 
+func (h *Handler) GetGenerationSettings(ctx context.Context, req *dto.NullRsp) (*dto.GenerationSettings, error) {
+	return h.Admin.GetGenerationSettings(ctx, req)
+}
+
+func (h *Handler) PutGenerationSettings(ctx context.Context, req *dto.GenerationSettings) (*dto.ApplySettingsRsp, error) {
+	return h.Admin.PutGenerationSettings(ctx, req)
+}
+
+func (h *Handler) GetAgentSettings(ctx context.Context, req *dto.NullRsp) (*dto.AgentSettings, error) {
+	return h.Admin.GetAgentSettings(ctx, req)
+}
+
+func (h *Handler) PutAgentSettings(ctx context.Context, req *dto.AgentSettings) (*dto.ApplySettingsRsp, error) {
+	return h.Admin.PutAgentSettings(ctx, req)
+}
+
 func (h *Handler) CreateCollectTask(ctx context.Context, req *dto.CreateCollectTaskReq) (*dto.CreateCollectTaskRsp, error) {
 	return h.Material.CreateCollectTask(ctx, req)
 }

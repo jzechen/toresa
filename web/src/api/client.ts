@@ -72,6 +72,14 @@ export function postJSON<T>(path: string, payload: unknown): Promise<T> {
   })
 }
 
+export function putJSON<T>(path: string, payload: unknown): Promise<T> {
+  return request<T>(path, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
 export function getJSON<T>(path: string): Promise<T> {
   return request<T>(path, { method: 'GET' })
 }
