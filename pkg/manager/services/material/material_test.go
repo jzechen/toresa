@@ -1,0 +1,284 @@
+/**
+ * @Time: 2026/12/11 10:00
+ * @Author: jzechen
+ * @File: material_test.go
+ * @Software: GoLand toresa
+ */
+
+package material_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jzechen/toresa/pkg/manager/config"
+	"github.com/jzechen/toresa/pkg/manager/mdb"
+	managergin "github.com/jzechen/toresa/pkg/manager/server/engine/gin"
+	"github.com/jzechen/toresa/pkg/manager/services"
+	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/modules/mongodb"
+	"go.mongodb.org/mongo-driver/bson"
+)
+
+// fakeOpenverse 记录收到的请求，并按 (q, page) 确定性地返回 page_size 条结果。
+type fakeOpenverse struct {
+	mu     sync.Mutex
+	server *httptest.Server
+	reqs   []url.Values // 按到达顺序记录的 query
+	times  []time.Time  // 按到达顺序记录的请求时间
+}
+
+func (f *fakeOpenverse) record(q url.Values) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reqs = append(f.reqs, q)
+	f.times = append(f.times, time.Now())
+}
+
+func (f *fakeOpenverse) requestCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.reqs)
+}
+
+func (f *fakeOpenverse) queryParamAll(key string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, q := range f.reqs {
+		out = append(out, q.Get(key))
+	}
+	return out
+}
+
+// requestGaps 返回相邻两次请求的间隔，用于校验限速。
+func (f *fakeOpenverse) requestGaps() []time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var gaps []time.Duration
+	for i := 1; i < len(f.times); i++ {
+		gaps = append(gaps, f.times[i].Sub(f.times[i-1]))
+	}
+	return gaps
+}
+
+// baseURL 与官方 BaseURL 形态一致：https://api.openverse.org/v1
+func (f *fakeOpenverse) baseURL() string {
+	return f.server.URL + "/v1"
+}
+
+func newFakeOpenverse(t *testing.T) *fakeOpenverse {
+	t.Helper()
+	f := &fakeOpenverse{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/images/", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		f.record(q)
+
+		page, _ := strconv.Atoi(q.Get("page"))
+		pageSize, _ := strconv.Atoi(q.Get("page_size"))
+		if page <= 0 {
+			page = 1
+		}
+		if pageSize <= 0 {
+			pageSize = 20
+		}
+		keyword := q.Get("q")
+
+		results := make([]map[string]interface{}, 0, pageSize)
+		for i := 1; i <= pageSize; i++ {
+			id := fmt.Sprintf("%s-p%d-r%d", keyword, page, i)
+			results = append(results, map[string]interface{}{
+				"id":                  id,
+				"title":               "title of " + id,
+				"foreign_landing_url": "https://www.flickr.com/photos/example/" + id,
+				"url":                 "https://live.staticflickr.com/" + id + ".jpg",
+				"thumbnail":           "https://api.openverse.org/v1/images/" + id + "/thumb/",
+				"creator":             "creator-" + id,
+				"creator_url":         "https://www.flickr.com/photos/creator",
+				"license":             "by",
+				"license_version":     "4.0",
+				"license_url":         "https://creativecommons.org/licenses/by/4.0/",
+				"provider":            "flickr",
+				"source":              "flickr",
+				"attribution":         "\"title of " + id + "\" by creator-" + id + " is licensed under CC BY 4.0",
+				"width":               1024,
+				"height":              683,
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"result_count": 240,
+			"page_count":   12,
+			"page_size":    pageSize,
+			"page":         page,
+			"results":      results,
+		})
+	})
+	f.server = httptest.NewServer(mux)
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+func startMongo(t *testing.T) mdb.Interface {
+	t.Helper()
+	ctx := context.Background()
+	container, err := mongodb.RunContainer(ctx, testcontainers.WithImage("mongo:6"))
+	if err != nil {
+		t.Fatalf("start mongodb testcontainer: %v", err)
+	}
+	t.Cleanup(func() { _ = container.Terminate(ctx) })
+
+	uri, err := container.ConnectionString(ctx)
+	if err != nil {
+		t.Fatalf("get mongodb connection string: %v", err)
+	}
+	mgo, err := mdb.NewMongoDBImpl(ctx, &config.MongoConfig{
+		Addr:        uri,
+		Database:    "toresa_test",
+		DialTimeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("connect mongodb: %v", err)
+	}
+	t.Cleanup(func() { _ = mgo.Close() })
+	return mgo
+}
+
+// newTestEngine 装配真实的 gin 引擎 + 素材域服务，供 HTTP API 序列驱动。
+func newTestEngine(t *testing.T, cfg *config.CollectorManager, mgo mdb.Interface) http.Handler {
+	t.Helper()
+	svc := services.NewHandler(cfg, mgo)
+	return managergin.NewGinEngine(svc).CreateHandler()
+}
+
+func newTestConfig(baseURL string) *config.CollectorManager {
+	return &config.CollectorManager{
+		Mongo: config.MongoConfig{
+			Database:    "toresa_test",
+			DialTimeout: 10 * time.Second,
+		},
+		Openverse: config.OpenverseConfig{
+			BaseURL:         baseURL,
+			PageSize:        2,
+			RequestInterval: time.Millisecond,
+			Licenses:        []string{"by", "cc0"},
+		},
+	}
+}
+
+// doJSON 发起请求并解析统一响应壳，返回 data 字段。
+func doJSON(t *testing.T, h http.Handler, method, path string, body interface{}) map[string]interface{} {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		reader = bytes.NewReader(raw)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+	var envelope struct {
+		Code int         `json:"code"`
+		Msg  string      `json:"msg"`
+		Data interface{} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &envelope))
+	require.Equal(t, 0, envelope.Code, "body: %s", rec.Body.String())
+
+	raw, err := json.Marshal(envelope.Data)
+	require.NoError(t, err)
+	data := map[string]interface{}{}
+	require.NoError(t, json.Unmarshal(raw, &data))
+	return data
+}
+
+// waitTaskDone 轮询任务直到终态，返回终态时的 data。
+func waitTaskDone(t *testing.T, h http.Handler, taskID string) map[string]interface{} {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		data := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/collections/"+taskID, nil)
+		switch data["status"] {
+		case mdb.CollectTaskSucceeded:
+			return data
+		case mdb.CollectTaskFailed:
+			t.Fatalf("task %s failed: %v", taskID, data["error"])
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("task %s not done in time, last: %v", taskID, data)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func countSourceMaterials(t *testing.T, mgo mdb.Interface) int64 {
+	t.Helper()
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	n, err := coll.CountDocuments(context.Background(), bson.D{})
+	require.NoError(t, err)
+	return n
+}
+
+// TestCollectTaskFlow 覆盖：创建任务 → 查询进度 → 源素材入库（含来源 URL/许可证/作者）。
+func TestCollectTaskFlow(t *testing.T) {
+	fake := newFakeOpenverse(t)
+	mgo := startMongo(t)
+	h := newTestEngine(t, newTestConfig(fake.baseURL()), mgo)
+
+	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/collections", map[string]interface{}{
+		"keyword":  "dog",
+		"pages":    2,
+		"licenses": []string{"by", "cc0"},
+	})
+	taskID, _ := data["taskID"].(string)
+	require.NotEmpty(t, taskID, "create task should return taskID")
+
+	done := waitTaskDone(t, h, taskID)
+	require.Equal(t, float64(2), done["donePages"], "two pages should be done")
+	require.Equal(t, float64(2), done["pages"])
+	require.Equal(t, float64(4), done["foundCount"], "page_size=2, 2 pages")
+	require.Equal(t, float64(4), done["savedCount"])
+	require.Equal(t, "dog", done["keyword"])
+
+	// Openverse 请求应带上关键词、许可范围与分页参数
+	require.Equal(t, []string{"dog", "dog"}, fake.queryParamAll("q"))
+	require.Equal(t, []string{"by,cc0", "by,cc0"}, fake.queryParamAll("license"))
+
+	// 源素材入库：每条含来源 URL、许可证、作者
+	require.Equal(t, int64(4), countSourceMaterials(t, mgo))
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	var stored []mdb.SourceMaterial
+	cur, err := coll.Find(context.Background(), bson.D{})
+	require.NoError(t, err)
+	require.NoError(t, cur.All(context.Background(), &stored))
+	require.Len(t, stored, 4)
+	for _, s := range stored {
+		require.NotEmpty(t, s.SourceURL)
+		require.NotEmpty(t, s.License)
+		require.NotEmpty(t, s.LicenseURL)
+		require.NotEmpty(t, s.Creator)
+		require.NotEmpty(t, s.Attribution)
+		require.NotEmpty(t, s.ForeignLandingURL)
+		require.Equal(t, "image", s.MediaType)
+		require.Equal(t, "collected", s.Status)
+		require.Equal(t, taskID, s.TaskID)
+	}
+}

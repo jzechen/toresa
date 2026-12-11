@@ -15,7 +15,7 @@ import (
 	"github.com/jzechen/toresa/pkg/manager/server/engine"
 	"github.com/jzechen/toresa/pkg/manager/server/engine/gin"
 	"github.com/jzechen/toresa/pkg/manager/server/rate"
-	"github.com/jzechen/toresa/pkg/manager/services/sina"
+	"github.com/jzechen/toresa/pkg/manager/services"
 	"k8s.io/klog/v2"
 	"net"
 	"net/http"
@@ -49,11 +49,11 @@ func NewCollectorManagerServer(ctx context.Context, cfg *config.CollectorManager
 		return nil, err
 	}
 
-	klog.V(4).Info("register the sina handler")
-	sinaHandler := sina.NewSinaHandler(cfg, mgo)
+	klog.V(4).Info("register the handlers")
+	handler := services.NewHandler(cfg, mgo)
 
 	klog.V(4).Info("generate a web engine")
-	ginEngine := gin.NewGinEngine(sinaHandler)
+	ginEngine := gin.NewGinEngine(handler)
 
 	klog.V(4).Info("register http server services")
 	handler := ginEngine.CreateHandler()

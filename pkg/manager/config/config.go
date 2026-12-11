@@ -22,10 +22,11 @@ import (
 
 type CollectorManager struct {
 	OriginConf *viper.Viper
-	Server     ServerConfig `yaml:"server"`
-	Mongo      MongoConfig  `yaml:"mongo"`
-	Scraper    ScrapeConfig `yaml:"scraper"`
-	Drive      DriveConfig  `yaml:"drive"`
+	Server     ServerConfig    `yaml:"server"`
+	Mongo      MongoConfig     `yaml:"mongo"`
+	Scraper    ScrapeConfig    `yaml:"scraper"`
+	Drive      DriveConfig     `yaml:"drive"`
+	Openverse  OpenverseConfig `yaml:"openverse"`
 }
 
 type ServerConfig struct {
@@ -106,6 +107,20 @@ func (conf *CollectorManager) SetDefaultConfig() {
 	}
 	if conf.Server.RequestTimeout == 0 {
 		conf.Server.RequestTimeout = time.Duration(60) * time.Second
+	}
+
+	// openverse
+	if conf.Openverse.BaseURL == "" {
+		conf.Openverse.BaseURL = DefaultOpenverseBaseURL
+	}
+	if conf.Openverse.PageSize <= 0 {
+		conf.Openverse.PageSize = DefaultOpenversePageSize
+	}
+	if conf.Openverse.RequestInterval <= 0 {
+		conf.Openverse.RequestInterval = DefaultOpenverseRequestInterval
+	}
+	if len(conf.Openverse.Licenses) == 0 {
+		conf.Openverse.Licenses = append(conf.Openverse.Licenses, DefaultOpenverseLicenses...)
 	}
 
 	// drive

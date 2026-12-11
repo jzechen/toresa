@@ -8,9 +8,11 @@
 package services
 
 import (
+	"github.com/jzechen/toresa/pkg/manager/services/material"
 	"github.com/jzechen/toresa/pkg/manager/services/sina"
 )
 
 type Interface interface {
 	sina.Interface
+	material.Interface
 }
