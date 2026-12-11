@@ -1,0 +1,68 @@
+/**
+ * @Time: 2026/12/12 00:30
+ * @Author: jzechen
+ * @File: settings.go
+ * @Software: GoLand toresa
+ */
+
+package dto
+
+// settings 集合的配置节 DTO（ADR-0006，spec §4）：GET/PUT /admin/settings/* 的
+// 契约形状，同时是 settings 集合的存储形状——json tag 服务 API 序列化，
+// bson tag 服务落库（与 json 同名；mdb 连接开启 UseJSONStructTags，本就以
+// json tag 兜底，显式写出以满足模型约定）。config 层同名结构只有 yaml tag，
+// 语义复用但序列化另立（spec §4：避免两套定义）。
+
+// ProviderProfileSetting 生成服务 Profile：config.ProviderProfile 的语义 +
+// 密钥掩码字段。GET 只回 apiKeyMasked（*** + 末 4 位）；PUT 用 apiKey 传新值，
+// 传 "" 表示保留旧值；apiKeyMasked 仅出现在响应中，写入时忽略。
+type ProviderProfileSetting struct {
+	Name         string `json:"name" bson:"name"`
+	Type         string `json:"type" bson:"type"`
+	BaseURL      string `json:"baseURL" bson:"baseURL"`
+	APIKey       string `json:"apiKey,omitempty" bson:"apiKey,omitempty"`
+	APIKeyMasked string `json:"apiKeyMasked,omitempty" bson:"-"`
+	Model        string `json:"model" bson:"model"`
+	Adapter      string `json:"adapter" bson:"adapter"`
+}
+
+// ScreeningSetting 初筛参数：config.ScreeningConfig 的 settings/API 形状。
+type ScreeningSetting struct {
+	// Profile score 类 profile 名；空表示初筛关闭
+	Profile string `json:"profile" bson:"profile"`
+	// AestheticThreshold 美学阈值，0 表示不按分淘汰
+	AestheticThreshold float64 `json:"aestheticThreshold" bson:"aestheticThreshold"`
+	// DedupDistance 感知指纹判重距离
+	DedupDistance int `json:"dedupDistance" bson:"dedupDistance"`
+}
+
+// GenerationSettings generation 配置节（settings 集合 `_id: "generation"`）。
+type GenerationSettings struct {
+	Profiles  []ProviderProfileSetting `json:"profiles" bson:"profiles"`
+	Screening ScreeningSetting         `json:"screening" bson:"screening"`
+}
+
+// AgentEndpointSetting agent 模型端点：config.AgentEndpoint 的语义 +
+// 密钥掩码字段（语义同 ProviderProfileSetting）。
+type AgentEndpointSetting struct {
+	BaseURL      string `json:"baseURL" bson:"baseURL"`
+	APIKey       string `json:"apiKey,omitempty" bson:"apiKey,omitempty"`
+	APIKeyMasked string `json:"apiKeyMasked,omitempty" bson:"-"`
+	Model        string `json:"model" bson:"model"`
+}
+
+// AgentSettings agent 配置节（settings 集合 `_id: "agent"`，spec §8）：
+// 主备端点与护栏上限，为 agent 票（T10）提供运行时配置来源。
+type AgentSettings struct {
+	Primary  AgentEndpointSetting `json:"primary" bson:"primary"`
+	Fallback AgentEndpointSetting `json:"fallback" bson:"fallback"`
+	// MaxToolRounds 单次请求 tool-call 循环上限；PUT 传 ≤0 保留现值
+	MaxToolRounds int `json:"maxToolRounds" bson:"maxToolRounds"`
+	// MaxRefineSources 单轮触发改造批的 sourceIDs 上限；PUT 传 ≤0 保留现值
+	MaxRefineSources int `json:"maxRefineSources" bson:"maxRefineSources"`
+}
+
+// ApplySettingsRsp 配置保存的返回：写入 settings 并热生效。
+type ApplySettingsRsp struct {
+	Applied bool `json:"applied"`
+}

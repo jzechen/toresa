@@ -1,9 +1,10 @@
 /**
  * 管理端壳（票 #12 变体 A「经典双栏」的管理端部分）：
- * 侧栏（终审 / 密钥设置 / 退出）+ 主内容区。页面为占位，
- * 终审（review-queue）与密钥设置（settings）由后续票接入。
+ * 侧栏（终审 / 密钥设置 / 退出）+ 主内容区。
+ * 密钥设置已接入 GET/PUT /admin/settings/*（票 #30）；终审为占位。
  */
 import { useState } from "react";
+import SettingsPage from "./settings/SettingsPage";
 
 type AdminPage = "review" | "settings";
 
@@ -41,7 +42,7 @@ export function AdminShell({ onLoggedOut }: AdminShellProps) {
         </button>
       </aside>
       <main className="admin-main">
-        {page === "review" ? <ReviewPagePlaceholder /> : <SettingsPagePlaceholder />}
+        {page === "review" ? <ReviewPagePlaceholder /> : <SettingsPage />}
       </main>
     </div>
   );
@@ -53,16 +54,6 @@ function ReviewPagePlaceholder() {
     <section className="admin-page">
       <h2>终审队列</h2>
       <p className="placeholder">待接入：审核队列列表 + publish / reject 裁决。</p>
-    </section>
-  );
-}
-
-/** 密钥设置占位：接入 GET/PUT /admin/settings/generation（后续票）。 */
-function SettingsPagePlaceholder() {
-  return (
-    <section className="admin-page">
-      <h2>密钥设置</h2>
-      <p className="placeholder">待接入：generation profiles 列表与 screening 参数（Mongo settings，热生效）。</p>
     </section>
   );
 }
