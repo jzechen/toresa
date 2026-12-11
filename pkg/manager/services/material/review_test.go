@@ -204,7 +204,8 @@ func TestReviewPageEmpty(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "暂无")
 }
 
-// TestAssetFileEndpoint 文件端点返回落库对象本体；不存在素材 404。
+// TestAssetFileEndpoint 文件端点返回落库对象本体；不存在素材 404；
+// 淘汰素材不可访问（仅待审与已上架可见）。
 func TestAssetFileEndpoint(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
@@ -221,6 +222,13 @@ func TestAssetFileEndpoint(t *testing.T) {
 	require.Contains(t, rec.Header().Get("Content-Type"), "image/png")
 
 	req = httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/assets/no-such/file", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+
+	// 淘汰素材不再通过文件端点暴露（保留记录但不对外可见）
+	require.Equal(t, http.StatusOK, postDecision(t, h, assetIDs[0], "reject", "json"))
+	req = httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/assets/"+assetIDs[0]+"/file", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusNotFound, rec.Code)
@@ -244,7 +252,7 @@ func postDecision(t *testing.T, h http.Handler, assetID, decision, encoding stri
 	path := "/v1/collector/manager/material/assets/" + assetID + "/decision"
 	var req *http.Request
 	if encoding == "form" {
-		req = httptest.NewRequest(http.MethodPost, path, strings.NewReader("decision=" + decision))
+		req = httptest.NewRequest(http.MethodPost, path, strings.NewReader("decision="+decision))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	} else {
 		raw, err := json.Marshal(map[string]interface{}{"decision": decision})

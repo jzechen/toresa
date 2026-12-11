@@ -175,10 +175,14 @@ func (h *Handler) BrowseAssets(ctx context.Context, req *dto.BrowseAssetsReq) (*
 }
 
 // GetAssetFile 读取素材文件本体（审核页预览）。
+// 仅待审与已上架素材可见；淘汰素材保留记录但不通过文件端点访问。
 func (h *Handler) GetAssetFile(ctx context.Context, req *dto.GetAssetFileReq) (*dto.AssetFileRsp, error) {
 	asset, err := h.getAsset(ctx, req.AssetID)
 	if err != nil {
 		return nil, err
+	}
+	if asset.Status != mdb.AssetPendingReview && asset.Status != mdb.AssetPublished {
+		return nil, errcode.NotFound
 	}
 	return h.readAssetFile(ctx, asset)
 }
