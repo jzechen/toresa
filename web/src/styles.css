@@ -621,3 +621,113 @@ select {
   border-color: var(--bad);
   opacity: 0.85;
 }
+
+/* ---- agent 右抽屉（票 #37）---- */
+.agent-page {
+  max-width: none;
+}
+.agent-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 460px;
+  max-width: 92vw;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  box-shadow: -4px 0 16px rgba(0, 0, 0, 0.06);
+  display: flex;
+  flex-direction: column;
+  z-index: 20;
+}
+.agent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.agent-chats {
+  max-height: 160px;
+  overflow: auto;
+  border-bottom: 1px solid var(--line);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.agent-chat-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+  border: none;
+  background: transparent;
+  padding: 6px 8px;
+  border-radius: 6px;
+  width: 100%;
+}
+.agent-chat-item span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.agent-chat-item span:last-child {
+  font-size: 11px;
+}
+.agent-chat-item:hover {
+  background: var(--bg);
+}
+.agent-chat-item.on {
+  background: var(--bg);
+  color: var(--acc);
+  font-weight: 600;
+}
+.agent-chat-item:disabled {
+  cursor: default;
+}
+.agent-messages {
+  flex: 1;
+  overflow: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.agent-bubble {
+  max-width: 85%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  align-self: flex-start;
+  background: var(--bg);
+}
+.agent-bubble.user {
+  align-self: flex-end;
+  background: var(--acc);
+  color: #fff;
+}
+.agent-bubble.failed {
+  background: #f6e4e4;
+  color: var(--bad);
+  align-self: flex-start;
+}
+.agent-input {
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  align-items: flex-end;
+}
+.agent-input textarea {
+  flex: 1;
+  resize: none;
+  height: 64px;
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
