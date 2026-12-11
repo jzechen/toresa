@@ -1,0 +1,50 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "deps: up（MongoDB+MinIO 自启动）",
+      "type": "shell",
+      "command": "docker compose up -d",
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "deps: down",
+      "type": "shell",
+      "command": "docker compose down",
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "run: manager",
+      "type": "shell",
+      "command": "go run ./cmd/manager/main.go -c=./cmd/manager/config.yaml --v=4",
+      "options": {"cwd": "${workspaceFolder}"},
+      "isBackground": true,
+      "problemMatcher": [],
+      "dependsOn": ["deps: up（MongoDB+MinIO 自启动）"]
+    },
+    {
+      "label": "test: MVP 全量（集成）",
+      "type": "shell",
+      "command": "go test -p 1 ./pkg/manager/config/ ./pkg/manager/generation/ ./pkg/manager/screening/ ./pkg/manager/storage/ ./pkg/manager/openverse/ ./pkg/manager/services/material/ ./pkg/manager/server/engine/gin/middleware/",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "DOCKER_HOST": "unix:///Users/jzechen/.colima/default/docker.sock",
+          "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": "/var/run/docker.sock"
+        }
+      },
+      "group": {"kind": "test", "isDefault": true},
+      "problemMatcher": []
+    },
+    {
+      "label": "build: manager",
+      "type": "shell",
+      "command": "go build ./cmd/manager/...",
+      "options": {"cwd": "${workspaceFolder}"},
+      "group": {"kind": "build", "isDefault": true},
+      "problemMatcher": ["$go"]
+    }
+  ]
+}
