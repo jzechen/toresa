@@ -33,6 +33,9 @@ func (g *Engine) CreateHandler() http.Handler {
 	material.GET("/sources/:sourceID/file", g.getSourceFile)
 	material.GET("/sources/:sourceID/variants", g.listVariants)
 
+	// 素材域：源素材全过程详情聚合（素材库详情页数据源，spec §7.4）
+	material.GET("/trace/:sourceID", g.getMaterialTrace)
+
 	// 素材域：审核页（内网，不设登录）与终审裁决
 	material.GET("/review", g.reviewPage)
 	material.POST("/assets/:assetID/decision", g.decideAsset)
@@ -147,4 +150,14 @@ func (g *Engine) listVariants(ctx *gin.Context) {
 	klog.V(4).InfoS("material/listVariants", "req", req)
 	rsp, err := g.services.ListVariants(ctx.Request.Context(), &req)
 	response.JsonResponse(ctx, "material/listVariants", rsp, err)
+}
+
+func (g *Engine) getMaterialTrace(ctx *gin.Context) {
+	req := dto.GetMaterialTraceReq{}
+	err := ctx.ShouldBindUri(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "material/getMaterialTrace", "validate", err)
+
+	klog.V(4).InfoS("material/getMaterialTrace", "req", req)
+	rsp, err := g.services.GetMaterialTrace(ctx.Request.Context(), &req)
+	response.JsonResponse(ctx, "material/getMaterialTrace", rsp, err)
 }
