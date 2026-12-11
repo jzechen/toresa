@@ -9,6 +9,7 @@ package storage_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/jzechen/toresa/pkg/manager/config"
@@ -60,4 +61,27 @@ func TestPutGetRoundtrip(t *testing.T) {
 
 	_, err = client.Get(ctx, "assets/no-such.png")
 	require.Error(t, err, "missing object should error")
+}
+
+// TestEnsureBucketConcurrent 并发 EnsureBucket（两个改造任务同时开跑的场景）
+// 必须幂等：check-then-create 的竞态下后到者会撞上 BucketAlreadyOwnedByYou，
+// 不应作为错误抛出。
+func TestEnsureBucketConcurrent(t *testing.T) {
+	client, _ := startMinIO(t)
+	ctx := context.Background()
+
+	const n = 4
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = client.EnsureBucket(ctx)
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		require.NoError(t, err, "concurrent ensure %d should be idempotent", i)
+	}
 }
