@@ -364,3 +364,65 @@ select {
   background: var(--panel);
   max-width: 560px;
 }
+
+/* ---- 管理端：终审队列页（票 #31，延续 /review 审核页信息结构）---- */
+.admin-page .row h2 {
+  margin: 0;
+}
+.review-grid {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  gap: 16px;
+}
+.review-card .review-img {
+  width: 100%;
+  height: 260px;
+  object-fit: contain;
+  background: var(--bg);
+  border-radius: 4px;
+}
+.review-title {
+  margin-top: 8px;
+}
+.review-card .kv {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  margin-top: 8px;
+}
+.review-card .kv td {
+  padding: 3px 6px 3px 0;
+  vertical-align: top;
+  border-bottom: 1px solid var(--bg);
+}
+.review-card .kv td.label {
+  color: var(--dim);
+  white-space: nowrap;
+  width: 84px;
+}
+.review-card .source-img {
+  max-width: 120px;
+  max-height: 80px;
+  display: block;
+  margin-top: 4px;
+  border-radius: 4px;
+}
+.review-card a {
+  color: var(--acc);
+  text-decoration: none;
+  word-break: break-all;
+}
+.review-actions {
+  margin-top: 10px;
+}
+.review-card button.reject {
+  color: var(--bad);
+  border-color: var(--bad);
+  background: #fff;
+}
+.review-card button.reject:hover:not(:disabled) {
+  color: var(--bad);
+  border-color: var(--bad);
+  opacity: 0.85;
+}
