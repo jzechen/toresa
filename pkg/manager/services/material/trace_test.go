@@ -29,7 +29,8 @@ func TestMaterialTraceFullPipeline(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	_, storageCfg := startMinIOStorage(t)
-	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	// 终审裁决端点已迁入 JWT 组（票 #39），故用管理端引擎 + 登录取 token
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
 
 	// 采集：pageSize=2、1 页 → 2 条源素材
 	sourceIDs := collectSomeSources(t, h, mgo, "sea", 1)
@@ -68,10 +69,9 @@ func TestMaterialTraceFullPipeline(t *testing.T) {
 	for _, a := range assets {
 		assetIDs = append(assetIDs, a.(map[string]interface{})["assetID"].(string))
 	}
-	doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/assets/"+assetIDs[0]+"/decision",
-		map[string]interface{}{"decision": "publish"})
-	doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/assets/"+assetIDs[1]+"/decision",
-		map[string]interface{}{"decision": "reject"})
+	token := reviewQueueLogin(t, h)
+	require.Equal(t, http.StatusOK, postDecision(t, h, token, assetIDs[0], "publish", "json"))
+	require.Equal(t, http.StatusOK, postDecision(t, h, token, assetIDs[1], "reject", "json"))
 
 	// 聚合：单请求覆盖全过程
 	trace := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/trace/"+sourceIDs[0], nil)
