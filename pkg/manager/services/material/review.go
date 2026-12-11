@@ -21,13 +21,6 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
-// assetWithScore 在 Asset 之上容忍可选的初筛评分字段
-//（初筛票提供 score 时存在；缺省为空，审核页不渲染评分行）。
-type assetWithScore struct {
-	mdb.Asset `bson:",inline"`
-	Score     *float64 `bson:"score,omitempty"`
-}
-
 // ListReviewQueue 审核队列：待审素材与其源素材、Caption、生成参数对照。
 func (h *Handler) ListReviewQueue(ctx context.Context, req *dto.GetReviewQueueReq) (*dto.ReviewQueueRsp, error) {
 	limit := req.Limit
@@ -48,12 +41,12 @@ func (h *Handler) ListReviewQueue(ctx context.Context, req *dto.GetReviewQueueRe
 	if err != nil {
 		return nil, fmt.Errorf("find pending assets failed with %w", err)
 	}
-	var assets []assetWithScore
+	var assets []mdb.Asset
 	if err := cur.All(ctx, &assets); err != nil {
 		return nil, fmt.Errorf("decode assets failed with %w", err)
 	}
 
-	sources, err := h.loadSources(ctx, stripScores(assets))
+	sources, err := h.loadSources(ctx, assets)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +64,7 @@ func (h *Handler) ListReviewQueue(ctx context.Context, req *dto.GetReviewQueueRe
 			Model:     a.Model,
 			Prompt:    a.Prompt,
 			Seed:      a.Seed,
-			Score:     a.Score,
+			Score:     &a.Score,
 			CreatedAt: a.CreatedAt,
 
 			Caption:           sm.Caption,
@@ -86,17 +79,8 @@ func (h *Handler) ListReviewQueue(ctx context.Context, req *dto.GetReviewQueueRe
 	return rsp, nil
 }
 
-// stripScores 把带评分的素材列表降为普通素材列表（供 loadSources 取源素材）。
-func stripScores(assets []assetWithScore) []mdb.Asset {
-	out := make([]mdb.Asset, 0, len(assets))
-	for _, a := range assets {
-		out = append(out, a.Asset)
-	}
-	return out
-}
-
 // DecideAsset 终审裁决：仅"待审"素材可裁决，通过 → 上架，淘汰 → 淘汰
-//（保留记录，不对外可见）。重复裁决或对已裁决素材再裁决报冲突。
+// （保留记录，不对外可见）。重复裁决或对已裁决素材再裁决报冲突。
 func (h *Handler) DecideAsset(ctx context.Context, req *dto.DecideAssetReq) (*dto.NullRsp, error) {
 	status := ""
 	switch req.Decision {
@@ -167,23 +151,23 @@ func (h *Handler) BrowseAssets(ctx context.Context, req *dto.BrowseAssetsReq) (*
 	for _, a := range assets {
 		sm := sources[a.SourceID]
 		rsp.Assets = append(rsp.Assets, dto.PublishedAssetRsp{
-			AssetID:    a.Id_,
-			SourceID:   a.SourceID,
-			MediaType:  a.MediaType,
-			VariantNo:  a.VariantNo,
-			Status:     a.Status,
-			Profile:    a.Profile,
-			Model:      a.Model,
-			Prompt:     a.Prompt,
-			Seed:       a.Seed,
-			CreatedAt:  a.CreatedAt,
-			License:    sm.License,
-			LicenseVersion: sm.LicenseVersion,
-			LicenseURL: sm.LicenseURL,
-			Creator:    sm.Creator,
-			CreatorURL: sm.CreatorURL,
-			Attribution: sm.Attribution,
-			SourceURL:  sm.SourceURL,
+			AssetID:           a.Id_,
+			SourceID:          a.SourceID,
+			MediaType:         a.MediaType,
+			VariantNo:         a.VariantNo,
+			Status:            a.Status,
+			Profile:           a.Profile,
+			Model:             a.Model,
+			Prompt:            a.Prompt,
+			Seed:              a.Seed,
+			CreatedAt:         a.CreatedAt,
+			License:           sm.License,
+			LicenseVersion:    sm.LicenseVersion,
+			LicenseURL:        sm.LicenseURL,
+			Creator:           sm.Creator,
+			CreatorURL:        sm.CreatorURL,
+			Attribution:       sm.Attribution,
+			SourceURL:         sm.SourceURL,
 			ForeignLandingURL: sm.ForeignLandingURL,
 		})
 	}
@@ -200,7 +184,7 @@ func (h *Handler) GetAssetFile(ctx context.Context, req *dto.GetAssetFileReq) (*
 }
 
 // DownloadAsset 下载已上架素材：返回文件本体与源素材的许可证/署名元数据
-//（由 HTTP 层写入响应头，履行署名义务，ADR-0001）。
+// （由 HTTP 层写入响应头，履行署名义务，ADR-0001）。
 // 待审素材尚未上架，淘汰素材保留记录但不对外可见，均不可下载。
 func (h *Handler) DownloadAsset(ctx context.Context, req *dto.GetAssetFileReq) (*dto.DownloadAssetRsp, error) {
 	asset, err := h.getAsset(ctx, req.AssetID)
