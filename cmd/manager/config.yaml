@@ -4,6 +4,10 @@ server:
   limit: 50
   burst: 100
   requestTimeout: 60s
+  # CORS 跨域白名单：开发期放行 vite dev（http://localhost:5173）；
+  # 为空表示不启用 CORS（生产同源托管）
+  corsOrigins:
+    - "http://localhost:5173"
 mongo:
   addr: "mongodb://root:root@127.0.0.1:27017"
   database: "test"

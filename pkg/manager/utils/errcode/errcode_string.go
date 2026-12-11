@@ -15,14 +15,17 @@ func _() {
 	_ = x[NotFound-4]
 	_ = x[InvalidArgument-5]
 	_ = x[Conflict-6]
+	_ = x[Unauthorized-7]
+	_ = x[Forbidden-8]
+	_ = x[TooManyRequests-9]
 }
 
-const _ErrCode_name = "successdatabase operation errorjson marshall or unmarshall errorserver errornot foundinvalid argumentconflict with current state"
+const _ErrCode_name = "successdatabase operation errorjson marshall or unmarshall errorserver errornot foundinvalid argumentconflict with current stateunauthorizedforbiddentoo many requests"
 
-var _ErrCode_index = [...]uint8{0, 7, 31, 64, 76, 85, 101, 128}
+var _ErrCode_index = [...]uint8{0, 7, 31, 64, 76, 85, 101, 128, 140, 149, 166}
 
 func (i ErrCode) String() string {
-	if i < 0 || i > 6 {
+	if i < 0 || i > 9 {
 		return "ErrCode(" + strconv.FormatInt(int64(i), 10) + ")"
 	}
 	idx := int64(i) - 0

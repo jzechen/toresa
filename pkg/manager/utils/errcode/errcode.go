@@ -20,6 +20,9 @@ const (
 	NotFound                       // not found
 	InvalidArgument                // invalid argument
 	Conflict                       // conflict with current state
+	Unauthorized                   // unauthorized
+	Forbidden                      // forbidden
+	TooManyRequests                // too many requests
 
 	// TODO: add error code here
 )
