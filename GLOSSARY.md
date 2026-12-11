@@ -66,3 +66,21 @@ _Avoid_: 审核、在线
 **感知指纹（Perceptual Fingerprint）**:
 用于识别内容雷同素材的哈希，是去重的依据。
 _Avoid_: MD5、校验和
+
+### toresa-shop
+
+**管理端（Admin Console）**:
+toresa-shop 中供管理员使用的端：密钥与生成配置管理、终审裁决。
+_Avoid_: 后台、运营端
+
+**业务端（Shop）**:
+toresa-shop 中供使用者操作的端：采集与改造的全链路操作、素材查看、批量导出、AI 助手对话。
+_Avoid_: 前台、用户端
+
+**导出（Export）**:
+把多选素材批量打包带走的功能，区别于已被裁掉的单文件下载。
+_Avoid_: 下载
+
+**AI 助手（Agent）**:
+toresa-shop 业务端中的对话式功能：按自然语言指令调度采集、特征提取与素材改造。
+_Avoid_: 聊天机器人、Copilot
