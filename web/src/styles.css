@@ -323,3 +323,127 @@ select {
 .placeholder-card p + p {
   margin-top: 6px;
 }
+
+/* ---- 管理端：登录页与壳（票 #29，ADR-0006）---- */
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.login-card {
+  width: 320px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.login-card h1 {
+  margin: 0;
+  font-size: 18px;
+}
+.login-card p {
+  margin: 0;
+}
+.login-hint {
+  color: var(--dim);
+  font-size: 13px;
+}
+.login-card label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.login-card input {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 14px;
+}
+.login-card input:focus {
+  outline: 2px solid var(--acc);
+  border-color: var(--acc);
+}
+.login-card button {
+  background: var(--acc);
+  border-color: var(--acc);
+  color: #fff;
+  border-radius: 6px;
+  padding: 9px 0;
+  font-size: 14px;
+}
+.login-card button:hover:not(:disabled) {
+  color: #fff;
+  opacity: 0.9;
+}
+.login-error {
+  color: var(--bad);
+  font-size: 13px;
+}
+
+.admin-shell {
+  display: flex;
+  min-height: 100vh;
+}
+.admin-sidebar {
+  width: 200px;
+  background: #fff;
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  padding: 14px 10px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.admin-brand {
+  font-weight: 700;
+  padding: 0 10px 6px;
+}
+.admin-sidebar nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+}
+.nav-item {
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 14px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.nav-item:hover {
+  background: var(--bg);
+}
+.nav-item.active {
+  background: var(--bg);
+  color: var(--acc);
+  font-weight: 600;
+}
+.nav-item.logout {
+  color: var(--dim);
+}
+.admin-main {
+  flex: 1;
+  padding: 20px 24px;
+}
+.admin-page h2 {
+  margin: 0 0 14px;
+}
+.placeholder {
+  color: var(--dim);
+  font-size: 13px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 18px;
+  background: var(--panel);
+  max-width: 560px;
+}

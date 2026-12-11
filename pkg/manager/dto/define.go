@@ -17,6 +17,18 @@ type LoginReq struct {
 	Password string `json:"password" binding:"required,max=32"`
 }
 
+// AdminLoginReq 管理端登录（ADR-0006）：单管理员账号密码。
+type AdminLoginReq struct {
+	Username string `json:"username" binding:"required,max=64"`
+	Password string `json:"password" binding:"required,max=128"`
+}
+
+// AdminLoginRsp 管理端登录成功：HS256 JWT（Bearer）与过期时间。
+type AdminLoginRsp struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
 /// TODO: add common data struct here, like the protobuf files, json struct definition...
 
 // CreateCollectTaskReq 创建采集任务：关键词、页数、许可范围。
