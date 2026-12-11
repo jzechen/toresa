@@ -1,0 +1,242 @@
+/* 设计变量与组件样式沿用原型 shop-ui-prototype.html（variant A）的视觉规范 */
+:root {
+  --bg: #f4f4f2;
+  --panel: #fff;
+  --line: #d8d6d0;
+  --ink: #2b2a27;
+  --dim: #8a8880;
+  --acc: #3b6ea5;
+  --ok: #3d7d4f;
+  --bad: #a53d3d;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font: 14px/1.5 -apple-system, 'PingFang SC', sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 6px;
+  padding: 4px 12px;
+}
+button:hover:not(:disabled) {
+  border-color: var(--acc);
+  color: var(--acc);
+}
+button.pri {
+  background: var(--acc);
+  border-color: var(--acc);
+  color: #fff;
+}
+button.pri:hover:not(:disabled) {
+  opacity: 0.9;
+  color: #fff;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+input,
+select {
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 8px;
+  background: #fff;
+}
+
+/* ---- 双栏壳 ---- */
+.shell {
+  display: flex;
+  height: 100vh;
+}
+.sidebar {
+  width: 200px;
+  background: #fff;
+  border-right: 1px solid var(--line);
+  padding: 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.sidebar .brand {
+  font-weight: 700;
+  padding: 0 10px 6px;
+}
+.sidebar .zone {
+  font-size: 11px;
+  color: var(--dim);
+  margin: 10px 6px 4px;
+  letter-spacing: 1px;
+}
+.sidebar nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sidebar nav a {
+  display: block;
+  padding: 6px 10px;
+  border-radius: 6px;
+  color: var(--ink);
+  text-decoration: none;
+}
+.sidebar nav a:hover {
+  background: var(--bg);
+}
+.sidebar nav a.on {
+  background: var(--bg);
+  color: var(--acc);
+  font-weight: 600;
+}
+.sidebar .spacer {
+  flex: 1;
+}
+.sidebar .foot {
+  font-size: 11px;
+  color: var(--dim);
+  padding: 6px;
+}
+.main {
+  flex: 1;
+  overflow: auto;
+  padding: 20px 24px;
+}
+
+/* ---- 页面通用 ---- */
+.page {
+  max-width: 760px;
+}
+.page h2 {
+  margin-bottom: 14px;
+}
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px;
+}
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.spacer {
+  flex: 1;
+}
+.dim {
+  color: var(--dim);
+}
+.small {
+  font-size: 12px;
+}
+.tag {
+  display: inline-block;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.tag.ok {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+.tag.bad {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+.error-text {
+  color: var(--bad);
+  font-size: 13px;
+}
+.ok-text {
+  color: var(--ok);
+  font-size: 13px;
+}
+
+/* ---- 采集页 ---- */
+.form-card {
+  max-width: 560px;
+}
+.forms td {
+  padding: 6px 10px 6px 0;
+  vertical-align: top;
+}
+.forms td:first-child {
+  width: 84px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.form-hint {
+  font-size: 12px;
+  margin-left: 8px;
+}
+.license-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(160px, 1fr));
+  gap: 4px 16px;
+}
+.license-item {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 13px;
+  cursor: pointer;
+}
+.page-hint {
+  margin-top: 14px;
+  font-size: 13px;
+}
+
+.progress-card {
+  margin-top: 16px;
+  max-width: 560px;
+}
+.progress-track {
+  height: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  margin: 12px 0;
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  background: var(--acc);
+  transition: width 0.4s ease;
+}
+.progress-meta {
+  font-size: 13px;
+}
+.progress-card .error-text,
+.progress-card .ok-text,
+.progress-card .dim.small {
+  margin-top: 8px;
+}
+
+/* ---- 占位页 ---- */
+.placeholder-card {
+  max-width: 560px;
+  color: var(--ink);
+}
+.placeholder-card .dim {
+  font-size: 13px;
+  margin-top: 6px;
+}
+.placeholder-card p + p {
+  margin-top: 6px;
+}
