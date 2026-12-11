@@ -13,8 +13,8 @@ import (
 	"github.com/jzechen/toresa/pkg/manager/dto"
 )
 
-// Interface 素材域服务接口：本票覆盖采集任务与改造触发端点，
-// 审核队列、裁决、上架浏览由后续服务/端点在同一域内扩展。
+// Interface 素材域服务接口：覆盖采集任务、改造触发、审核队列、终审裁决、
+// 上架浏览五组端点。
 type Interface interface {
 	// CreateCollectTask 创建并触发一次 Openverse 源素材采集任务
 	CreateCollectTask(ctx context.Context, req *dto.CreateCollectTaskReq) (*dto.CreateCollectTaskRsp, error)
@@ -29,4 +29,15 @@ type Interface interface {
 	GetSourceMaterial(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceMaterialRsp, error)
 	// ListVariants 查询某源素材产出的全部变体（含完整生成参数）
 	ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*dto.ListVariantsRsp, error)
+
+	// ListReviewQueue 审核队列：待审素材与其源素材、Caption、生成参数对照
+	ListReviewQueue(ctx context.Context, req *dto.GetReviewQueueReq) (*dto.ReviewQueueRsp, error)
+	// DecideAsset 终审裁决：通过（上架）或淘汰
+	DecideAsset(ctx context.Context, req *dto.DecideAssetReq) (*dto.NullRsp, error)
+	// BrowseAssets 浏览已上架素材（含许可证与署名信息）
+	BrowseAssets(ctx context.Context, req *dto.BrowseAssetsReq) (*dto.BrowseAssetsRsp, error)
+	// GetAssetFile 读取素材文件（审核页预览）
+	GetAssetFile(ctx context.Context, req *dto.GetAssetFileReq) (*dto.AssetFileRsp, error)
+	// DownloadAsset 下载已上架素材文件，附许可证与署名元数据
+	DownloadAsset(ctx context.Context, req *dto.GetAssetFileReq) (*dto.DownloadAssetRsp, error)
 }

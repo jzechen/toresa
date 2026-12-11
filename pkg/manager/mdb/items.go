@@ -26,16 +26,24 @@ const (
 	CollectTaskFailed    = "failed"    // 失败，记录错误
 )
 
-// 素材状态（上架由终审票扩展）
+// 素材状态（状态机：待审 → 上架/淘汰。初筛产生淘汰（低分/判重），
+// 终审裁决流转上架/淘汰；淘汰保留记录但不对外可见）
 const (
 	AssetPendingReview = "pending_review" // 待审（通过初筛）
-	AssetRejected      = "rejected"       // 淘汰（初筛低分或感知指纹判重），保留记录但不进入待审队列
+	AssetPublished     = "published"      // 上架（终审通过）
+	AssetRejected      = "rejected"       // 淘汰（初筛低分/感知指纹判重，或终审不通过），保留记录但不进入待审队列
 )
 
 // 淘汰原因（初筛阶段）
 const (
 	AssetRejectLowScore  = "score_below_threshold" // 美学分低于初筛阈值
 	AssetRejectDuplicate = "duplicate"             // 感知指纹判重（与未淘汰素材雷同）
+)
+
+// 终审裁决取值
+const (
+	ReviewDecisionPublish = "publish" // 通过 → 上架
+	ReviewDecisionReject  = "reject"  // 淘汰 → 淘汰
 )
 
 // 采集任务类型

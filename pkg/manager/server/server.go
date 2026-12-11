@@ -56,10 +56,10 @@ func NewCollectorManagerServer(ctx context.Context, cfg *config.CollectorManager
 	ginEngine := gin.NewGinEngine(handler)
 
 	klog.V(4).Info("register http server services")
-	handler := ginEngine.CreateHandler()
+	httpHandler := ginEngine.CreateHandler()
 	srv := &http.Server{
 		Addr:           ln.Addr().String(),
-		Handler:        handler,
+		Handler:        httpHandler,
 		ReadTimeout:    10 * time.Second,
 		WriteTimeout:   10 * time.Second,
 		MaxHeaderBytes: 1 << 20,

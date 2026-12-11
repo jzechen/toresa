@@ -1,0 +1,309 @@
+/**
+ * @Time: 2026/12/11 20:00
+ * @Author: jzechen
+ * @File: review_test.go
+ * @Software: GoLand toresa
+ */
+
+package material_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/jzechen/toresa/pkg/manager/mdb"
+	"github.com/stretchr/testify/require"
+	"go.mongodb.org/mongo-driver/bson"
+)
+
+// ---------------------------------------------------------------------------
+// 终审（审核页裁决）与上架浏览/下载。
+// 待审数据来自真实流水线（采集 → 改造，变体直接进入待审，见 T2），
+// 全部以 HTTP API 序列驱动（缝隙 A）。
+
+// refineOneSource 先采集 1 条源素材并改造出 4 个待审变体，返回变体 assetID 列表
+// （按 variantNo 升序，来自既有 ListVariants 端点）。
+func refineOneSource(t *testing.T, h http.Handler, mgo mdb.Interface, keyword string) (sourceID string, assetIDs []string) {
+	t.Helper()
+	sourceIDs := collectSomeSources(t, h, mgo, keyword, 1)
+
+	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
+		"sourceIDs":       []string{sourceIDs[0]},
+		"captionProfile":  "vlm-caption",
+		"generateProfile": "image-gen",
+		"variantCount":    4,
+	})
+	taskID, _ := data["taskID"].(string)
+	require.NotEmpty(t, taskID)
+	terminal := waitRefinementTerminal(t, h, taskID)
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "task data: %v", terminal)
+
+	variants := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/"+sourceIDs[0]+"/variants", nil)
+	assets := variants["assets"].([]interface{})
+	require.Len(t, assets, 4)
+	for _, a := range assets {
+		asset := a.(map[string]interface{})
+		require.Equal(t, mdb.AssetPendingReview, asset["status"])
+		assetIDs = append(assetIDs, asset["assetID"].(string))
+	}
+	return sourceIDs[0], assetIDs
+}
+
+// TestDecisionPublishAndBrowse 覆盖：待审 → 上架（终审通过），
+// 浏览端点只返回已上架素材且携带许可证与署名信息，待审素材不出现。
+func TestDecisionPublishAndBrowse(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "dog")
+
+	// 尚无已上架素材
+	browse := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/assets", nil)
+	require.Equal(t, float64(0), browse["total"])
+
+	// 终审通过：待审 → 上架
+	doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/assets/"+assetIDs[0]+"/decision",
+		map[string]interface{}{"decision": "publish"})
+
+	// 浏览：仅返回该已上架素材，并携带源素材的许可证与署名信息
+	browse = doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/assets", nil)
+	require.Equal(t, float64(1), browse["total"])
+	assets := browse["assets"].([]interface{})
+	require.Len(t, assets, 1)
+	published := assets[0].(map[string]interface{})
+	require.Equal(t, assetIDs[0], published["assetID"])
+	require.Equal(t, sourceID, published["sourceID"])
+	require.Equal(t, mdb.AssetPublished, published["status"])
+	require.Equal(t, "by", published["license"], "license 应来自源素材")
+	require.Equal(t, "4.0", published["licenseVersion"])
+	require.NotEmpty(t, published["licenseURL"])
+	require.NotEmpty(t, published["creator"], "作者应来自源素材（署名义务）")
+	require.NotEmpty(t, published["attribution"])
+	require.NotEmpty(t, published["sourceURL"], "来源 URL 应来自源素材")
+	require.Contains(t, published["downloadURL"], assetIDs[0])
+
+	// 其余待审变体不出现在浏览端点
+	require.NotContains(t, browseAssetIDs(browse), assetIDs[1])
+
+	// 变体查询端点上该素材状态已上架（保留记录）
+	variants := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/"+sourceID+"/variants", nil)
+	statuses := map[string]bool{}
+	for _, a := range variants["assets"].([]interface{}) {
+		asset := a.(map[string]interface{})
+		statuses[asset["status"].(string)] = true
+	}
+	require.True(t, statuses[mdb.AssetPublished], "published variant should be listed")
+	require.True(t, statuses[mdb.AssetPendingReview], "pending variants should remain")
+}
+
+// TestDownloadPublishedAssetWithAttribution 覆盖：下载已上架素材返回文件本体，
+// 响应携带许可证与署名信息（来源 URL、作者、license，ADR-0001）；
+// 待审与淘汰素材不可下载。
+func TestDownloadPublishedAssetWithAttribution(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "rain")
+
+	download := func(assetID string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/assets/"+assetID+"/download", nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 待审素材不可下载
+	require.Equal(t, http.StatusNotFound, download(assetIDs[0]).Code)
+
+	// 上架后可下载：文件本体 + 许可证/署名响应头
+	require.Equal(t, http.StatusOK, postDecision(t, h, assetIDs[0], "publish", "json"))
+	rec := download(assetIDs[0])
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, testPNG(t), rec.Body.Bytes(), "downloaded bytes should be the stored object")
+	require.Contains(t, rec.Header().Get("Content-Type"), "image/png")
+	require.NotEmpty(t, rec.Header().Get("Content-Disposition"))
+	require.Equal(t, "by", rec.Header().Get("X-License"), "license header should come from the source material")
+	require.Equal(t, "4.0", rec.Header().Get("X-License-Version"))
+	require.NotEmpty(t, rec.Header().Get("X-License-URL"))
+	require.NotEmpty(t, rec.Header().Get("X-Creator"), "author header should come from the source material")
+	require.NotEmpty(t, rec.Header().Get("X-Source-URL"), "source URL header should point at the origin image")
+	require.NotEmpty(t, rec.Header().Get("X-Attribution"))
+	require.Contains(t, rec.Header().Get("X-Attribution"), rec.Header().Get("X-Creator"))
+
+	// 淘汰素材不可下载（保留记录但不通过下载端点访问）
+	require.Equal(t, http.StatusOK, postDecision(t, h, assetIDs[1], "reject", "json"))
+	require.Equal(t, http.StatusNotFound, download(assetIDs[1]).Code)
+
+	// 源素材信息确实来自落库的源素材（对照 mdb 记录）
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	var sm mdb.SourceMaterial
+	require.NoError(t, coll.FindOne(context.Background(), bson.D{{Key: "_id", Value: sourceID}}).Decode(&sm))
+	require.Equal(t, sm.Creator, rec.Header().Get("X-Creator"))
+	require.Equal(t, sm.SourceURL, rec.Header().Get("X-Source-URL"))
+	require.Equal(t, sm.License, rec.Header().Get("X-License"))
+}
+
+// TestReviewPageGrid 覆盖：审核页（Go template，内网无登录）以网格展示
+// 待审素材及其源素材、Caption、生成参数对照，并含一键通过/淘汰的表单按钮。
+func TestReviewPageGrid(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	_, assetIDs := refineOneSource(t, h, mgo, "sunset")
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/review", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Header().Get("Content-Type"), "text/html")
+	body := rec.Body.String()
+
+	for _, assetID := range assetIDs {
+		// 每个待审素材一张卡片，图片经文件端点加载
+		require.Contains(t, body, assetID)
+		require.Contains(t, body, "/v1/collector/manager/material/assets/"+assetID+"/file")
+		// 一键通过/淘汰按钮（表单 POST）
+		require.Contains(t, body, "/v1/collector/manager/material/assets/"+assetID+"/decision")
+		require.Contains(t, body, `value="publish"`)
+		require.Contains(t, body, `value="reject"`)
+	}
+
+	// 源素材 / Caption / 生成参数对照出现在页面
+	require.Contains(t, body, "A watercolor painting of a golden retriever running in a sunny meadow.", "caption 对照")
+	require.Contains(t, body, "image-gen", "生成 profile")
+	require.Contains(t, body, "wanx-v1", "生成模型")
+	require.Contains(t, body, "by", "license")
+	require.Contains(t, body, "flickr", "来源落地页可追溯")
+	require.Contains(t, body, "live.staticflickr.com", "源素材原图 URL")
+}
+
+// TestReviewPageEmpty 无待审素材时审核页正常渲染空态。
+func TestReviewPageEmpty(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, _ := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/review", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "暂无")
+}
+
+// TestAssetFileEndpoint 文件端点返回落库对象本体；不存在素材 404。
+func TestAssetFileEndpoint(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	_, assetIDs := refineOneSource(t, h, mgo, "lake")
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/assets/"+assetIDs[0]+"/file", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, testPNG(t), rec.Body.Bytes())
+	require.Contains(t, rec.Header().Get("Content-Type"), "image/png")
+
+	req = httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/assets/no-such/file", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func browseAssetIDs(browse map[string]interface{}) []string {
+	var ids []string
+	if assets, ok := browse["assets"].([]interface{}); ok {
+		for _, a := range assets {
+			asset := a.(map[string]interface{})
+			ids = append(ids, asset["assetID"].(string))
+		}
+	}
+	return ids
+}
+
+// postDecision 发起终审裁决请求；encoding 为 json 或 form。
+// 返回 HTTP 状态码（不要求成功）。
+func postDecision(t *testing.T, h http.Handler, assetID, decision, encoding string) int {
+	t.Helper()
+	path := "/v1/collector/manager/material/assets/" + assetID + "/decision"
+	var req *http.Request
+	if encoding == "form" {
+		req = httptest.NewRequest(http.MethodPost, path, strings.NewReader("decision=" + decision))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	} else {
+		raw, err := json.Marshal(map[string]interface{}{"decision": decision})
+		require.NoError(t, err)
+		req = httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+// TestDecisionRejectExcludedAndValidation 覆盖：待审 → 淘汰（表单 POST），
+// 淘汰素材保留记录但不通过浏览端点访问；重复裁决/非法裁决/不存在素材的校验。
+func TestDecisionRejectExcludedAndValidation(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "cat")
+
+	// 表单编码（审核页按钮形态）：待审 → 淘汰
+	require.Equal(t, http.StatusOK, postDecision(t, h, assetIDs[1], "reject", "form"))
+
+	// 浏览端点：淘汰素材不可见
+	browse := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/assets", nil)
+	require.Equal(t, float64(0), browse["total"])
+	require.NotContains(t, browseAssetIDs(browse), assetIDs[1])
+
+	// 淘汰素材保留记录：变体查询仍可见，状态为 rejected
+	variants := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/"+sourceID+"/variants", nil)
+	found := false
+	for _, a := range variants["assets"].([]interface{}) {
+		asset := a.(map[string]interface{})
+		if asset["assetID"] == assetIDs[1] {
+			found = true
+			require.Equal(t, mdb.AssetRejected, asset["status"])
+		}
+	}
+	require.True(t, found, "rejected variant should be retained in variant listing")
+
+	// 重复裁决（已淘汰再淘汰）：409 冲突
+	require.Equal(t, http.StatusConflict, postDecision(t, h, assetIDs[1], "reject", "json"))
+	// 跨状态再裁决（已淘汰改上架）：409 冲突
+	require.Equal(t, http.StatusConflict, postDecision(t, h, assetIDs[1], "publish", "json"))
+
+	// 非法裁决取值：400
+	require.Equal(t, http.StatusBadRequest, postDecision(t, h, assetIDs[2], "maybe", "json"))
+
+	// 不存在的素材：404
+	require.Equal(t, http.StatusNotFound, postDecision(t, h, "no-such-asset", "publish", "json"))
+
+	// 待审素材仍未被误流转
+	variants = doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/"+sourceID+"/variants", nil)
+	for _, a := range variants["assets"].([]interface{}) {
+		asset := a.(map[string]interface{})
+		if asset["assetID"] == assetIDs[2] {
+			require.Equal(t, mdb.AssetPendingReview, asset["status"])
+		}
+	}
+}

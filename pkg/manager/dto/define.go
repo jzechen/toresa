@@ -135,3 +135,112 @@ type AssetRsp struct {
 	RejectReason string    `json:"rejectReason,omitempty"`
 	CreatedAt    time.Time `json:"createdAt"`
 }
+
+// GetReviewQueueReq 审核队列查询：待审素材列表（审核页数据源）。
+type GetReviewQueueReq struct {
+	Limit int `form:"limit" binding:"omitempty,min=1,max=200"`
+}
+
+// ReviewItemRsp 待审素材卡片：素材与其源素材、Caption、生成参数对照。
+// Score 为初筛评分（可选展示：初筛票提供时才有值，渲染时缺省不显示）。
+type ReviewItemRsp struct {
+	AssetID   string    `json:"assetID"`
+	SourceID  string    `json:"sourceID"`
+	VariantNo int32     `json:"variantNo"`
+	MediaType string    `json:"mediaType"`
+	Status    string    `json:"status"`
+	Profile   string    `json:"profile"`
+	Model     string    `json:"model"`
+	Prompt    string    `json:"prompt"`
+	Seed      int64     `json:"seed"`
+	Score     *float64  `json:"score,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+
+	// 源素材对照（署名义务信息一并展示）
+	Caption           string `json:"caption"`
+	SourceTitle       string `json:"sourceTitle"`
+	SourceURL         string `json:"sourceURL"`
+	SourceCreator     string `json:"sourceCreator"`
+	SourceLicense     string `json:"sourceLicense"`
+	Attribution       string `json:"attribution"`
+	ForeignLandingURL string `json:"foreignLandingURL"`
+}
+
+// ReviewQueueRsp 审核队列。
+type ReviewQueueRsp struct {
+	Total int32           `json:"total"`
+	Items []ReviewItemRsp `json:"items"`
+}
+
+// AssetURIReq 路径参数中的素材 ID（终审裁决、取文件、下载端点共用）。
+type AssetURIReq struct {
+	AssetID string `uri:"assetID" binding:"required,max=64"`
+}
+
+// DecideAssetReq 终审裁决：publish（通过 → 上架）或 reject（淘汰）。
+// 同时接受 JSON 与表单编码（审核页按钮为表单 POST）；路径参数经 AssetURIReq 绑定。
+type DecideAssetReq struct {
+	AssetID  string `uri:"assetID" binding:"required,max=64"`
+	Decision string `json:"decision" form:"decision" binding:"required,oneof=publish reject"`
+}
+
+// BrowseAssetsReq 浏览已上架素材。
+type BrowseAssetsReq struct {
+	Limit  int `form:"limit" binding:"omitempty,min=1,max=200"`
+	Offset int64 `form:"offset" binding:"omitempty,min=0"`
+}
+
+// PublishedAssetRsp 已上架素材：含来自源素材的许可证与署名信息
+// （来源 URL、作者、license，履行署名义务，ADR-0001）。
+type PublishedAssetRsp struct {
+	AssetID    string    `json:"assetID"`
+	SourceID   string    `json:"sourceID"`
+	MediaType  string    `json:"mediaType"`
+	VariantNo  int32     `json:"variantNo"`
+	Status     string    `json:"status"`
+	Profile    string    `json:"profile"`
+	Model      string    `json:"model"`
+	Prompt     string    `json:"prompt"`
+	Seed       int64     `json:"seed"`
+	DownloadURL string   `json:"downloadURL"`
+	CreatedAt  time.Time `json:"createdAt"`
+
+	// 许可证与署名（来自源素材）
+	License           string `json:"license"`
+	LicenseVersion    string `json:"licenseVersion"`
+	LicenseURL        string `json:"licenseURL"`
+	Creator           string `json:"creator"`
+	CreatorURL        string `json:"creatorURL"`
+	Attribution       string `json:"attribution"`
+	SourceURL         string `json:"sourceURL"`
+	ForeignLandingURL string `json:"foreignLandingURL"`
+}
+
+// BrowseAssetsRsp 已上架素材列表。
+type BrowseAssetsRsp struct {
+	Total  int64               `json:"total"`
+	Assets []PublishedAssetRsp `json:"assets"`
+}
+
+// GetAssetFileReq 取素材文件（审核页预览与下载共用路径参数）。
+type GetAssetFileReq = AssetURIReq
+
+// AssetFileRsp 素材文件内容。
+type AssetFileRsp struct {
+	Data        []byte
+	ContentType string
+}
+
+// DownloadAssetRsp 下载已上架素材：文件内容 + 许可证与署名元数据
+//（由 HTTP 层写入响应头）。
+type DownloadAssetRsp struct {
+	AssetFileRsp
+	FileName       string
+	SourceURL      string
+	Creator        string
+	CreatorURL     string
+	License        string
+	LicenseVersion string
+	LicenseURL     string
+	Attribution    string
+}
