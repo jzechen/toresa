@@ -9,8 +9,11 @@ package material_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -24,7 +27,10 @@ import (
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	managergin "github.com/jzechen/toresa/pkg/manager/server/engine/gin"
 	"github.com/jzechen/toresa/pkg/manager/services"
+	"github.com/jzechen/toresa/pkg/manager/storage"
 	"github.com/stretchr/testify/require"
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo"
 )
 
 // patternPNG 生成一张确定性图案图片：x < split 为白，其余为黑。
@@ -55,12 +61,22 @@ type screeningFakes struct {
 	variantAt func(call int) []byte // 第 n 次生成调用返回的图片
 	scoreAt   func(call int) float64
 
+	failGenerateAt func(call int) int // >0 时第 n 次生成调用返回该状态码（注入故障）
+
 	mu           sync.Mutex
 	genCalls     int
 	scoreCalls   int
 	scoreBodies  []map[string]interface{}
 	scoreAuthHdr []string
 	adapterReqs  []map[string]interface{}
+}
+
+// generateFailureAt 第 n 次生成调用注入的故障状态码（未注入为 0）。
+func (f *screeningFakes) generateFailureAt(call int) int {
+	if f.failGenerateAt == nil {
+		return 0
+	}
+	return f.failGenerateAt(call)
 }
 
 func newScreeningFakes(t *testing.T, variantAt func(int) []byte, scoreAt func(int) float64) *screeningFakes {
@@ -81,6 +97,10 @@ func newScreeningFakes(t *testing.T, variantAt func(int) []byte, scoreAt func(in
 		f.genCalls++
 		call := f.genCalls
 		f.mu.Unlock()
+		if status := f.generateFailureAt(call); status > 0 {
+			http.Error(w, "injected generate failure", status)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"data": []map[string]interface{}{
@@ -130,7 +150,7 @@ func newScreeningFakes(t *testing.T, variantAt func(int) []byte, scoreAt func(in
 }
 
 // screeningEngine 组装采集 + 改造 + 初筛完整测试环境。
-func screeningEngine(t *testing.T, fakeOV *fakeOpenverse, fakes *screeningFakes, screening config.ScreeningConfig, adapterProfile bool) (http.Handler, mdb.Interface) {
+func screeningEngine(t *testing.T, fakeOV *fakeOpenverse, fakes *screeningFakes, screening config.ScreeningConfig, adapterProfile bool) (http.Handler, mdb.Interface, *storage.Client) {
 	t.Helper()
 	mgo := startMongo(t)
 	cfg := newTestConfig(fakeOV.baseURL())
@@ -149,10 +169,10 @@ func screeningEngine(t *testing.T, fakeOV *fakeOpenverse, fakes *screeningFakes,
 		},
 		Screening: screening,
 	}
-	_, storageCfg := startMinIOStorage(t)
+	store, storageCfg := startMinIOStorage(t)
 	cfg.Storage = storageCfg
 	svc := services.NewHandler(cfg, mgo)
-	return managergin.NewGinEngine(svc).CreateHandler(), mgo
+	return managergin.NewGinEngine(svc).CreateHandler(), mgo, store
 }
 
 // strOf 从统一响应壳的 data map 中取字符串字段，缺失时返回空串。
@@ -203,7 +223,7 @@ func TestScreeningScoreThreshold(t *testing.T) {
 	fakes := newScreeningFakes(t,
 		func(call int) []byte { return patternPNG(t, call*8) },
 		func(call int) float64 { return []float64{7.5, 6.5, 4.5, 3.5}[call-1] })
-	h, mgo := screeningEngine(t, fakeOV, fakes, config.ScreeningConfig{
+	h, mgo, _ := screeningEngine(t, fakeOV, fakes, config.ScreeningConfig{
 		Profile:            "aesthetic",
 		AestheticThreshold: 5.0,
 		DedupDistance:      0, // 仅完全相同指纹判重，互不相同的图案不受影响
@@ -258,7 +278,7 @@ func TestScreeningDedup(t *testing.T) {
 			return 8.0
 		},
 	)
-	h, mgo := screeningEngine(t, fakeOV, fakes, config.ScreeningConfig{
+	h, mgo, _ := screeningEngine(t, fakeOV, fakes, config.ScreeningConfig{
 		Profile:            "aesthetic",
 		AestheticThreshold: 5.0,
 		DedupDistance:      0, // 仅完全相同指纹判重
@@ -313,7 +333,7 @@ func TestScreeningDedupAcrossSources(t *testing.T) {
 		func(int) []byte { return patternPNG(t, 32) }, // 所有变体同一图案
 		func(int) float64 { return 8.0 },
 	)
-	h, mgo := screeningEngine(t, fakeOV, fakes, config.ScreeningConfig{
+	h, mgo, _ := screeningEngine(t, fakeOV, fakes, config.ScreeningConfig{
 		Profile:       "aesthetic",
 		DedupDistance: 0,
 	}, false)
@@ -346,7 +366,7 @@ func TestScreeningAdapter(t *testing.T) {
 			return 7.5
 		},
 	)
-	h, mgo := screeningEngine(t, fakeOV, fakes, config.ScreeningConfig{
+	h, mgo, _ := screeningEngine(t, fakeOV, fakes, config.ScreeningConfig{
 		Profile:            "aesthetic",
 		AestheticThreshold: 5.0,
 		DedupDistance:      0,
@@ -386,7 +406,7 @@ func TestScreeningDisabled(t *testing.T) {
 		func(int) []byte { return patternPNG(t, 32) }, // 全部雷同
 		func(int) float64 { return 1.0 },
 	)
-	h, mgo := screeningEngine(t, fakeOV, fakes, config.ScreeningConfig{}, false)
+	h, mgo, _ := screeningEngine(t, fakeOV, fakes, config.ScreeningConfig{}, false)
 
 	sourceID := firstSource(t, h, mgo, "sky")
 	terminal := triggerRefinement(t, h, []string{sourceID}, 4)
@@ -400,4 +420,123 @@ func TestScreeningDisabled(t *testing.T) {
 		require.Equal(t, mdb.AssetPendingReview, asset["status"])
 		require.InDelta(t, 0.0, asset["score"].(float64), 1e-9)
 	}
+}
+
+// countPendingAssetsOf 统计某源素材处于待审的变体数（审核队列重复检查）。
+func countPendingAssetsOf(t *testing.T, mgo mdb.Interface, sourceID string) int64 {
+	t.Helper()
+	coll, err := mgo.GetCollection("toresa_test", mdb.AssetCollection)
+	require.NoError(t, err)
+	n, err := coll.CountDocuments(context.Background(), bson.D{
+		{Key: "source_id", Value: sourceID},
+		{Key: "status", Value: mdb.AssetPendingReview},
+	})
+	require.NoError(t, err)
+	return n
+}
+
+// TestPartialFailureRetryLeavesOneVariantSet 部分失败重试：第 3 个变体失败时
+// 前 2 个变体已入库待审；重试成功后同一源素材只有一套待审变体（审核队列
+// 无重复），MinIO 对象 key 与任务无关、重试覆盖同一对象。
+func TestPartialFailureRetryLeavesOneVariantSet(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakes := newScreeningFakes(t,
+		func(call int) []byte { return patternPNG(t, call*8) },
+		func(int) float64 { return 8.0 },
+	)
+	// 第 3 次生成调用注入故障（4 个变体中的第 3 个失败）
+	fakes.failGenerateAt = func(call int) int {
+		if call == 3 {
+			return http.StatusInternalServerError
+		}
+		return 0
+	}
+	h, mgo, store := screeningEngine(t, fakeOV, fakes, config.ScreeningConfig{
+		Profile:       "aesthetic",
+		DedupDistance: 0,
+	}, false)
+
+	sourceID := firstSource(t, h, mgo, "stone")
+	trigger := func() string {
+		t.Helper()
+		data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
+			"sourceIDs":       []string{sourceID},
+			"captionProfile":  "vlm-caption",
+			"generateProfile": "image-gen",
+			"variantCount":    4,
+		})
+		taskID, _ := data["taskID"].(string)
+		require.NotEmpty(t, taskID)
+		return taskID
+	}
+
+	// 首次触发：v3 失败，任务 failed，v1/v2 已入库待审
+	terminal := waitRefinementTerminal(t, h, trigger())
+	require.Equal(t, mdb.RefineTaskFailed, terminal["status"])
+
+	partial := listVariantsOf(t, h, sourceID)
+	require.Len(t, partial, 2, "variants produced before the failure stay pending")
+	var partialKeys []string
+	for i, asset := range partial {
+		require.Equal(t, mdb.AssetPendingReview, asset["status"], "variant %d", i+1)
+		key := asset["storageKey"].(string)
+		require.Equal(t, fmt.Sprintf("assets/%s/v%d.png", sourceID, i+1), key,
+			"storage key 应由 source_id + variant_no 决定，与任务无关")
+		partialKeys = append(partialKeys, key)
+	}
+	require.Equal(t, int64(2), countPendingAssetsOf(t, mgo, sourceID), "失败后审核队列已有部分待审变体")
+
+	// 重试：故障恢复
+	fakes.failGenerateAt = nil
+	terminal = waitRefinementTerminal(t, h, trigger())
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "retry data: %v", terminal)
+
+	// 恰好一套待审变体：4 条，variant_no 1..4 各一次，审核队列无重复
+	variants := listVariantsOf(t, h, sourceID)
+	require.Len(t, variants, 4, "retry must not duplicate variants: %v", variants)
+	seen := map[float64]bool{}
+	for i, asset := range variants {
+		require.Equal(t, mdb.AssetPendingReview, asset["status"], "variant %d: %v", i+1, asset)
+		no := asset["variantNo"].(float64)
+		require.False(t, seen[no], "variant %d appears twice in review queue", int(no))
+		seen[no] = true
+		require.Equal(t, float64(i+1), no, "variants sorted by variant_no")
+	}
+	require.Equal(t, int64(4), countPendingAssetsOf(t, mgo, sourceID), "审核队列恰好一套待审变体")
+
+	// 重试覆盖同一 MinIO 对象：key 不变且对象真实存在（无孤儿对象）
+	ctx := context.Background()
+	for i, asset := range variants {
+		key := asset["storageKey"].(string)
+		if i < len(partialKeys) {
+			require.Equal(t, partialKeys[i], key, "retry should rewrite the same object key")
+		}
+		stored, err := store.Get(ctx, key)
+		require.NoError(t, err, "object %s should exist", key)
+		require.NotEmpty(t, stored)
+	}
+
+	// 唯一索引兜底：同 (source_id, variant_no) 二次插入被数据库拒绝
+	coll, err := mgo.GetCollection("toresa_test", mdb.AssetCollection)
+	require.NoError(t, err)
+	_, err = coll.InsertOne(ctx, bson.D{
+		{Key: "source_id", Value: sourceID},
+		{Key: "variant_no", Value: int32(1)},
+	})
+	require.Error(t, err, "(source_id, variant_no) should be protected by a unique index")
+	// 驱动可能以 CommandError 或 WriteException 形态上报 E11000
+	isDup := false
+	var cmdErr mongo.CommandError
+	if errors.As(err, &cmdErr) && cmdErr.Code == 11000 {
+		isDup = true
+	}
+	var wExc mongo.WriteException
+	if errors.As(err, &wExc) {
+		for _, we := range wExc.WriteErrors {
+			if we.Code == 11000 {
+				isDup = true
+			}
+		}
+	}
+	require.True(t, isDup, "expected duplicate key error, got: %v", err)
 }

@@ -85,7 +85,8 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 	return h
 }
 
-// ensureIndexes 来源 URL 唯一约束：重复采集不产生重复源素材。
+// ensureIndexes 唯一约束：重复采集不产生重复源素材；
+// 同一源素材的同一变体序号只有一条记录（改造重试/并发触发不产生重复变体）。
 func (h *Handler) ensureIndexes() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -96,6 +97,17 @@ func (h *Handler) ensureIndexes() {
 	})
 	if err != nil {
 		klog.Fatalf("create source_material unique index failed with %v", err)
+	}
+
+	_, err = h.asset.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{
+			{Key: "source_id", Value: 1},
+			{Key: "variant_no", Value: 1},
+		},
+		Options: options.Index().SetUnique(true),
+	})
+	if err != nil {
+		klog.Fatalf("create asset unique index failed with %v", err)
 	}
 }
 

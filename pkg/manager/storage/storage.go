@@ -75,3 +75,11 @@ func (c *Client) Get(ctx context.Context, key string) ([]byte, error) {
 	}
 	return buf.Bytes(), nil
 }
+
+// Delete 删除一个对象；对象本不存在时同样视为成功（S3 语义，删除幂等）。
+func (c *Client) Delete(ctx context.Context, key string) error {
+	if err := c.mc.RemoveObject(ctx, c.bucket, key, minio.RemoveObjectOptions{}); err != nil {
+		return fmt.Errorf("remove object %s failed with %w", key, err)
+	}
+	return nil
+}

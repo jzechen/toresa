@@ -269,6 +269,12 @@ func (h *Handler) refineOneSource(
 		return h.failSource(sourceID, fmt.Errorf("load source material: %w", err))
 	}
 
+	// 0. 清理上次运行遗留的待审变体（部分失败重试不向审核队列重复插入），
+	//    其 MinIO 对象一并删除，不遗留孤儿对象
+	if err := h.purgePendingVariants(ctx, sourceID); err != nil {
+		return h.failSource(sourceID, fmt.Errorf("purge stale pending variants: %w", err))
+	}
+
 	// 1. Caption：视觉理解模型生成特征描述并持久化
 	caption, err := captionClient.Caption(ctx, &generation.CaptionRequest{
 		ImageURL: sm.SourceURL,
@@ -293,8 +299,9 @@ func (h *Handler) refineOneSource(
 			return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
 		}
 
-		// 3. 变体文件入 MinIO；key 确定性生成，重试覆盖旧对象（ADR-0004）
-		key := fmt.Sprintf("assets/%s/%s/v%d.png", sourceID, task.Id_, i)
+		// 3. 变体文件入 MinIO；key 只由 source_id + variant_no 决定（与任务无关），
+		//    重试覆盖同一对象，不产生孤儿对象（ADR-0004）
+		key := fmt.Sprintf("assets/%s/v%d.png", sourceID, i)
 		if err := h.store.Put(ctx, key, img.Data, "image/png"); err != nil {
 			return h.failSource(sourceID, fmt.Errorf("store variant %d: %w", i, err))
 		}
@@ -312,7 +319,9 @@ func (h *Handler) refineOneSource(
 			}
 		}
 
-		// 5. 变体入库：低分/雷同变体保留记录（含分数与淘汰原因）但不出现在待审队列
+		// 5. 变体入库：按 (source_id, variant_no) 幂等覆盖旧记录（重试不产生
+		//    重复变体，唯一索引兜底并发触发）；低分/雷同变体保留记录
+		//    （含分数与淘汰原因）但不出现在待审队列
 		asset := mdb.Asset{
 			Id_:          primitive.NewObjectID().Hex(),
 			MediaType:    "image",
@@ -330,7 +339,7 @@ func (h *Handler) refineOneSource(
 			RejectReason: rejectReason,
 			CreatedAt:    time.Now(),
 		}
-		if _, err := h.asset.InsertOne(ctx, asset); err != nil {
+		if err := h.upsertVariant(ctx, asset); err != nil {
 			return h.failSource(sourceID, fmt.Errorf("insert asset %d: %w", i, err))
 		}
 	}
@@ -346,6 +355,60 @@ func (h *Handler) refineOneSource(
 	})
 	if err != nil {
 		return h.failSource(sourceID, err)
+	}
+	return nil
+}
+
+// purgePendingVariants 删除某源素材全部待审变体记录及其 MinIO 对象。
+// 改造失败的源素材停留"改造中"可重试，但上次运行已部分产出的待审变体
+// 不能残留——否则重试会向审核队列重复插入同源素材的变体。
+// MinIO 删除失败不阻断改造（key 确定性生成，重试会覆盖同一对象），只记日志。
+func (h *Handler) purgePendingVariants(ctx context.Context, sourceID string) error {
+	filter := bson.D{
+		{Key: "source_id", Value: sourceID},
+		{Key: "status", Value: mdb.AssetPendingReview},
+	}
+	cur, err := h.asset.Find(ctx, filter)
+	if err != nil {
+		return fmt.Errorf("find stale pending variants failed with %w", err)
+	}
+	var stale []mdb.Asset
+	if err := cur.All(ctx, &stale); err != nil {
+		return fmt.Errorf("decode stale pending variants failed with %w", err)
+	}
+	if h.store != nil {
+		for _, a := range stale {
+			if a.StorageKey == "" {
+				continue
+			}
+			if err := h.store.Delete(ctx, a.StorageKey); err != nil {
+				klog.ErrorS(err, "delete stale variant object failed", "sourceID", sourceID, "key", a.StorageKey)
+			}
+		}
+	}
+	if _, err := h.asset.DeleteMany(ctx, filter); err != nil {
+		return fmt.Errorf("delete stale pending variants failed with %w", err)
+	}
+	return nil
+}
+
+// upsertVariant 按 (source_id, variant_no) 幂等写入变体记录：
+// 已有记录（重试前遗留的淘汰记录等）原位覆盖，复用其 _id（_id 不可变更）；
+// 不存在时插入。(source_id, variant_no) 唯一索引兜底并发触发不产生重复。
+func (h *Handler) upsertVariant(ctx context.Context, asset mdb.Asset) error {
+	filter := bson.D{
+		{Key: "source_id", Value: asset.SourceID},
+		{Key: "variant_no", Value: asset.VariantNo},
+	}
+	var prev mdb.Asset
+	err := h.asset.FindOne(ctx, filter, options.FindOne().SetProjection(bson.D{{Key: "_id", Value: 1}})).Decode(&prev)
+	if err == nil {
+		asset.Id_ = prev.Id_
+	} else if !errors.Is(err, mongo.ErrNoDocuments) {
+		return fmt.Errorf("find previous variant failed with %w", err)
+	}
+	if _, err := h.asset.ReplaceOne(ctx, filter, asset, options.Replace().SetUpsert(true)); err != nil {
+		return fmt.Errorf("upsert variant %d failed with %w", asset.VariantNo, err)
 	}
 	return nil
 }
