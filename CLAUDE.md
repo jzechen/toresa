@@ -15,3 +15,11 @@ Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `
 ### Domain docs
 
 Single-context layout: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
+
+### Development environment
+
+Test env requirements (Colima/`-p 1`/MinIO image), trap list (BSON tags, errcode mapping): `docs/development.md`.
+
+### External integrations
+
+Openverse API verified facts (auth, rate limits, ToS): `docs/integrations/openverse.md`.

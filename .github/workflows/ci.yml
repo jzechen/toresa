@@ -1,0 +1,28 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      # testcontainers（MongoDB/MinIO）直接使用 runner 自带 Docker；
+      # -p 1 串行起容器，避免资源不足；sina/mdb 的环境依赖测试未设置
+      # 对应环境变量时自动跳过（见各 TestMain/测试内 guard）。
+      - name: Test
+        run: go test -p 1 -timeout 20m ./...
