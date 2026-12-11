@@ -29,6 +29,9 @@ type ProviderProfile struct {
 	APIKey string `yaml:"apiKey"`
 	// Model 模型名
 	Model string `yaml:"model"`
+	// Adapter 非标协议适配器名（ADR-0002）：为空表示 OpenAI 兼容协议主干；
+	// 配置后由同名 Adapter 接入，其余连接参数仍从本 profile 读取
+	Adapter string `yaml:"adapter"`
 }
 
 // ScreeningConfig 初筛配置：变体进入待审队列前的自动评分与感知指纹去重。

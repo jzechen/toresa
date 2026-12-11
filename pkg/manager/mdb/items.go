@@ -26,9 +26,16 @@ const (
 	CollectTaskFailed    = "failed"    // 失败，记录错误
 )
 
-// 素材状态（本票只产生待审；上架/淘汰由终审票扩展）
+// 素材状态（上架由终审票扩展）
 const (
-	AssetPendingReview = "pending_review" // 待审
+	AssetPendingReview = "pending_review" // 待审（通过初筛）
+	AssetRejected      = "rejected"       // 淘汰（初筛低分或感知指纹判重），保留记录但不进入待审队列
+)
+
+// 淘汰原因（初筛阶段）
+const (
+	AssetRejectLowScore  = "score_below_threshold" // 美学分低于初筛阈值
+	AssetRejectDuplicate = "duplicate"             // 感知指纹判重（与未淘汰素材雷同）
 )
 
 // 采集任务类型
@@ -82,20 +89,25 @@ type RefineTask struct {
 }
 
 // Asset 素材：由源素材改造产出的变体（ADR-0003：caption 再生成）。
-// 本票不做初筛，全部变体直接进入待审；文件在 MinIO，这里只存元数据（ADR-0004）。
+// 初筛在入库前完成：美学分与感知指纹随变体持久化；低于阈值或判重淘汰的
+// 变体保留完整记录（含分数与淘汰原因），但不出现在待审队列。
+// 文件在 MinIO，这里只存元数据（ADR-0004）。
 type Asset struct {
-	Id_        string    `bson:"_id"`
-	MediaType  string    `bson:"media_type"` // image（音频/视频/3D 预留）
-	SourceID   string    `bson:"source_id"`  // 所属源素材
-	TaskID     string    `bson:"task_id"`    // 产出该变体的改造任务
-	VariantNo  int32     `bson:"variant_no"` // 同源素材内的序号（1 起）
-	Status     string    `bson:"status"`
-	StorageKey string    `bson:"storage_key"` // MinIO 对象 key
-	Profile    string    `bson:"profile"`     // 生成 profile 名
-	Model      string    `bson:"model"`       // 生成模型
-	Prompt     string    `bson:"prompt"`      // 由 Caption 驱动的生成提示词
-	Seed       int64     `bson:"seed"`        // 随机种子，可追溯可复现
-	CreatedAt  time.Time `bson:"created_at"`
+	Id_          string    `bson:"_id"`
+	MediaType    string    `bson:"media_type"` // image（音频/视频/3D 预留）
+	SourceID     string    `bson:"source_id"`  // 所属源素材
+	TaskID       string    `bson:"task_id"`    // 产出该变体的改造任务
+	VariantNo    int32     `bson:"variant_no"` // 同源素材内的序号（1 起）
+	Status       string    `bson:"status"`
+	StorageKey   string    `bson:"storage_key"`             // MinIO 对象 key
+	Profile      string    `bson:"profile"`                 // 生成 profile 名
+	Model        string    `bson:"model"`                   // 生成模型
+	Prompt       string    `bson:"prompt"`                  // 由 Caption 驱动的生成提示词
+	Seed         int64     `bson:"seed"`                    // 随机种子，可追溯可复现
+	Score        float64   `bson:"score"`                   // 初筛美学分（未启用初筛时为 0）
+	Phash        int64     `bson:"phash"`                   // 感知指纹（64 位 pHash，位型保存在 int64 中）
+	RejectReason string    `bson:"reject_reason,omitempty"` // 淘汰原因（未淘汰为空）
+	CreatedAt    time.Time `bson:"created_at"`
 }
 
 // CollectTask 采集任务：一次 Openverse 采集的配置与进度。

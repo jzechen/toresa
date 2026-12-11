@@ -168,24 +168,27 @@ func (h *Handler) ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*
 	rsp := &dto.ListVariantsRsp{Assets: make([]dto.AssetRsp, 0, len(assets))}
 	for _, a := range assets {
 		rsp.Assets = append(rsp.Assets, dto.AssetRsp{
-			AssetID:    a.Id_,
-			SourceID:   a.SourceID,
-			TaskID:     a.TaskID,
-			VariantNo:  a.VariantNo,
-			Status:     a.Status,
-			StorageKey: a.StorageKey,
-			Profile:    a.Profile,
-			Model:      a.Model,
-			Prompt:     a.Prompt,
-			Seed:       a.Seed,
-			CreatedAt:  a.CreatedAt,
+			AssetID:      a.Id_,
+			SourceID:     a.SourceID,
+			TaskID:       a.TaskID,
+			VariantNo:    a.VariantNo,
+			Status:       a.Status,
+			StorageKey:   a.StorageKey,
+			Profile:      a.Profile,
+			Model:        a.Model,
+			Prompt:       a.Prompt,
+			Seed:         a.Seed,
+			Score:        a.Score,
+			RejectReason: a.RejectReason,
+			CreatedAt:    a.CreatedAt,
 		})
 	}
 	return rsp, nil
 }
 
 // runRefinement 执行改造任务：逐条源素材 生成 Caption → 批量产出变体 →
-// 文件入 MinIO → 变体入库（待审）。单条源素材失败不停整批：记录错误、
+// 文件入 MinIO → 初筛（评分/判重，未配置时跳过）→ 变体入库。
+// 单条源素材失败不停整批：记录错误、
 // 源素材停留"改造中"（可重试），继续处理其余源素材。
 func (h *Handler) runRefinement(task mdb.RefineTask) {
 	ctx := context.Background() // 不随触发请求结束而取消
@@ -212,9 +215,16 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 	captionClient := generation.NewClient(*captionProfile)
 	generateClient := generation.NewClient(*generateProfile)
 
+	// 初筛策略：未配置 score 类 profile 时为 nil（变体直接进入待审）
+	policy, err := h.buildScreeningPolicy()
+	if err != nil {
+		h.failRefinement(task, err)
+		return
+	}
+
 	done, succeeded, failed := int32(0), int32(0), int32(0)
 	for _, sourceID := range task.SourceIDs {
-		if err := h.refineOneSource(ctx, task, sourceID, captionClient, generateClient, generateProfile.Model); err != nil {
+		if err := h.refineOneSource(ctx, task, sourceID, captionClient, generateClient, generateProfile.Model, policy); err != nil {
 			klog.ErrorS(err, "refine source material failed", "taskID", task.Id_, "sourceID", sourceID)
 			failed++
 		} else {
@@ -242,7 +252,7 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 		"succeeded", succeeded, "failed", failed)
 }
 
-// refineOneSource 改造单条源素材：Caption → N 个变体 → MinIO → 变体入库。
+// refineOneSource 改造单条源素材：Caption → N 个变体 → MinIO → 初筛 → 变体入库。
 // 返回 error 时源素材停留"改造中"并已记录 refine_error。
 func (h *Handler) refineOneSource(
 	ctx context.Context,
@@ -251,6 +261,7 @@ func (h *Handler) refineOneSource(
 	captionClient generation.Interface,
 	generateClient generation.Interface,
 	generateModel string,
+	policy *screeningPolicy,
 ) error {
 	var sm mdb.SourceMaterial
 	err := h.source.FindOne(ctx, bson.D{{Key: "_id", Value: sourceID}}).Decode(&sm)
@@ -288,27 +299,43 @@ func (h *Handler) refineOneSource(
 			return h.failSource(sourceID, fmt.Errorf("store variant %d: %w", i, err))
 		}
 
-		// 4. 变体入库：全部进入待审（本票不做初筛）
+		// 4. 初筛：美学评分 + 感知指纹判重（未配置初筛时直接进入待审）
+		status := mdb.AssetPendingReview
+		var score float64
+		var phash int64
+		var rejectReason string
+		if policy != nil {
+			var screenErr error
+			status, score, phash, rejectReason, screenErr = h.screenVariant(ctx, policy, img.Data)
+			if screenErr != nil {
+				return h.failSource(sourceID, fmt.Errorf("screen variant %d: %w", i, screenErr))
+			}
+		}
+
+		// 5. 变体入库：低分/雷同变体保留记录（含分数与淘汰原因）但不出现在待审队列
 		asset := mdb.Asset{
-			Id_:        primitive.NewObjectID().Hex(),
-			MediaType:  "image",
-			SourceID:   sourceID,
-			TaskID:     task.Id_,
-			VariantNo:  i,
-			Status:     mdb.AssetPendingReview,
-			StorageKey: key,
-			Profile:    task.GenerateProfile,
-			Model:      generateModel,
-			Prompt:     caption,
-			Seed:       seed,
-			CreatedAt:  time.Now(),
+			Id_:          primitive.NewObjectID().Hex(),
+			MediaType:    "image",
+			SourceID:     sourceID,
+			TaskID:       task.Id_,
+			VariantNo:    i,
+			Status:       status,
+			StorageKey:   key,
+			Profile:      task.GenerateProfile,
+			Model:        generateModel,
+			Prompt:       caption,
+			Seed:         seed,
+			Score:        score,
+			Phash:        phash,
+			RejectReason: rejectReason,
+			CreatedAt:    time.Now(),
 		}
 		if _, err := h.asset.InsertOne(ctx, asset); err != nil {
 			return h.failSource(sourceID, fmt.Errorf("insert asset %d: %w", i, err))
 		}
 	}
 
-	// 5. 全部变体产出：源素材进入待审
+	// 6. 全部变体产出：源素材进入待审
 	now := time.Now()
 	_, err = h.source.UpdateByID(ctx, sourceID, bson.D{
 		{Key: "$set", Value: bson.D{

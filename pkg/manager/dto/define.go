@@ -118,17 +118,20 @@ type ListVariantsRsp struct {
 	Assets []AssetRsp `json:"assets"`
 }
 
-// AssetRsp 变体详情：生成参数（profile、模型、prompt、seed）可追溯（ADR-0003）。
+// AssetRsp 变体详情：生成参数（profile、模型、prompt、seed）可追溯（ADR-0003），
+// 含初筛结果（美学分与淘汰原因）。
 type AssetRsp struct {
-	AssetID    string    `json:"assetID"`
-	SourceID   string    `json:"sourceID"`
-	TaskID     string    `json:"taskID"`
-	VariantNo  int32     `json:"variantNo"`
-	Status     string    `json:"status"`
-	StorageKey string    `json:"storageKey"`
-	Profile    string    `json:"profile"`
-	Model      string    `json:"model"`
-	Prompt     string    `json:"prompt"`
-	Seed       int64     `json:"seed"`
-	CreatedAt  time.Time `json:"createdAt"`
+	AssetID      string    `json:"assetID"`
+	SourceID     string    `json:"sourceID"`
+	TaskID       string    `json:"taskID"`
+	VariantNo    int32     `json:"variantNo"`
+	Status       string    `json:"status"`
+	StorageKey   string    `json:"storageKey"`
+	Profile      string    `json:"profile"`
+	Model        string    `json:"model"`
+	Prompt       string    `json:"prompt"`
+	Seed         int64     `json:"seed"`
+	Score        float64   `json:"score"`
+	RejectReason string    `json:"rejectReason,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
 }

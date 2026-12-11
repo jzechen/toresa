@@ -40,7 +40,8 @@ openverse:
     - "cc0"
     - "pdm"
 # 生成配置（Provider Profile）：OpenAI 兼容协议，任务按 profile 名引用（ADR-0002）
-# type: caption 视觉理解（源素材特征描述）/ generate 图片生成（变体产出）
+# type: caption 视觉理解（源素材特征描述）/ generate 图片生成（变体产出）/ score 美学评分（初筛）
+# 非标协议评分服务加 adapter 字段走 Adapter 接入，其余参数仍从本 profile 读取
 generation:
   profiles:
     - name: "qwen-vl-caption"
@@ -53,6 +54,17 @@ generation:
       baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
       apiKey: ""
       model: "wanx2.1-t2i-turbo"
+    - name: "aesthetic"
+      type: "score"
+      baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+      apiKey: ""
+      model: "qwen-vl-max"
+      # adapter: "local-score"   # 本地评分模型（LAION aesthetic predictor 一类）时启用
+  # 初筛：变体进入待审前自动评分与感知指纹判重；profile 为空表示关闭初筛
+  screening:
+    profile: "aesthetic"        # score 类 profile 名
+    aestheticThreshold: 5.0     # 评分低于该值淘汰；0 表示不按分数淘汰（评分仍持久化）
+    dedupDistance: 8            # 感知指纹汉明距离 ≤ 该值判为雷同淘汰；0 表示仅完全相同判重
 # 对象存储（MinIO，S3 兼容）：素材文件入桶，MongoDB 只存元数据（ADR-0004）
 storage:
   endpoint: "127.0.0.1:9000"
