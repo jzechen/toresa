@@ -14,6 +14,7 @@
   1. 注册：`POST /v1/auth_tokens/register/`，字段 `name`（全局唯一）/`description`/`email`，返回 `client_id`+`client_secret`（**只显示一次**），需邮件验证后生效
   2. 换 token：`POST /v1/auth_tokens/token/`，**仅接受 `application/x-www-form-urlencoded`**，字段 `client_id`/`client_secret`/`grant_type=client_credentials`；返回 `access_token`，约 10 小时过期（`expires_in: 36000`）
   3. 携带：`Authorization: Bearer <access_token>`
+  4. 验证怪癖（2026-12-11 实测）：验证邮件链接**只能点一次**，二次访问报 500 `"Invalid verification code. Did you validate your credentials already?"`（首点即已生效，不是失败）；但验证后 `/v1/rate_limit/` 仍返回 `verified: false`、搜索响应限速头仍是 `anon_*` 桶，而 page_size>20 可用（按 authenticated 计）——限速级别以实际可用 page_size 为准，勿按响应头判断
 
 ## 限速与分页（实测）
 

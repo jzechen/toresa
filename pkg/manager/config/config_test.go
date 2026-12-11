@@ -113,3 +113,40 @@ func TestSetDefaultConfigOpenverse(t *testing.T) {
 	require.Equal(t, 500*time.Millisecond, cfg.Openverse.RequestInterval)
 	require.Equal(t, []string{"by", "by-sa", "cc0", "pdm"}, cfg.Openverse.Licenses)
 }
+
+// TestBuildConfigLocalOverride 同目录存在 config.local.yaml 时，其同名字段深合并覆盖
+// config.yaml（用于本地凭据隔离，*.local.yaml 被 .gitignore 排除）；无 local 文件时不报错。
+func TestBuildConfigLocalOverride(t *testing.T) {
+	base := `
+openverse:
+  baseURL: "https://fake.openverse/v1"
+  clientID: ""
+  clientSecret: ""
+  pageSize: 20
+  licenses:
+    - cc0
+`
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(file, []byte(base), 0o600))
+
+	// 无 config.local.yaml：原值生效
+	cfg, _, err := BuildConfig(&options.CollectorManagerOptions{CfgFile: file})
+	require.NoError(t, err)
+	require.Equal(t, "", cfg.Openverse.ClientID)
+
+	// 有 config.local.yaml：凭据字段被覆盖，其余字段保留
+	local := `
+openverse:
+  clientID: "local-cid"
+  clientSecret: "local-csecret"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.local.yaml"), []byte(local), 0o600))
+	cfg, _, err = BuildConfig(&options.CollectorManagerOptions{CfgFile: file})
+	require.NoError(t, err)
+	require.Equal(t, "local-cid", cfg.Openverse.ClientID)
+	require.Equal(t, "local-csecret", cfg.Openverse.ClientSecret)
+	require.Equal(t, "https://fake.openverse/v1", cfg.Openverse.BaseURL)
+	require.Equal(t, 20, cfg.Openverse.PageSize)
+	require.Equal(t, []string{"cc0"}, cfg.Openverse.Licenses)
+}

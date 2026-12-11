@@ -9,6 +9,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"github.com/jzechen/toresa/cmd/manager/cmd/options"
 	"github.com/jzechen/toresa/pkg/manager/config/scrape"
 	. "github.com/jzechen/toresa/pkg/manager/contants"
@@ -17,6 +18,7 @@ import (
 	"k8s.io/klog/v2"
 	"os"
 	"path"
+	"path/filepath"
 	"time"
 )
 
@@ -80,6 +82,22 @@ func BuildConfig(opts *options.CollectorManagerOptions) (*CollectorManager, *vip
 		return nil, nil, err
 	}
 	klog.Infoln("Using config file:", conf.ConfigFileUsed())
+
+	// config.local.yaml（被 .gitignore 的 *.local.yaml 规则隔离）可选覆盖 config.yaml
+	// 同名字段，用于携带本地凭据（如 Openverse client_id/secret），不进 git。
+	if used := conf.ConfigFileUsed(); used != "" {
+		localPath := filepath.Join(filepath.Dir(used), "config.local.yaml")
+		if _, statErr := os.Stat(localPath); statErr == nil {
+			local := viper.New()
+			local.SetConfigFile(localPath)
+			local.SetConfigType("yaml")
+			if readErr := local.ReadInConfig(); readErr != nil {
+				return nil, nil, fmt.Errorf("read local config %s: %w", localPath, readErr)
+			}
+			conf.MergeConfigMap(local.AllSettings())
+			klog.Infoln("Merged local config file:", localPath)
+		}
+	}
 
 	var _config CollectorManager
 	err = conf.Unmarshal(&_config)
