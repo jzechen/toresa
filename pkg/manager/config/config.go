@@ -8,6 +8,8 @@
 package config
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/jzechen/toresa/cmd/manager/cmd/options"
@@ -31,6 +33,18 @@ type CollectorManager struct {
 	Openverse  OpenverseConfig  `yaml:"openverse"`
 	Generation GenerationConfig `yaml:"generation"`
 	Storage    StorageConfig    `yaml:"storage"`
+	Admin      AdminConfig      `yaml:"admin"`
+}
+
+// AdminConfig 管理端管理员（ADR-0006）：单管理员账号密码登录。
+// Password 仅作首启引导值——settings 集合无 admin 文档时以 bcrypt 落库，
+// 之后以库内账号为准；留空表示不引导（管理端登录关闭）。
+// JWTSecret 为 HS256 签名密钥，留空则启动期随机生成（重启后全部会话失效）。
+type AdminConfig struct {
+	Username  string        `yaml:"username"`
+	Password  string        `yaml:"password"`
+	JWTSecret string        `yaml:"jwtSecret"`
+	TokenTTL  time.Duration `yaml:"tokenTTL"`
 }
 
 type ServerConfig struct {
@@ -162,5 +176,22 @@ func (conf *CollectorManager) SetDefaultConfig() {
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		conf.Drive.Path = path.Join(utils.ExecPath, conf.Drive.Path)
+	}
+
+	// admin（ADR-0006）：jwtSecret 留空则启动期随机生成（会话不跨重启），
+	// 随机值在 config 层生成，保证 gin 中间件与服务层取到同一密钥
+	if conf.Admin.Username == "" {
+		conf.Admin.Username = DefaultAdminUsername
+	}
+	if conf.Admin.JWTSecret == "" {
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err != nil {
+			klog.Fatalf("generate admin jwt secret failed with %v", err)
+		}
+		conf.Admin.JWTSecret = hex.EncodeToString(buf)
+		klog.InfoS("admin jwtSecret not configured, generated ephemeral secret (sessions will not survive restart)")
+	}
+	if conf.Admin.TokenTTL <= 0 {
+		conf.Admin.TokenTTL = DefaultAdminTokenTTL
 	}
 }

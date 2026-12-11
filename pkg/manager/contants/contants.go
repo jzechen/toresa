@@ -26,6 +26,10 @@ const (
 	DefaultOpenverseBaseURL         = "https://api.openverse.org/v1"
 	DefaultOpenversePageSize        = 20
 	DefaultOpenverseRequestInterval = 500 * time.Millisecond
+
+	// 管理端（ADR-0006）
+	DefaultAdminUsername = "admin"
+	DefaultAdminTokenTTL = 24 * time.Hour
 )
 
 // DefaultOpenverseLicenses 默认许可范围（slice 无法作为 const）

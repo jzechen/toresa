@@ -10,6 +10,7 @@ package gin
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/jzechen/toresa/pkg/manager/dto"
+	"github.com/jzechen/toresa/pkg/manager/server/engine/gin/middleware"
 	"github.com/jzechen/toresa/pkg/manager/server/engine/gin/response"
 	"k8s.io/klog/v2"
 	"net/http"
@@ -39,6 +40,15 @@ func (g *Engine) CreateHandler() http.Handler {
 	material.GET("/assets/:assetID/file", g.getAssetFile)
 	material.GET("/assets/:assetID/download", g.downloadAsset)
 
+	// 管理端（ADR-0006）：登录公开，其余端点挂 JWT 鉴权中间件；
+	// T3（settings）/ T4 的管理端端点挂在 authed 组上
+	adminGroup := g.Group("/v1/collector/manager/admin")
+	adminGroup.POST("/auth/login", g.adminLogin)
+
+	authed := adminGroup.Group("")
+	authed.Use(middleware.JWTAuth())
+	authed.GET("/ping", g.adminPing)
+
 	// TODO: add router handle here
 
 	return g
@@ -58,6 +68,23 @@ func (g *Engine) login(ctx *gin.Context) {
 	klog.V(4).InfoS("sina/login", "req", req)
 	rsp, err := g.services.Login(ctx.Request.Context(), &req)
 	response.JsonResponse(ctx, "sina/login", rsp, err)
+}
+
+// adminLogin 管理端登录：账号密码校验后签发 JWT（ADR-0006）。
+func (g *Engine) adminLogin(ctx *gin.Context) {
+	req := dto.AdminLoginReq{}
+	err := ctx.ShouldBind(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "admin/auth/login", "validate", err)
+
+	klog.V(4).InfoS("admin/auth/login", "username", req.Username)
+	rsp, err := g.services.AdminLogin(ctx.Request.Context(), &req)
+	response.JsonResponse(ctx, "admin/auth/login", rsp, err)
+}
+
+// adminPing 受保护路由占位：验证 JWT 门禁链路，T3/T4 挂同一组。
+func (g *Engine) adminPing(ctx *gin.Context) {
+	rsp, err := g.services.Ping(ctx.Request.Context(), &dto.NullRsp{})
+	response.JsonResponse(ctx, "admin/ping", rsp, err)
 }
 
 func (g *Engine) createCollectTask(ctx *gin.Context) {

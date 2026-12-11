@@ -8,6 +8,7 @@
 package services
 
 import (
+	"github.com/jzechen/toresa/pkg/manager/services/admin"
 	"github.com/jzechen/toresa/pkg/manager/services/material"
 	"github.com/jzechen/toresa/pkg/manager/services/sina"
 )
@@ -15,4 +16,5 @@ import (
 type Interface interface {
 	sina.Interface
 	material.Interface
+	admin.Interface
 }

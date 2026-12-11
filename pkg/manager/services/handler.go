@@ -13,6 +13,7 @@ import (
 	"github.com/jzechen/toresa/pkg/manager/config"
 	"github.com/jzechen/toresa/pkg/manager/dto"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
+	"github.com/jzechen/toresa/pkg/manager/services/admin"
 	"github.com/jzechen/toresa/pkg/manager/services/material"
 	"github.com/jzechen/toresa/pkg/manager/services/sina"
 )
@@ -21,6 +22,7 @@ import (
 type Handler struct {
 	Sina     *sina.Handler
 	Material *material.Handler
+	Admin    *admin.Handler
 }
 
 // NewHandler 构造聚合服务。
@@ -28,6 +30,7 @@ func NewHandler(cfg *config.CollectorManager, mgo mdb.Interface) *Handler {
 	return &Handler{
 		Sina:     sina.NewSinaHandler(cfg, mgo),
 		Material: material.NewMaterialHandler(cfg, mgo),
+		Admin:    admin.NewAdminHandler(cfg, mgo),
 	}
 }
 
@@ -39,6 +42,14 @@ func (h *Handler) Hello(ctx context.Context, req *dto.NullRsp) (*dto.NullRsp, er
 
 func (h *Handler) Login(ctx context.Context, req *dto.LoginReq) (*dto.NullRsp, error) {
 	return h.Sina.Login(ctx, req)
+}
+
+func (h *Handler) AdminLogin(ctx context.Context, req *dto.AdminLoginReq) (*dto.AdminLoginRsp, error) {
+	return h.Admin.AdminLogin(ctx, req)
+}
+
+func (h *Handler) Ping(ctx context.Context, req *dto.NullRsp) (*dto.NullRsp, error) {
+	return h.Admin.Ping(ctx, req)
 }
 
 func (h *Handler) CreateCollectTask(ctx context.Context, req *dto.CreateCollectTaskReq) (*dto.CreateCollectTaskRsp, error) {
