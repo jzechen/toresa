@@ -29,11 +29,18 @@ func (g *Engine) CreateHandler() http.Handler {
 	material.POST("/refinements", g.triggerRefinement)
 	material.GET("/refinements/:taskID", g.getRefinement)
 	material.GET("/sources/:sourceID", g.getSourceMaterial)
+	material.GET("/sources", g.listSourceMaterials)
+	material.GET("/sources/:sourceID/file", g.getSourceFile)
 	material.GET("/sources/:sourceID/variants", g.listVariants)
 
 	// 素材域：审核页（内网，不设登录）与终审裁决
 	material.GET("/review", g.reviewPage)
 	material.POST("/assets/:assetID/decision", g.decideAsset)
+
+	// 素材域：终审队列（管理端能力，ADR-0006 挂 JWT；HTML 审核页下线前的并行入口）
+	materialAuthed := material.Group("")
+	materialAuthed.Use(middleware.JWTAuth())
+	materialAuthed.GET("/review-queue", g.listReviewQueue)
 
 	// 素材域：上架浏览与下载
 	material.GET("/assets", g.browseAssets)

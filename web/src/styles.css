@@ -228,6 +228,89 @@ select {
   margin-top: 8px;
 }
 
+/* ---- 素材库 ---- */
+.page-wide {
+  max-width: 1080px;
+}
+.filter-card,
+.refine-bar {
+  margin-bottom: 14px;
+}
+.filter-row,
+.refine-bar .row {
+  flex-wrap: wrap;
+}
+.filter-card label,
+.refine-bar label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.filter-card input {
+  width: 180px;
+}
+.profile-input {
+  width: 150px;
+}
+.small-btn {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.form-hint-row {
+  margin-top: 8px;
+}
+.source-table-card {
+  padding: 6px 14px 14px;
+}
+.source-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.source-table th {
+  text-align: left;
+  color: var(--dim);
+  font-weight: 500;
+  padding: 8px 6px;
+  border-bottom: 1px solid var(--line);
+}
+.source-table td {
+  padding: 8px 6px;
+  border-bottom: 1px solid var(--bg);
+  vertical-align: top;
+}
+.source-table .thumb {
+  width: 72px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: 4px;
+  background: var(--bg);
+  display: block;
+}
+.source-title {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-failed {
+  background: #fdf3f3;
+}
+.refine-error {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 2px;
+}
+.pager {
+  justify-content: center;
+  margin-top: 12px;
+}
+
 /* ---- 占位页 ---- */
 .placeholder-card {
   max-width: 560px;
@@ -383,4 +466,66 @@ select {
   font-size: 13px;
   color: var(--dim);
   padding: 0 6px;
+}
+
+/* ---- 管理端：终审队列页（票 #31，延续 /review 审核页信息结构）---- */
+.admin-page .row h2 {
+  margin: 0;
+}
+.review-grid {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  gap: 16px;
+}
+.review-card .review-img {
+  width: 100%;
+  height: 260px;
+  object-fit: contain;
+  background: var(--bg);
+  border-radius: 4px;
+}
+.review-title {
+  margin-top: 8px;
+}
+.review-card .kv {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  margin-top: 8px;
+}
+.review-card .kv td {
+  padding: 3px 6px 3px 0;
+  vertical-align: top;
+  border-bottom: 1px solid var(--bg);
+}
+.review-card .kv td.label {
+  color: var(--dim);
+  white-space: nowrap;
+  width: 84px;
+}
+.review-card .source-img {
+  max-width: 120px;
+  max-height: 80px;
+  display: block;
+  margin-top: 4px;
+  border-radius: 4px;
+}
+.review-card a {
+  color: var(--acc);
+  text-decoration: none;
+  word-break: break-all;
+}
+.review-actions {
+  margin-top: 10px;
+}
+.review-card button.reject {
+  color: var(--bad);
+  border-color: var(--bad);
+  background: #fff;
+}
+.review-card button.reject:hover:not(:disabled) {
+  color: var(--bad);
+  border-color: var(--bad);
+  opacity: 0.85;
 }

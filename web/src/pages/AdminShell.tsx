@@ -1,9 +1,10 @@
 /**
  * 管理端壳（票 #12 变体 A「经典双栏」的管理端部分）：
  * 侧栏（终审 / 密钥设置 / 退出）+ 主内容区。
- * 密钥设置已接入 GET/PUT /admin/settings/*（票 #30）；终审为占位。
+ * 终审页已接入 review-queue（票 #31）；密钥设置已接入 GET/PUT /admin/settings/*（票 #30）。
  */
 import { useState } from "react";
+import ReviewQueuePage from "./admin/ReviewQueuePage";
 import SettingsPage from "./settings/SettingsPage";
 
 type AdminPage = "review" | "settings";
@@ -42,18 +43,8 @@ export function AdminShell({ onLoggedOut }: AdminShellProps) {
         </button>
       </aside>
       <main className="admin-main">
-        {page === "review" ? <ReviewPagePlaceholder /> : <SettingsPage />}
+        {page === "review" ? <ReviewQueuePage /> : <SettingsPage />}
       </main>
     </div>
-  );
-}
-
-/** 终审队列占位：接入 GET /material/review-queue + publish/reject 裁决（后续票）。 */
-function ReviewPagePlaceholder() {
-  return (
-    <section className="admin-page">
-      <h2>终审队列</h2>
-      <p className="placeholder">待接入：审核队列列表 + publish / reject 裁决。</p>
-    </section>
   );
 }

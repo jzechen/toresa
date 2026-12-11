@@ -68,3 +68,15 @@ func (g *Engine) reviewPage(ctx *gin.Context) {
 	}
 	ctx.HTML(http.StatusOK, "review.html", data)
 }
+
+// listReviewQueue 终审队列 JSON 端点（shop 终审页数据源，spec §7.3）：
+// 与 HTML 审核页共用 service 层 ListReviewQueue，仅差渲染形态。
+func (g *Engine) listReviewQueue(ctx *gin.Context) {
+	req := dto.GetReviewQueueReq{}
+	err := ctx.ShouldBindQuery(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "material/review-queue", "validate", err)
+
+	klog.V(4).InfoS("material/review-queue", "req", req)
+	rsp, err := g.services.ListReviewQueue(ctx.Request.Context(), &req)
+	response.JsonResponse(ctx, "material/review-queue", rsp, err)
+}
