@@ -28,6 +28,17 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # minio/minio 归档镜像已从 Docker Hub/quay 下架（docs/development.md），
+      # testcontainers 只认本地 store：用官方 release 二进制（sha256 校验）自建同名镜像。
+      - name: Build archived MinIO image (removed from Docker Hub/quay)
+        run: |
+          mkdir -p /tmp/minio-img && cd /tmp/minio-img
+          curl -sL -o minio https://github.com/minio/minio/releases/download/RELEASE.2024-01-16T16-07-38Z/minio.linux-amd64.RELEASE.2024-01-16T16-07-38Z
+          echo "f80ee0924802adcdf5ae03fd0bade3ff2d519372e8a1ff30e7e74456ee6896c6  minio" | sha256sum -c -
+          chmod +x minio
+          printf 'FROM scratch\nCOPY --chmod=0755 minio /usr/bin/minio\nENTRYPOINT ["/usr/bin/minio"]\nEXPOSE 9000 9001\nVOLUME ["/data"]\n' > Containerfile
+          docker build -t minio/minio:RELEASE.2024-01-16T16-07-38Z .
+
       # testcontainers（MongoDB/MinIO）直接使用 runner 自带 Docker；
       # -p 1 串行起容器，避免资源不足；sina/mdb 的环境依赖测试未设置
       # 对应环境变量时自动跳过（见各 TestMain/测试内 guard）。
