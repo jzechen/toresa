@@ -37,7 +37,9 @@ func NewClient(cfg *config.StorageConfig) (*Client, error) {
 	return &Client{mc: mc, bucket: cfg.Bucket}, nil
 }
 
-// EnsureBucket 确保素材桶存在；已存在时幂等。
+// EnsureBucket 确保素材桶存在；已存在时幂等。并发触发（规则 5）下
+// 两个 EnsureBucket 可能同时通过 exists 检查，后建者收到
+// BucketAlreadyOwnedByYou——按幂等成功处理，不作为失败。
 func (c *Client) EnsureBucket(ctx context.Context) error {
 	exists, err := c.mc.BucketExists(ctx, c.bucket)
 	if err != nil {
@@ -47,6 +49,10 @@ func (c *Client) EnsureBucket(ctx context.Context) error {
 		return nil
 	}
 	if err := c.mc.MakeBucket(ctx, c.bucket, minio.MakeBucketOptions{}); err != nil {
+		var resp minio.ErrorResponse
+		if errors.As(err, &resp) && resp.Code == "BucketAlreadyOwnedByYou" {
+			return nil
+		}
 		return fmt.Errorf("create bucket failed with %w", err)
 	}
 	return nil

@@ -937,23 +937,25 @@ func TestRefinementValidation(t *testing.T) {
 	})
 	require.Equal(t, http.StatusNotFound, code)
 
-	// 全部源素材已在待审，不可重复改造
+	// 并发触发（规则 5）：Refining 状态按重试语义放行，连续两次触发都应受理
 	doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
 		"sourceIDs":       sourceIDs,
 		"captionProfile":  "vlm-caption",
 		"generateProfile": "image-gen",
 		"variantCount":    4,
 	})
-	taskID := ""
 	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
 		"sourceIDs":       sourceIDs,
 		"captionProfile":  "vlm-caption",
 		"generateProfile": "image-gen",
 		"variantCount":    4,
 	})
-	taskID, _ = data["taskID"].(string)
-	waitRefinementTerminal(t, h, taskID)
+	taskID, _ := data["taskID"].(string)
+	terminal := waitRefinementTerminal(t, h, taskID)
+	// 先断言本次改造成功：否则源素材未到待审，下面的 404 断言会误报
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "refinement must succeed before sources become pending_review")
 
+	// 全部源素材已在待审，不可重复改造
 	code = trigger(map[string]interface{}{
 		"sourceIDs":       sourceIDs,
 		"captionProfile":  "vlm-caption",
