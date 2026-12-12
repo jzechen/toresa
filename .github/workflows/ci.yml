@@ -11,6 +11,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # tasks.json 的 flag 必须空格传值：裸 "-c=x" 会被 PowerShell（5.x/7）在 = 处
+      # 拆开，且 VSCode 经 pwsh -Command 传输会剥引号，引号包裹救不了
+      # （见 docs/development.md 与 CODING_STANDARDS 规则 6）。
+      - name: Lint .vscode task commands (PowerShell-safe flag form)
+        run: |
+          ! grep -nE '"command":[[:space:]]*".*-[a-zA-Z]+=' .vscode/tasks.json
+
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27'
