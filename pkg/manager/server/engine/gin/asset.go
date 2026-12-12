@@ -16,7 +16,7 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// decideAsset 终审裁决：审核页表单与 API 共用（JSON 或表单编码均可）。
+// decideAsset 终审裁决（管理端 JWT 端点，shop 终审页调用）：JSON 或表单编码均可。
 func (g *Engine) decideAsset(ctx *gin.Context) {
 	uri := dto.AssetURIReq{}
 	err := ctx.ShouldBindUri(&uri)

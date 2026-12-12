@@ -13,6 +13,8 @@ import (
 	"github.com/jzechen/toresa/pkg/manager/config"
 	"github.com/jzechen/toresa/pkg/manager/dto"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
+	"github.com/jzechen/toresa/pkg/manager/services/admin"
+	agentdomain "github.com/jzechen/toresa/pkg/manager/services/agent"
 	"github.com/jzechen/toresa/pkg/manager/services/material"
 	"github.com/jzechen/toresa/pkg/manager/services/sina"
 )
@@ -21,6 +23,8 @@ import (
 type Handler struct {
 	Sina     *sina.Handler
 	Material *material.Handler
+	Admin    *admin.Handler
+	Agent    *agentdomain.Handler
 }
 
 // NewHandler 构造聚合服务。
@@ -28,6 +32,8 @@ func NewHandler(cfg *config.CollectorManager, mgo mdb.Interface) *Handler {
 	return &Handler{
 		Sina:     sina.NewSinaHandler(cfg, mgo),
 		Material: material.NewMaterialHandler(cfg, mgo),
+		Admin:    admin.NewAdminHandler(cfg, mgo),
+		Agent:    agentdomain.NewAgentHandler(cfg, mgo),
 	}
 }
 
@@ -39,6 +45,30 @@ func (h *Handler) Hello(ctx context.Context, req *dto.NullRsp) (*dto.NullRsp, er
 
 func (h *Handler) Login(ctx context.Context, req *dto.LoginReq) (*dto.NullRsp, error) {
 	return h.Sina.Login(ctx, req)
+}
+
+func (h *Handler) AdminLogin(ctx context.Context, req *dto.AdminLoginReq) (*dto.AdminLoginRsp, error) {
+	return h.Admin.AdminLogin(ctx, req)
+}
+
+func (h *Handler) Ping(ctx context.Context, req *dto.NullRsp) (*dto.NullRsp, error) {
+	return h.Admin.Ping(ctx, req)
+}
+
+func (h *Handler) GetGenerationSettings(ctx context.Context, req *dto.NullRsp) (*dto.GenerationSettings, error) {
+	return h.Admin.GetGenerationSettings(ctx, req)
+}
+
+func (h *Handler) PutGenerationSettings(ctx context.Context, req *dto.GenerationSettings) (*dto.ApplySettingsRsp, error) {
+	return h.Admin.PutGenerationSettings(ctx, req)
+}
+
+func (h *Handler) GetAgentSettings(ctx context.Context, req *dto.NullRsp) (*dto.AgentSettings, error) {
+	return h.Admin.GetAgentSettings(ctx, req)
+}
+
+func (h *Handler) PutAgentSettings(ctx context.Context, req *dto.AgentSettings) (*dto.ApplySettingsRsp, error) {
+	return h.Admin.PutAgentSettings(ctx, req)
 }
 
 func (h *Handler) CreateCollectTask(ctx context.Context, req *dto.CreateCollectTaskReq) (*dto.CreateCollectTaskRsp, error) {
@@ -61,8 +91,20 @@ func (h *Handler) GetSourceMaterial(ctx context.Context, req *dto.GetSourceMater
 	return h.Material.GetSourceMaterial(ctx, req)
 }
 
+func (h *Handler) ListSourceMaterials(ctx context.Context, req *dto.ListSourceMaterialsReq) (*dto.ListSourceMaterialsRsp, error) {
+	return h.Material.ListSourceMaterials(ctx, req)
+}
+
+func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceFileRsp, error) {
+	return h.Material.GetSourceMaterialFile(ctx, req)
+}
+
 func (h *Handler) ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*dto.ListVariantsRsp, error) {
 	return h.Material.ListVariants(ctx, req)
+}
+
+func (h *Handler) GetMaterialTrace(ctx context.Context, req *dto.GetMaterialTraceReq) (*dto.MaterialTraceRsp, error) {
+	return h.Material.GetMaterialTrace(ctx, req)
 }
 
 func (h *Handler) ListReviewQueue(ctx context.Context, req *dto.GetReviewQueueReq) (*dto.ReviewQueueRsp, error) {
@@ -83,4 +125,20 @@ func (h *Handler) GetAssetFile(ctx context.Context, req *dto.GetAssetFileReq) (*
 
 func (h *Handler) DownloadAsset(ctx context.Context, req *dto.GetAssetFileReq) (*dto.DownloadAssetRsp, error) {
 	return h.Material.DownloadAsset(ctx, req)
+}
+
+func (h *Handler) CreateChat(ctx context.Context, req *dto.NullRsp) (*dto.CreateChatRsp, error) {
+	return h.Agent.CreateChat(ctx, req)
+}
+
+func (h *Handler) ListChats(ctx context.Context, req *dto.ListChatsReq) (*dto.ListChatsRsp, error) {
+	return h.Agent.ListChats(ctx, req)
+}
+
+func (h *Handler) GetMessages(ctx context.Context, req *dto.GetChatReq) (*dto.ChatMessagesRsp, error) {
+	return h.Agent.GetMessages(ctx, req)
+}
+
+func (h *Handler) AppendAgentMessage(ctx context.Context, req *dto.SendAgentMessageReq, emit func(*dto.AgentEvent)) error {
+	return h.Agent.AppendAgentMessage(ctx, req, emit)
 }

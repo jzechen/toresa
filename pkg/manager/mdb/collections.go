@@ -17,4 +17,9 @@ const (
 	RefineTaskCollection = "refine_task"
 	// AssetCollection 素材（变体）集合
 	AssetCollection = "asset"
+	// SettingsCollection 运行时配置集合（ADR-0006）：一配置节一文档，
+	// `_id` 为节名（"admin" / "generation" / "agent" / "openverse"）
+	SettingsCollection = "settings"
+	// AgentChatCollection agent 会话集合（spec §8）：单会话单文档内嵌消息
+	AgentChatCollection = "agent_chats"
 )

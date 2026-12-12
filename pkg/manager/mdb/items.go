@@ -61,6 +61,7 @@ type SourceMaterial struct {
 	Keyword           string    `bson:"keyword"`    // 采集关键词
 	Title             string    `bson:"title"`
 	SourceURL         string    `bson:"source_url"`          // 原图 URL（源站 CDN），唯一
+	Thumbnail         string    `bson:"thumbnail"`           // 缩略图 URL（源站/聚合 API 提供，可空）
 	ForeignLandingURL string    `bson:"foreign_landing_url"` // 源站落地页，署名指向
 	License           string    `bson:"license"`
 	LicenseVersion    string    `bson:"license_version"`
@@ -134,6 +135,16 @@ type CollectTask struct {
 	UpdatedAt  time.Time `bson:"updated_at"`
 }
 
+// AdminAccount 管理端管理员账号（ADR-0006）：settings 集合中 `_id` 固定为
+// "admin" 的单文档；密码只存 bcrypt 哈希，首启无账号时从 yaml/env 引导初始化。
+type AdminAccount struct {
+	Id_          string    `bson:"_id"` // 恒为 "admin"
+	Username     string    `bson:"username"`
+	PasswordHash string    `bson:"password_hash"`
+	CreatedAt    time.Time `bson:"created_at"`
+	UpdatedAt    time.Time `bson:"updated_at"`
+}
+
 type Account struct {
 	Id_      string `bson:"_id"`
 	Password string `bson:"password"`
@@ -192,4 +203,29 @@ type Comment struct {
 	CreatedAt     string `bson:"created_at"`
 	LikeNum       int32  `bson:"like_num"`
 	CrawlTime     int32  `bson:"crawl_time"`
+}
+
+// agent 消息角色（OpenAI 兼容 chat message role）
+const (
+	AgentRoleSystem    = "system"
+	AgentRoleUser      = "user"
+	AgentRoleAssistant = "assistant"
+)
+
+// AgentChatMessage agent 会话内嵌消息（spec §8：单会话单文档内嵌，不单独成集合）。
+type AgentChatMessage struct {
+	Id_       string    `bson:"_id"` // 消息级 ID（SSE done 帧 messageID 取此值）
+	Role      string    `bson:"role"`
+	Content   string    `bson:"content"`
+	CreatedAt time.Time `bson:"created_at"`
+}
+
+// AgentChat agent 会话：会话元信息 + 内嵌全部消息。库内保留全量，
+// 发送给模型的上下文取最近 AgentContextWindow 条滚动窗口（spec §8）。
+type AgentChat struct {
+	Id_       string             `bson:"_id"`     // chatID（ObjectID hex）
+	Summary   string             `bson:"summary"` // 会话列表摘要：首条用户消息截断
+	Messages  []AgentChatMessage `bson:"messages"`
+	CreatedAt time.Time          `bson:"created_at"`
+	UpdatedAt time.Time          `bson:"updated_at"`
 }

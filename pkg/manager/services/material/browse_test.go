@@ -24,11 +24,11 @@ import (
 // createdAt/score 排序与分页。已上架数据来自真实流水线
 // （采集 → 改造 → 终审 publish，缝隙 A）。
 
-// publishAll 依次终审通过一组待审素材。
-func publishAll(t *testing.T, h http.Handler, assetIDs []string) {
+// publishAll 依次终审通过一组待审素材（decision 端点已迁入管理端 JWT 组，票 #39）。
+func publishAll(t *testing.T, h http.Handler, token string, assetIDs []string) {
 	t.Helper()
 	for _, id := range assetIDs {
-		require.Equal(t, http.StatusOK, postDecision(t, h, id, "publish", "json"))
+		require.Equal(t, http.StatusOK, postDecision(t, h, token, id, "publish", "json"))
 	}
 }
 
@@ -65,7 +65,8 @@ func TestBrowseAssetsKeywordLicenseFilter(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	_, storageCfg := startMinIOStorage(t)
-	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
 
 	_, dogAssets := refineOneSource(t, h, mgo, "dog")
 	sourceCat, catAssets := refineOneSource(t, h, mgo, "cat")
@@ -73,8 +74,8 @@ func TestBrowseAssetsKeywordLicenseFilter(t *testing.T) {
 	require.Len(t, catAssets, 4)
 
 	// 终审：dog 全部上架（4），cat 上架前 2 个（共 6 个已上架）
-	publishAll(t, h, dogAssets)
-	publishAll(t, h, catAssets[:2])
+	publishAll(t, h, token, dogAssets)
+	publishAll(t, h, token, catAssets[:2])
 
 	// cat 源素材 license 改为 cc0（fake 采集统一为 by）
 	base := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
@@ -159,10 +160,11 @@ func TestBrowseAssetsMediaTypeFilter(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	_, storageCfg := startMinIOStorage(t)
-	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
 
 	_, assetIDs := refineOneSource(t, h, mgo, "lake")
-	publishAll(t, h, assetIDs[:2])
+	publishAll(t, h, token, assetIDs[:2])
 
 	// mediaType=image：全部命中
 	browse := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/assets?mediaType=image", nil)
@@ -194,15 +196,16 @@ func TestBrowseAssetsSortOrderPagination(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	_, storageCfg := startMinIOStorage(t)
-	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
 
 	_, dogAssets := refineOneSource(t, h, mgo, "dog")
 	_, catAssets := refineOneSource(t, h, mgo, "cat")
 	require.Len(t, dogAssets, 4)
 	require.Len(t, catAssets, 4)
 
-	publishAll(t, h, dogAssets)
-	publishAll(t, h, catAssets[:2])
+	publishAll(t, h, token, dogAssets)
+	publishAll(t, h, token, catAssets[:2])
 
 	// 确定的分数与 created_at（期望序列来自这些字面量）
 	base := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)

@@ -30,12 +30,14 @@ type screeningPolicy struct {
 
 // buildScreeningPolicy 从生成配置构造初筛策略。
 // profile 未配置返回 nil（初筛关闭）；profile 类型不匹配视为配置错误。
+// 读快照：settings 热更新（ADR-0006）会在运行中整段替换配置。
 func (h *Handler) buildScreeningPolicy() (*screeningPolicy, error) {
-	s := h.conf.Generation.Screening
+	gen := h.conf.GenerationSnapshot()
+	s := gen.Screening
 	if s.Profile == "" {
 		return nil, nil
 	}
-	profile, err := h.conf.Generation.Profile(s.Profile, config.ProviderTypeScore)
+	profile, err := gen.Profile(s.Profile, config.ProviderTypeScore)
 	if err != nil {
 		return nil, err
 	}

@@ -47,7 +47,7 @@ func NewCollectorManager() *cobra.Command {
 			}
 
 			serverConfig := CreateManagerConfig(opt)
-			klog.V(4).Infof("load config: %+v", *serverConfig)
+			klog.V(4).Infof("load config: %+v", serverConfig)
 
 			if err := Run(apiserver.SetupSignalContext(), serverConfig); err != nil {
 				klog.Exitf("run failed with %v", err)

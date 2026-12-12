@@ -129,16 +129,16 @@ export default function PublishedGridPage() {
         </div>
       </div>
 
-      {error && <div className="error-text grid-error">{error}</div>}
+      {error && <div className="error-text">{error}</div>}
       {!error && !loading && assets.length === 0 && (
-        <div className="dim grid-empty">暂无已上架素材。可在管理端「终审队列」通过待审素材上架。</div>
+        <div className="dim pub-empty">暂无已上架素材。可在管理端「终审队列」通过待审素材上架。</div>
       )}
 
-      <div className="asset-grid" data-testid="published-grid">
+      <div className="pub-grid" data-testid="published-grid">
         {assets.map((a) => (
-          <button key={a.assetID} type="button" className="asset-cell" onClick={() => setSelected(a)} title={a.caption || a.prompt}>
+          <button key={a.assetID} type="button" className="pub-cell" onClick={() => setSelected(a)} title={a.caption || a.prompt}>
             <img src={assetFileURL(a.assetID)} alt={a.caption || a.prompt} loading="lazy" />
-            <div className="asset-cell-meta">
+            <div className="pub-cell-meta">
               <span className="dim small">{a.license.toUpperCase()}</span>
               {typeof a.score === 'number' && <span className="dim small">★ {a.score.toFixed(1)}</span>}
             </div>
@@ -169,7 +169,7 @@ export default function PublishedGridPage() {
 function AssetDetail({ asset, onClose }: { asset: PublishedAsset; onClose: () => void }) {
   return (
     <div className="modal-mask" onClick={onClose}>
-      <div className="card asset-detail" onClick={(e) => e.stopPropagation()}>
+      <div className="card pub-detail" onClick={(e) => e.stopPropagation()}>
         <div className="row">
           <b>素材详情</b>
           <span className="tag">{asset.mediaType}</span>
@@ -177,8 +177,8 @@ function AssetDetail({ asset, onClose }: { asset: PublishedAsset; onClose: () =>
           <span className="spacer" />
           <button onClick={onClose}>关闭</button>
         </div>
-        <img className="detail-img" src={assetFileURL(asset.assetID)} alt={asset.caption || asset.prompt} />
-        <dl className="kv">
+        <img className="pub-detail-img" src={assetFileURL(asset.assetID)} alt={asset.caption || asset.prompt} />
+        <dl className="pub-kv">
           {asset.caption && (
             <>
               <dt>Caption</dt>

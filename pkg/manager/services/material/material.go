@@ -129,6 +129,28 @@ func (h *Handler) ensureIndexes() {
 			klog.Fatalf("create asset browse index failed with %v", err)
 		}
 	}
+
+	// 源素材列表（素材库页）：按采集任务筛选、按采集时间排序
+	_, err = h.source.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "task_id", Value: 1}},
+	})
+	if err != nil {
+		klog.Fatalf("create source_material task_id index failed with %v", err)
+	}
+	_, err = h.source.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "collected_at", Value: -1}},
+	})
+	if err != nil {
+		klog.Fatalf("create source_material collected_at index failed with %v", err)
+	}
+
+	// 全过程详情聚合：反查涉及某源素材的改造任务（source_ids 多键索引）
+	_, err = h.refine.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "source_ids", Value: 1}},
+	})
+	if err != nil {
+		klog.Fatalf("create refine_task source_ids index failed with %v", err)
+	}
 }
 
 // CreateCollectTask 创建采集任务并异步触发执行。
@@ -231,6 +253,7 @@ func (h *Handler) saveSourceMaterial(ctx context.Context, task mdb.CollectTask, 
 		Keyword:           task.Keyword,
 		Title:             item.Title,
 		SourceURL:         item.URL,
+		Thumbnail:         item.Thumbnail,
 		ForeignLandingURL: item.ForeignLandingURL,
 		License:           item.License,
 		LicenseVersion:    item.LicenseVersion,

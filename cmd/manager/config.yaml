@@ -81,3 +81,12 @@ storage:
   secretKey: "minioadmin"
   bucket: "toresa"
   useSSL: false
+# 管理端管理员（ADR-0006）：单管理员账号密码登录，首启无账号时以此引导初始化
+# （密码 bcrypt 存 MongoDB settings 集合 admin 文档，之后以库内为准，改此字段不回写）。
+# password 留空表示不引导（管理端登录关闭）；凭据建议放 config.local.yaml（不进 git）。
+# jwtSecret 留空则启动期随机生成（重启后全部会话失效，生产建议固定值）。
+admin:
+  username: "admin"
+  password: ""
+  jwtSecret: ""
+  tokenTTL: 24h

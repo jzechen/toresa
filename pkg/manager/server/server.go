@@ -40,6 +40,9 @@ func NewCollectorManagerServer(ctx context.Context, cfg *config.CollectorManager
 	klog.V(4).Info("initialize cors filter")
 	middleware.InitCORS(cfg.Server.CORSOrigins)
 
+	klog.V(4).Info("initialize admin jwt secret")
+	middleware.InitJWT([]byte(cfg.Admin.JWTSecret))
+
 	klog.V(4).Info("initialize server listener")
 	addr := net.JoinHostPort(cfg.Server.Addr, strconv.Itoa(cfg.Server.Port))
 	ln, _, err := apiserver.CreateListener("tcp", addr, net.ListenConfig{})

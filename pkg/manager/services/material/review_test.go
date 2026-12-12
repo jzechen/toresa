@@ -60,7 +60,8 @@ func TestDecisionPublishAndBrowse(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	_, storageCfg := startMinIOStorage(t)
-	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
 
 	sourceID, assetIDs := refineOneSource(t, h, mgo, "dog")
 
@@ -68,9 +69,8 @@ func TestDecisionPublishAndBrowse(t *testing.T) {
 	browse := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/assets", nil)
 	require.Equal(t, float64(0), browse["total"])
 
-	// 终审通过：待审 → 上架
-	doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/assets/"+assetIDs[0]+"/decision",
-		map[string]interface{}{"decision": "publish"})
+	// 终审通过：待审 → 上架（裁决端点已挂 JWT，票 #39）
+	require.Equal(t, http.StatusOK, postDecision(t, h, token, assetIDs[0], "publish", "json"))
 
 	// 浏览：仅返回该已上架素材，并携带源素材的许可证与署名信息
 	browse = doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/assets", nil)
@@ -110,7 +110,8 @@ func TestDownloadPublishedAssetWithAttribution(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	_, storageCfg := startMinIOStorage(t)
-	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
 
 	sourceID, assetIDs := refineOneSource(t, h, mgo, "rain")
 
@@ -126,7 +127,7 @@ func TestDownloadPublishedAssetWithAttribution(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, download(assetIDs[0]).Code)
 
 	// 上架后可下载：文件本体 + 许可证/署名响应头
-	require.Equal(t, http.StatusOK, postDecision(t, h, assetIDs[0], "publish", "json"))
+	require.Equal(t, http.StatusOK, postDecision(t, h, token, assetIDs[0], "publish", "json"))
 	rec := download(assetIDs[0])
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, testPNG(t), rec.Body.Bytes(), "downloaded bytes should be the stored object")
@@ -141,7 +142,7 @@ func TestDownloadPublishedAssetWithAttribution(t *testing.T) {
 	require.Contains(t, rec.Header().Get("X-Attribution"), rec.Header().Get("X-Creator"))
 
 	// 淘汰素材不可下载（保留记录但不通过下载端点访问）
-	require.Equal(t, http.StatusOK, postDecision(t, h, assetIDs[1], "reject", "json"))
+	require.Equal(t, http.StatusOK, postDecision(t, h, token, assetIDs[1], "reject", "json"))
 	require.Equal(t, http.StatusNotFound, download(assetIDs[1]).Code)
 
 	// 源素材信息确实来自落库的源素材（对照 mdb 记录）
@@ -154,47 +155,9 @@ func TestDownloadPublishedAssetWithAttribution(t *testing.T) {
 	require.Equal(t, sm.License, rec.Header().Get("X-License"))
 }
 
-// TestReviewPageGrid 覆盖：审核页（Go template，内网无登录）以网格展示
-// 待审素材及其源素材、Caption、生成参数对照，并含一键通过/淘汰的表单按钮。
-func TestReviewPageGrid(t *testing.T) {
-	fakeOV := newFakeOpenverse(t)
-	fakeGen := newFakeGeneration(t)
-	_, storageCfg := startMinIOStorage(t)
-	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
-
-	_, assetIDs := refineOneSource(t, h, mgo, "sunset")
-
-	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/review", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Header().Get("Content-Type"), "text/html")
-	body := rec.Body.String()
-
-	for _, assetID := range assetIDs {
-		// 每个待审素材一张卡片，图片经文件端点加载
-		require.Contains(t, body, assetID)
-		require.Contains(t, body, "/v1/collector/manager/material/assets/"+assetID+"/file")
-		// 一键通过/淘汰按钮（表单 POST）
-		require.Contains(t, body, "/v1/collector/manager/material/assets/"+assetID+"/decision")
-		require.Contains(t, body, `value="publish"`)
-		require.Contains(t, body, `value="reject"`)
-	}
-
-	// 评分徽章：未启用初筛时分数为 0.0（非 nil），真实的 0 分也要渲染出来
-	require.Contains(t, body, "初筛评分 0", "a genuine 0.0 score should still render the badge")
-
-	// 源素材 / Caption / 生成参数对照出现在页面
-	require.Contains(t, body, "A watercolor painting of a golden retriever running in a sunny meadow.", "caption 对照")
-	require.Contains(t, body, "image-gen", "生成 profile")
-	require.Contains(t, body, "wanx-v1", "生成模型")
-	require.Contains(t, body, "by", "license")
-	require.Contains(t, body, "flickr", "来源落地页可追溯")
-	require.Contains(t, body, "live.staticflickr.com", "源素材原图 URL")
-}
-
-// TestReviewPageEmpty 无待审素材时审核页正常渲染空态。
-func TestReviewPageEmpty(t *testing.T) {
+// TestReviewPageRemoved HTML 审核页下线（票 #39）：路由与模板一并移除，
+// 旧路由 404，终审唯一入口是 shop 终审页（review-queue JSON 端点）。
+func TestReviewPageRemoved(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	_, storageCfg := startMinIOStorage(t)
@@ -203,17 +166,18 @@ func TestReviewPageEmpty(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/review", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), "暂无")
+	require.Equal(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
 }
 
-// TestAssetFileEndpoint 文件端点返回落库对象本体；不存在素材 404；
-// 淘汰素材不可访问（仅待审与已上架可见）；MinIO 对象缺失返回 404 而非 500。
+// TestAssetFileEndpoint 文件端点返回落库对象本体（匿名可访问，网格/详情 <img> 直引，
+// 不随裁决端点一起挂 JWT）；不存在素材 404；淘汰素材不可访问（仅待审与已上架可见）；
+// MinIO 对象缺失返回 404 而非 500。
 func TestAssetFileEndpoint(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	store, storageCfg := startMinIOStorage(t)
-	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
 
 	sourceID, assetIDs := refineOneSource(t, h, mgo, "lake")
 
@@ -230,7 +194,7 @@ func TestAssetFileEndpoint(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, rec.Code)
 
 	// 淘汰素材不再通过文件端点暴露（保留记录但不对外可见）
-	require.Equal(t, http.StatusOK, postDecision(t, h, assetIDs[0], "reject", "json"))
+	require.Equal(t, http.StatusOK, postDecision(t, h, token, assetIDs[0], "reject", "json"))
 	req = httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/assets/"+assetIDs[0]+"/file", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -264,9 +228,9 @@ func browseAssetIDs(browse map[string]interface{}) []string {
 	return ids
 }
 
-// postDecision 发起终审裁决请求；encoding 为 json 或 form。
-// 返回 HTTP 状态码（不要求成功）。
-func postDecision(t *testing.T, h http.Handler, assetID, decision, encoding string) int {
+// postDecision 发起终审裁决请求（管理端 JWT 端点，票 #39）：token 为空则不发
+// Authorization 头。encoding 为 json 或 form。返回 HTTP 状态码（不要求成功）。
+func postDecision(t *testing.T, h http.Handler, token, assetID, decision, encoding string) int {
 	t.Helper()
 	path := "/v1/collector/manager/material/assets/" + assetID + "/decision"
 	var req *http.Request
@@ -279,9 +243,44 @@ func postDecision(t *testing.T, h http.Handler, assetID, decision, encoding stri
 		req = httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec.Code
+}
+
+// TestDecisionRequiresAuth 裁决端点已迁入 JWT 组（票 #39，T4 推迟的收敛）：
+// 未登录/无效 token 一律 401（T2 的 401 语义），素材不被误流转；
+// 携带合法 token 的 publish/reject 正常裁决。
+func TestDecisionRequiresAuth(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
+
+	_, assetIDs := refineOneSource(t, h, mgo, "river")
+
+	// 未携带 Authorization：401
+	require.Equal(t, http.StatusUnauthorized, postDecision(t, h, "", assetIDs[0], "publish", "json"))
+	// 无效 token：同样 401
+	require.Equal(t, http.StatusUnauthorized, postDecision(t, h, "not-a-jwt", assetIDs[0], "publish", "json"))
+
+	// 两次 401 均未误流转：四个变体仍在待审队列
+	data := authedQueueGET(t, h, token, "?limit=100")
+	require.Equal(t, float64(4), data["total"])
+	require.ElementsMatch(t, assetIDs, queueItemIDs(data))
+
+	// 合法 token：publish / reject 正常
+	require.Equal(t, http.StatusOK, postDecision(t, h, token, assetIDs[0], "publish", "json"))
+	require.Equal(t, http.StatusOK, postDecision(t, h, token, assetIDs[1], "reject", "json"))
+
+	// 裁决后队列前进：一个上架、一个淘汰，剩余两个待审
+	data = authedQueueGET(t, h, token, "?limit=100")
+	require.Equal(t, float64(2), data["total"])
+	require.ElementsMatch(t, []string{assetIDs[2], assetIDs[3]}, queueItemIDs(data))
 }
 
 // TestDecisionRejectExcludedAndValidation 覆盖：待审 → 淘汰（表单 POST），
@@ -290,12 +289,13 @@ func TestDecisionRejectExcludedAndValidation(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	_, storageCfg := startMinIOStorage(t)
-	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
 
 	sourceID, assetIDs := refineOneSource(t, h, mgo, "cat")
 
-	// 表单编码（审核页按钮形态）：待审 → 淘汰
-	require.Equal(t, http.StatusOK, postDecision(t, h, assetIDs[1], "reject", "form"))
+	// 表单编码：待审 → 淘汰
+	require.Equal(t, http.StatusOK, postDecision(t, h, token, assetIDs[1], "reject", "form"))
 
 	// 浏览端点：淘汰素材不可见
 	browse := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/assets", nil)
@@ -315,15 +315,15 @@ func TestDecisionRejectExcludedAndValidation(t *testing.T) {
 	require.True(t, found, "rejected variant should be retained in variant listing")
 
 	// 重复裁决（已淘汰再淘汰）：409 冲突
-	require.Equal(t, http.StatusConflict, postDecision(t, h, assetIDs[1], "reject", "json"))
+	require.Equal(t, http.StatusConflict, postDecision(t, h, token, assetIDs[1], "reject", "json"))
 	// 跨状态再裁决（已淘汰改上架）：409 冲突
-	require.Equal(t, http.StatusConflict, postDecision(t, h, assetIDs[1], "publish", "json"))
+	require.Equal(t, http.StatusConflict, postDecision(t, h, token, assetIDs[1], "publish", "json"))
 
 	// 非法裁决取值：400
-	require.Equal(t, http.StatusBadRequest, postDecision(t, h, assetIDs[2], "maybe", "json"))
+	require.Equal(t, http.StatusBadRequest, postDecision(t, h, token, assetIDs[2], "maybe", "json"))
 
 	// 不存在的素材：404
-	require.Equal(t, http.StatusNotFound, postDecision(t, h, "no-such-asset", "publish", "json"))
+	require.Equal(t, http.StatusNotFound, postDecision(t, h, token, "no-such-asset", "publish", "json"))
 
 	// 待审素材仍未被误流转
 	variants = doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/"+sourceID+"/variants", nil)
