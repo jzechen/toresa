@@ -240,3 +240,93 @@ select {
 .placeholder-card p + p {
   margin-top: 6px;
 }
+
+/* ---- 已上架网格页（票 #35） ---- */
+.page-wide {
+  max-width: 1100px;
+}
+.filter-card {
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.keyword-input {
+  width: 320px;
+}
+.filter-row {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.license-row {
+  row-gap: 4px;
+}
+.grid-error {
+  margin: 12px 0;
+}
+.grid-empty {
+  margin: 24px 0;
+}
+.asset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 12px;
+}
+.asset-cell {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+}
+.asset-cell img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  display: block;
+  background: var(--bg);
+}
+.asset-cell-meta {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 8px;
+}
+.pager {
+  margin-top: 16px;
+  justify-content: center;
+  gap: 12px;
+}
+
+/* ---- 单张详情 ---- */
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(43, 42, 39, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+}
+.asset-detail {
+  width: min(720px, 92vw);
+  max-height: 88vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.detail-img {
+  max-width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  background: var(--bg);
+  border-radius: 6px;
+}
+.kv dt {
+  font-size: 12px;
+  color: var(--dim);
+  margin: 8px 0 2px;
+}
+.kv dd {
+  margin: 0;
+}

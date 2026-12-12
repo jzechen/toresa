@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/jzechen/toresa/pkg/manager/dto"
@@ -18,6 +19,7 @@ import (
 	"github.com/jzechen/toresa/pkg/manager/storage"
 	"github.com/jzechen/toresa/pkg/manager/utils/errcode"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
@@ -116,7 +118,8 @@ func (h *Handler) DecideAsset(ctx context.Context, req *dto.DecideAssetReq) (*dt
 }
 
 // BrowseAssets 浏览已上架素材：只返回 published 状态（淘汰/待审不可见），
-// 并联出源素材的许可证与署名信息（署名义务，ADR-0001）。
+// 支持 keyword（prompt/title 模糊）、mediaType、license（多值）过滤与
+// createdAt/score 排序，并联出源素材的许可证与署名信息（署名义务，ADR-0001）。
 func (h *Handler) BrowseAssets(ctx context.Context, req *dto.BrowseAssetsReq) (*dto.BrowseAssetsRsp, error) {
 	limit := req.Limit
 	if limit <= 0 {
@@ -124,13 +127,57 @@ func (h *Handler) BrowseAssets(ctx context.Context, req *dto.BrowseAssetsReq) (*
 	}
 
 	filter := bson.D{{Key: "status", Value: mdb.AssetPublished}}
+	if req.MediaType != "" {
+		filter = append(filter, bson.E{Key: "media_type", Value: req.MediaType})
+	}
+
+	// license 落在源素材上：先取命中的源素材 ID，再收窄素材候选
+	var licensedIDs []string
+	if licenses := splitCSV(req.Licenses); len(licenses) > 0 {
+		ids, err := h.sourceIDsByFilter(ctx, bson.D{{Key: "license", Value: bson.D{{Key: "$in", Value: licenses}}}})
+		if err != nil {
+			return nil, err
+		}
+		licensedIDs = ids
+		filter = append(filter, bson.E{
+			Key:   "source_id",
+			Value: bson.D{{Key: "$in", Value: licensedIDs}},
+		})
+	}
+
+	// keyword 模糊匹配 prompt（变体）或 title（源素材），大小写不敏感；
+	// title 命中与 license 收窄求交集，避免放宽已有的 license 约束
+	if req.Keyword != "" {
+		rex := primitive.Regex{Pattern: regexp.QuoteMeta(req.Keyword), Options: "i"}
+		titleIDs, err := h.sourceIDsByFilter(ctx, bson.D{{Key: "title", Value: rex}})
+		if err != nil {
+			return nil, err
+		}
+		if licensedIDs != nil {
+			titleIDs = intersectStrings(titleIDs, licensedIDs)
+		}
+		filter = append(filter, bson.E{Key: "$or", Value: bson.A{
+			bson.D{{Key: "prompt", Value: rex}},
+			bson.D{{Key: "source_id", Value: bson.D{{Key: "$in", Value: titleIDs}}}},
+		}})
+	}
+
 	total, err := h.asset.CountDocuments(ctx, filter)
 	if err != nil {
 		return nil, fmt.Errorf("count published assets failed with %w", err)
 	}
 
+	// 动态排序：sortBy 已由绑定层约束为 createdAt|score（默认 createdAt），order 默认降序
+	sortKey := "created_at"
+	if req.SortBy == "score" {
+		sortKey = "score"
+	}
+	direction := -1
+	if req.Order == "asc" {
+		direction = 1
+	}
 	opts := options.Find().
-		SetSort(bson.D{{Key: "created_at", Value: -1}}).
+		SetSort(bson.D{{Key: sortKey, Value: direction}}).
 		SetSkip(req.Offset).
 		SetLimit(int64(limit))
 	cur, err := h.asset.Find(ctx, filter, opts)
@@ -161,7 +208,9 @@ func (h *Handler) BrowseAssets(ctx context.Context, req *dto.BrowseAssetsReq) (*
 			Model:             a.Model,
 			Prompt:            a.Prompt,
 			Seed:              a.Seed,
+			Score:             &a.Score,
 			CreatedAt:         a.CreatedAt,
+			Caption:           sm.Caption,
 			License:           sm.License,
 			LicenseVersion:    sm.LicenseVersion,
 			LicenseURL:        sm.LicenseURL,
@@ -173,6 +222,60 @@ func (h *Handler) BrowseAssets(ctx context.Context, req *dto.BrowseAssetsReq) (*
 		})
 	}
 	return rsp, nil
+}
+
+// sourceIDsByFilter 按条件取源素材 ID 列表（keyword/license 过滤先落在源素材上）。
+func (h *Handler) sourceIDsByFilter(ctx context.Context, filter bson.D) ([]string, error) {
+	cur, err := h.source.Find(ctx, filter, options.Find().SetProjection(bson.D{{Key: "_id", Value: 1}}))
+	if err != nil {
+		return nil, fmt.Errorf("find source materials failed with %w", err)
+	}
+	defer cur.Close(ctx)
+
+	ids := []string{}
+	for cur.Next(ctx) {
+		var row struct {
+			Id_ string `bson:"_id"`
+		}
+		if err := cur.Decode(&row); err != nil {
+			return nil, fmt.Errorf("decode source material id failed with %w", err)
+		}
+		ids = append(ids, row.Id_)
+	}
+	if err := cur.Err(); err != nil {
+		return nil, fmt.Errorf("iterate source materials failed with %w", err)
+	}
+	return ids, nil
+}
+
+// splitCSV 拆分逗号分隔的多值查询参数，去除空白与空项。
+func splitCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	values := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if v := strings.TrimSpace(p); v != "" {
+			values = append(values, v)
+		}
+	}
+	return values
+}
+
+// intersectStrings 求两个已收集列表的交集（保持 a 的顺序）。
+func intersectStrings(a, b []string) []string {
+	set := make(map[string]bool, len(b))
+	for _, v := range b {
+		set[v] = true
+	}
+	out := make([]string, 0, len(a))
+	for _, v := range a {
+		if set[v] {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // GetAssetFile 读取素材文件本体（审核页预览）。
