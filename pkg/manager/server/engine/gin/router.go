@@ -68,13 +68,14 @@ func (g *Engine) CreateHandler() http.Handler {
 	authed.GET("/settings/agent", g.adminGetAgentSettings)
 	authed.PUT("/settings/agent", g.adminPutAgentSettings)
 
-	// agent 域（spec §7.5，票 #37）：业务端匿名（ADR-0006），无 JWT；
-	// 发送消息为 POST SSE 流。工具集与确认卡由后续票引入。
+	// agent 域（spec §7.5，票 #37/#38）：业务端匿名（ADR-0006），无 JWT；
+	// 发送消息与确认卡为 POST SSE 流。写工具一律经确认卡（pending_confirm → confirms）。
 	agentGroup := g.Group("/v1/collector/manager/agent")
 	agentGroup.POST("/chats", g.createAgentChat)
 	agentGroup.GET("/chats", g.listAgentChats)
 	agentGroup.POST("/chats/:chatID/messages", g.sendAgentMessage)
 	agentGroup.GET("/chats/:chatID/messages", g.getAgentMessages)
+	agentGroup.POST("/chats/:chatID/confirms", g.confirmAgentMessage)
 
 	// TODO: add router handle here
 

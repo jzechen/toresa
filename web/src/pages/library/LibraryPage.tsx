@@ -18,6 +18,7 @@ import {
   triggerRefinement,
 } from '../../api/library'
 import { ApiError } from '../../api/client'
+import { AgentSelectionItem, setAgentSelection } from '../../state/agentSelection'
 
 const PAGE_SIZE = 20
 const POLL_INTERVAL_MS = 1000
@@ -193,6 +194,16 @@ export default function LibraryPage() {
     await trigger([...selected], refineParams)
   }
 
+  /** 勾选素材发给 agent（票 #38）：组装 selection（id+title+prompt）带入对话上下文 */
+  const sendToAgent = () => {
+    if (selected.size === 0) return
+    const items: AgentSelectionItem[] = list.sources
+      .filter((s) => selected.has(s.sourceID))
+      .map((s) => ({ id: s.sourceID, title: s.title, prompt: s.keyword }))
+    setAgentSelection({ sources: items, assets: [] })
+    navigate('/agent')
+  }
+
   /** 失败素材同参重发：直接复用终态任务里的 sourceIDs 与参数，
    *  已成功的源素材（pending_review）会被服务端跳过，只补跑失败的那部分 */
   const retryFailed = async () => {
@@ -261,6 +272,9 @@ export default function LibraryPage() {
           </label>
           <button className="pri" onClick={triggerSelected} disabled={selected.size === 0}>
             批量改造
+          </button>
+          <button onClick={sendToAgent} disabled={selected.size === 0} data-testid="send-to-agent">
+            发给 agent
           </button>
         </div>
         {triggerError && <div className="error-text">{triggerError}</div>}

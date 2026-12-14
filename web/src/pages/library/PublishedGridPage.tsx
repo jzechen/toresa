@@ -6,6 +6,7 @@
  * 轮询打包状态 → 就绪后触发 zip 下载。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   BrowseAssetsRsp,
   PublishedAsset,
@@ -13,6 +14,7 @@ import {
   browseAssets,
 } from '../../api/assets'
 import { EXPORT_COUNT_LIMIT, createExport, pollExportUntilDone } from '../../api/exports'
+import { AgentSelectionItem, setAgentSelection } from '../../state/agentSelection'
 
 /** Openverse 许可代码（与采集页一致） */
 const LICENSE_OPTIONS: Array<{ code: string; label: string }> = [
@@ -47,6 +49,7 @@ export default function PublishedGridPage() {
   const [exporting, setExporting] = useState(false)
   const [exportMsg, setExportMsg] = useState('')
   const exportMsgIsError = useRef(false)
+  const navigate = useNavigate()
 
   const licenseParam = licenses.join(',')
 
@@ -143,6 +146,16 @@ export default function PublishedGridPage() {
     }
   }
 
+  /** 勾选素材发给 agent（票 #38）：selection（id+title+prompt）随消息带入对话上下文 */
+  const sendToAgent = () => {
+    if (checked.size === 0) return
+    const items: AgentSelectionItem[] = assets
+      .filter((a) => checked.has(a.assetID))
+      .map((a) => ({ id: a.assetID, title: a.caption || a.prompt, prompt: a.prompt }))
+    setAgentSelection({ sources: [], assets: items })
+    navigate('/agent')
+  }
+
   const total = rsp?.total ?? 0
   const assets = rsp?.assets ?? []
 
@@ -234,6 +247,9 @@ export default function PublishedGridPage() {
           </button>
           <button type="button" onClick={clearChecked} disabled={exporting}>
             清除选择
+          </button>
+          <button type="button" onClick={sendToAgent} data-testid="send-to-agent">
+            发给 agent
           </button>
           {exportMsg && (
             <span className={`small ${exportMsgIsError.current ? 'error-text' : 'dim'}`}>{exportMsg}</span>
