@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	"github.com/stretchr/testify/require"
@@ -31,16 +30,17 @@ import (
 // 上传失败/任务执行失败。payload 非空时按下载调用序返回自定义音频字节
 // （音频初筛 #84：需要可解码、内容可控的变体）。
 type fakeACEStep struct {
-	mu         sync.Mutex
-	server     *httptest.Server
-	requests   [][]interface{}       // 提交的 data 数组
-	uploads    [][]byte              // a2a 上传的源音频字节
-	failSubmit int                   // >0 时提交返回该状态码（服务不可用/故障）
-	failUpload int                   // >0 时上传返回该状态码
-	sseError   bool                  // 事件流返回 event: error（任务执行失败）
-	payload    func(call int) []byte // 第 n 次音频下载返回的字节（nil 用默认夹具）
-	downloads  int                   // 音频下载调用计数
-
+	mu          sync.Mutex
+	server      *httptest.Server
+	requests    [][]interface{}       // 提交的 data 数组
+	uploads     [][]byte              // a2a 上传的源音频字节
+	failSubmit  int                   // >0 时提交返回该状态码（服务不可用/故障）
+	failUpload  int                   // >0 时上传返回该状态码
+	sseError    bool                  // 事件流返回 event: error（任务执行失败）
+	sseFailFrom int                   // >0 时从第 n 次 SSE 拉流起确定性报错（变体按序处理，第 n 次拉流即第 n 个变体）
+	streams     int                   // SSE 拉流调用计数
+	payload     func(call int) []byte // 第 n 次音频下载返回的字节（nil 用默认夹具）
+	downloads   int                   // 音频下载调用计数
 }
 
 func newFakeACEStep(t *testing.T) *fakeACEStep {
@@ -87,6 +87,13 @@ func newFakeACEStep(t *testing.T) *fakeACEStep {
 	mux.HandleFunc("GET /gradio_api/call/__call__/ev-1", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		sseError := f.sseError
+		f.streams++
+		// sseFailFrom > 0 时按 SSE 拉流序号确定性报错（变体顺序处理，第 n 次
+		// 拉流即第 n 个变体）：外部轮询 submitted() 再置 sseError 与生成进度
+		// 竞速，套件负载下注入会整体迟到，任务假性 succeeded（实抓 flake）
+		if f.sseFailFrom > 0 && f.streams >= f.sseFailFrom {
+			sseError = true
+		}
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		if sseError {
@@ -250,19 +257,16 @@ func TestRefinementAudioRegenerationIdempotentRetry(t *testing.T) {
 		"variantCount":    4,
 	}
 
-	// 第一次：任务执行中打挂（SSE 执行失败）→ 任务 failed、源素材停留改造中
+	// 第一次：任务执行中打挂（SSE 执行失败）→ 任务 failed、源素材停留改造中。
+	// 失败注入用 sseFailFrom 按 SSE 拉流序号确定性命中第 2 个变体（首个已完整
+	// 产出，构造"部分产出"状态）：外部轮询 submitted() 再置 sseError 与生成
+	// 进度竞速，负载下注入会迟到，任务假性 succeeded
+	ace.mu.Lock()
+	ace.sseFailFrom = 2
+	ace.mu.Unlock()
 	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", body)
 	taskID, _ := data["taskID"].(string)
 	require.NotEmpty(t, taskID)
-	// 等首个变体产出（第 2 次提交进行中）再注入失败，构造"部分产出"状态
-	deadline := time.Now().Add(10 * time.Second)
-	for len(ace.submitted()) < 2 {
-		require.True(t, time.Now().Before(deadline), "ace-step not called in time")
-		time.Sleep(10 * time.Millisecond)
-	}
-	ace.mu.Lock()
-	ace.sseError = true
-	ace.mu.Unlock()
 	terminal := waitRefinementTerminal(t, h, taskID)
 	require.Equal(t, mdb.RefineTaskFailed, terminal["status"], "task data: %v", terminal)
 
@@ -276,6 +280,7 @@ func TestRefinementAudioRegenerationIdempotentRetry(t *testing.T) {
 	// 第二次：恢复正常后同批重触发 → 全部成功，仍是 4 条变体记录
 	ace.mu.Lock()
 	ace.sseError = false
+	ace.sseFailFrom = 0
 	ace.mu.Unlock()
 	data = doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", body)
 	retryTaskID, _ := data["taskID"].(string)
