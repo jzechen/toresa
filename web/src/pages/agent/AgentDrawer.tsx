@@ -23,6 +23,13 @@ import {
 } from '../../api/agent'
 import { ApiError } from '../../api/client'
 import { useAgentSelection } from '../../state/agentSelection'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
+
+/** 输入框统一观感（原生 textarea + token 化边框/圆角，shadcn 暂未引入 Textarea 组件） */
+const TEXTAREA_CLS =
+  'h-16 flex-1 resize-none rounded-md border border-input bg-transparent px-2 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50'
 
 interface Bubble {
   role: AgentChatMessage['role']
@@ -200,44 +207,62 @@ export default function AgentDrawer({ onClose }: AgentDrawerProps) {
   )
 
   return (
-    <aside className="agent-drawer">
-      <div className="agent-head">
-        <strong>AI agent</strong>
-        <div className="row">
-          <button onClick={() => void newChat()} disabled={sending}>
+    <aside className="fixed inset-y-0 right-0 z-20 flex w-[460px] max-w-[92vw] flex-col border-l bg-card shadow-lg">
+      <div className="flex items-center justify-between border-b px-3.5 py-3">
+        <span className="font-semibold">AI agent</span>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => void newChat()} disabled={sending}>
             ＋ 新建会话
-          </button>
+          </Button>
           {onClose && (
-            <button onClick={onClose} aria-label="关闭 AI 助手" title="关闭">
+            <Button variant="ghost" size="icon" className="size-8" onClick={onClose} aria-label="关闭 AI 助手" title="关闭">
               ✕
-            </button>
+            </Button>
           )}
         </div>
       </div>
 
-      <div className="agent-chats">
-        {listError && <p className="dim">{listError}</p>}
-        {chats.length === 0 && !listError && <p className="dim">暂无会话，点「新建会话」开始。</p>}
+      <div className="flex max-h-40 flex-col gap-1 overflow-auto border-b p-2">
+        {listError && <p className="text-sm text-muted-foreground">{listError}</p>}
+        {chats.length === 0 && !listError && (
+          <p className="text-sm text-muted-foreground">暂无会话，点「新建会话」开始。</p>
+        )}
         {chats.map((c) => (
           <button
             key={c.chatID}
-            className={`agent-chat-item${c.chatID === chatID ? ' on' : ''}`}
+            className={cn(
+              'flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-accent disabled:cursor-default',
+              c.chatID === chatID && 'bg-accent font-semibold text-primary',
+            )}
             onClick={() => void switchChat(c.chatID)}
             disabled={sending}
             title={c.summary || '(空会话)'}
           >
-            <span>{c.summary || '(空会话)'}</span>
-            <span className="dim">{new Date(c.updatedAt).toLocaleString()}</span>
+            <span className="max-w-full overflow-hidden text-ellipsis whitespace-nowrap">
+              {c.summary || '(空会话)'}
+            </span>
+            <span className="text-[11px] text-muted-foreground">{new Date(c.updatedAt).toLocaleString()}</span>
           </button>
         ))}
       </div>
 
-      <div className="agent-messages" ref={scrollRef}>
+      <div className="flex flex-1 flex-col gap-2.5 overflow-auto p-3.5" ref={scrollRef}>
         {bubbles.length === 0 && (
-          <p className="dim">发消息开始对话。可以让我帮你规划采集任务、检索素材、触发改造。</p>
+          <p className="text-sm text-muted-foreground">
+            发消息开始对话。可以让我帮你规划采集任务、检索素材、触发改造。
+          </p>
         )}
         {bubbles.map((b, i) => (
-          <div key={i} className={`agent-bubble ${b.role}${b.failed ? ' failed' : ''}`}>
+          <div
+            key={i}
+            className={cn(
+              'max-w-[85%] rounded-[10px] px-3 py-2 break-words whitespace-pre-wrap',
+              b.role === 'user'
+                ? 'self-end bg-primary text-primary-foreground'
+                : 'self-start bg-muted',
+              b.failed && 'bg-destructive/10 text-destructive',
+            )}
+          >
             {b.content || (b.role === 'assistant' && sending ? '…' : '')}
             {b.confirm && <ConfirmCardView card={b.confirm} onResolve={resolve} disabled={sending} />}
           </div>
@@ -245,23 +270,27 @@ export default function AgentDrawer({ onClose }: AgentDrawerProps) {
       </div>
 
       {selection && (
-        <div className="agent-selection" data-testid="agent-selection">
+        <div
+          className="flex items-center gap-2 border-t border-dashed px-3 py-2 text-[13px]"
+          data-testid="agent-selection"
+        >
           <span>
             已带入素材 {selection.sources.length + selection.assets.length} 项
             {selection.sources.length > 0 && `（源素材 ${selection.sources.length}）`}
             {selection.assets.length > 0 && `（已上架 ${selection.assets.length}）`}
           </span>
-          <span className="agent-selection-titles dim small">
+          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
             {[...selection.sources, ...selection.assets].map((s) => s.title || s.id).join('、')}
           </span>
-          <button className="small-btn" onClick={clearSelection} disabled={sending}>
+          <Button variant="ghost" size="sm" onClick={clearSelection} disabled={sending}>
             移除
-          </button>
+          </Button>
         </div>
       )}
 
-      <div className="agent-input">
+      <div className="flex items-end gap-2 border-t p-2.5">
         <textarea
+          className={TEXTAREA_CLS}
           value={input}
           placeholder={
             hasPendingConfirm
@@ -279,13 +308,12 @@ export default function AgentDrawer({ onClose }: AgentDrawerProps) {
             }
           }}
         />
-        <button
-          className="pri"
+        <Button
           disabled={sending || !input.trim() || !chatID || hasPendingConfirm}
           onClick={() => void send()}
         >
           {sending ? '回复中…' : '发送'}
-        </button>
+        </Button>
       </div>
     </aside>
   )
@@ -303,25 +331,33 @@ function ConfirmCardView({
 }) {
   const pending = card.status === 'pending'
   return (
-    <div className={`agent-confirm${pending ? '' : ' done'}`} data-testid="agent-confirm-card">
-      <div className="row">
-        <span className="tag">{TOOL_LABELS[card.tool] ?? card.tool}</span>
+    <div
+      className={cn(
+        'mt-2 flex flex-col gap-1.5 rounded-lg border border-l-[3px] border-l-primary p-2.5 whitespace-normal',
+        !pending && 'border-l-border opacity-75',
+      )}
+      data-testid="agent-confirm-card"
+    >
+      <div className="flex items-center gap-2">
+        <Badge variant="outline">{TOOL_LABELS[card.tool] ?? card.tool}</Badge>
         <b>{pending ? '需要你确认' : card.status === 'confirmed' ? '已执行' : '已取消'}</b>
       </div>
-      <p>{card.summary}</p>
+      <p className="text-[13px]">{card.summary}</p>
       {card.args != null && Object.keys(card.args as object).length > 0 && (
         <details>
-          <summary className="dim small">参数详情</summary>
-          <pre>{JSON.stringify(card.args, null, 2)}</pre>
+          <summary className="cursor-pointer text-xs text-muted-foreground">参数详情</summary>
+          <pre className="mt-1 max-h-[180px] overflow-auto rounded-md bg-muted p-1.5 text-[11px] break-all whitespace-pre-wrap">
+            {JSON.stringify(card.args, null, 2)}
+          </pre>
         </details>
       )}
-      <div className="row">
-        <button className="pri" disabled={!pending || disabled} onClick={() => void onResolve(card.confirmID, 'confirm')}>
+      <div className="flex items-center gap-2">
+        <Button size="sm" disabled={!pending || disabled} onClick={() => void onResolve(card.confirmID, 'confirm')}>
           确认执行
-        </button>
-        <button disabled={!pending || disabled} onClick={() => void onResolve(card.confirmID, 'cancel')}>
+        </Button>
+        <Button size="sm" variant="outline" disabled={!pending || disabled} onClick={() => void onResolve(card.confirmID, 'cancel')}>
           取消
-        </button>
+        </Button>
       </div>
     </div>
   )
