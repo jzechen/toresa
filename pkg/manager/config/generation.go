@@ -32,6 +32,11 @@ type ProviderProfile struct {
 	// Adapter 非标协议适配器名（ADR-0002）：为空表示 OpenAI 兼容协议主干；
 	// 配置后由同名 Adapter 接入，其余连接参数仍从本 profile 读取
 	Adapter string `yaml:"adapter"`
+	// Workflow Adapter 附加配置（选填）：comfyui Adapter 的 workflow 模板
+	// （ComfyUI API 格式 JSON，占位符 ${prompt}/${model}/${seed}/${width}/
+	// ${height} 由 Adapter 注入，样例见 docs/integrations/comfyui-adapter.md）；
+	// 其余 Adapter 忽略本字段
+	Workflow string `yaml:"workflow"`
 }
 
 // ScreeningConfig 初筛配置：变体进入待审队列前的自动评分与感知指纹去重。

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"strings"
 	"time"
 
 	"github.com/jzechen/toresa/pkg/manager/config"
@@ -51,8 +52,30 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 		klog.ErrorS(err, "generate client not available", "profile", req.GenerateProfile)
 		return nil, errcode.InvalidArgument
 	}
+	// comfyui Adapter 的 workflow 模板缺失同样触发即拒（否则任务进异步流程后
+	// 才在每个变体上报错，白占本地 GPU 互斥）
+	if generateProfile.Adapter == generation.AdapterNameComfyUI && strings.TrimSpace(generateProfile.Workflow) == "" {
+		klog.InfoS("comfyui generate profile missing workflow template", "profile", req.GenerateProfile)
+		return nil, errcode.InvalidArgument
+	}
 	if h.store == nil {
 		return nil, errcode.ServerErr
+	}
+
+	// 本地 GPU 互斥（#62/#64）：本地推理 Adapter（comfyui 等）独占同机单卡，
+	// 同一时刻只放行一个改造任务。信号量在任务落库之前获取：占用中直接拒绝
+	//（HTTP 409，不产生任务记录、源素材不被置"改造中"），重新触发同批即可
+	// 幂等恢复（连接拒绝即时失败的同一失败语义）；云端 Adapter 不受影响。
+	// 获取后的各失败路径先释放再返回。
+	releaseGPU := func() {}
+	if generation.IsLocalAdapter(generateProfile.Adapter) {
+		select {
+		case h.localGPU <- struct{}{}:
+			releaseGPU = func() { <-h.localGPU }
+		default:
+			klog.InfoS("local GPU busy, refine task rejected", "profile", req.GenerateProfile)
+			return nil, errcode.Conflict
+		}
 	}
 
 	now := time.Now()
@@ -70,6 +93,7 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 	// 任务先入库再置状态：置状态失败时任务已有记录可置为 failed，
 	// 不会出现源素材停在"改造中"却查不到任务的中间态
 	if _, err := h.refine.InsertOne(ctx, task); err != nil {
+		releaseGPU()
 		return nil, fmt.Errorf("insert refine task failed with %w", err)
 	}
 
@@ -89,6 +113,7 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 		if err != nil {
 			err = fmt.Errorf("mark source material refining failed with %w", err)
 			h.failTaskBeforeRun(task, err)
+			releaseGPU()
 			return nil, err
 		}
 		if res.MatchedCount == 0 {
@@ -99,6 +124,7 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 		// 全部不可改造：不存在或已待审/已上架
 		err := fmt.Errorf("no source materials eligible for refinement: %v", missing)
 		h.failTaskBeforeRun(task, err)
+		releaseGPU()
 		return nil, errcode.NotFound
 	}
 	if len(missing) > 0 {
@@ -106,7 +132,10 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 	}
 
 	// 异步执行：任务进度通过 GetRefinement 轮询
-	go h.runRefinement(task)
+	go func() {
+		defer releaseGPU()
+		h.runRefinement(task)
+	}()
 
 	klog.V(2).InfoS("refine task created", "taskID", task.Id_,
 		"sources", len(req.SourceIDs), "variantCount", task.VariantCount)

@@ -2296,6 +2296,11 @@ const docTemplate = `{
                 "type": {
                     "type": "string",
                     "example": "image-generation"
+                },
+                "workflow": {
+                    "description": "Workflow Adapter 附加配置（选填）：comfyui Adapter 的 workflow 模板 JSON",
+                    "type": "string",
+                    "example": "{\"3\": {\"class_type\": \"KSampler\"}}"
                 }
             }
         },

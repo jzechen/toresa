@@ -24,6 +24,8 @@ type ProviderProfileSetting struct {
 	APIKeyMasked string `json:"apiKeyMasked,omitempty" bson:"-" example:"***abcd"`
 	Model        string `json:"model" bson:"model" example:"flux-schnell"`
 	Adapter      string `json:"adapter" bson:"adapter" example:"siliconflow"`
+	// Workflow Adapter 附加配置（选填）：comfyui Adapter 的 workflow 模板 JSON
+	Workflow string `json:"workflow,omitempty" bson:"workflow,omitempty" example:"{\"3\": {\"class_type\": \"KSampler\"}}"`
 }
 
 // ScreeningSetting 初筛参数：config.ScreeningConfig 的 settings/API 形状。

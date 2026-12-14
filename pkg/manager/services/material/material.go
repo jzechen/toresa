@@ -38,6 +38,9 @@ type Handler struct {
 	refine *mongo.Collection // 改造任务集合
 	asset  *mongo.Collection // 素材（变体）集合
 	expo   *mongo.Collection // 导出包集合
+	// localGPU 本地 GPU 池（容量 1，#62/#64）：本地推理 Adapter（comfyui 等）
+	// 的改造任务独占同机单卡，任务级串行换班；云端 Adapter 不经此信号量
+	localGPU chan struct{}
 }
 
 // NewMaterialHandler 构造素材域服务，集合与索引在构造期初始化
@@ -80,12 +83,13 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 			ClientSecret:    cfg.Openverse.ClientSecret,
 			RequestInterval: cfg.Openverse.RequestInterval,
 		}),
-		store:  store,
-		source: source,
-		task:   task,
-		refine: refine,
-		asset:  asset,
-		expo:   expo,
+		store:    store,
+		source:   source,
+		task:     task,
+		refine:   refine,
+		asset:    asset,
+		expo:     expo,
+		localGPU: make(chan struct{}, 1),
 	}
 	h.ensureIndexes()
 	return h
