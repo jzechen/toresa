@@ -12,6 +12,7 @@ package material_test
 // 测试缝隙：缝隙 A（HTTP API 级端到端，复用 material_test.go 全套装配工具）。
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -228,6 +229,49 @@ func TestSourceFileEndpoint(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusNotFound, rec.Code)
 }
+
+// TestSourceFileOverLimit 源文件超过代理上限（20 MiB）：返回 5xx（明确 errcode），
+// 不得把截断数据当图片回给客户端。
+func TestSourceFileOverLimit(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	// 源站回一个 20 MiB+1 的超大「图片」
+	oversize := bytes.Repeat([]byte{0x89}, maxProxyTestSize)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(oversize)
+	}))
+	t.Cleanup(upstream.Close)
+
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	now := time.Now()
+	_, err = coll.InsertOne(t.Context(), mdb.SourceMaterial{
+		Id_:         "file-over-limit",
+		MediaType:   "image",
+		TaskID:      "task-x",
+		Keyword:     "dog",
+		Title:       "oversized",
+		Thumbnail:   upstream.URL + "/big.png",
+		License:     "by",
+		Status:      mdb.SourceMaterialCollected,
+		CollectedAt: now,
+		UpdatedAt:   now,
+	})
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/sources/file-over-limit/file", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusInternalServerError, rec.Code, "超限应 5xx，body: %s", rec.Body.String())
+	require.NotEqual(t, "image/png", rec.Header().Get("Content-Type"), "不得以图片形态返回截断数据")
+}
+
+// maxProxyTestSize 比代理上限（20 MiB）大 1 字节，用于超限用例。
+const maxProxyTestSize = 20<<20 + 1
 
 // TestSourceRefineLoopFromList 缝隙 A 全流程（列表驱动）：
 // 采集 → 列表选材（status=collected）→ 批量触发改造 → 轮询至变体产出

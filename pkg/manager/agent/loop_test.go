@@ -53,6 +53,9 @@ type fakeLLM struct {
 	failCount int
 	// slow 每次请求前的人为延迟（超时故障注入）
 	slow time.Duration
+	// midStreamGarbage 流式形态下发出全部 delta 后追加一段非法 SSE 载荷，
+	// 模拟「流中段读/解码失败」（此时增量已发出，不可切后备重跑）。
+	midStreamGarbage bool
 	// recvStream 由测试在断言时按请求体 stream 字段核对，此处不设
 }
 
@@ -95,6 +98,12 @@ func newFakeLLM(t *testing.T, reply string, deltas []string) *fakeLLM {
 			for _, d := range deltas {
 				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", d)
 				flusher.Flush()
+			}
+			if f.midStreamGarbage {
+				// 已发出增量后注入非法 SSE 载荷，模拟流中段解码失败
+				fmt.Fprint(w, "data: {{{not-json}}\n\n")
+				flusher.Flush()
+				return
 			}
 			fmt.Fprint(w, "data: [DONE]\n\n")
 			return
@@ -303,6 +312,47 @@ func TestStreamFailoverBeforeFirstDelta(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "后备", text)
 	require.Equal(t, []string{"后", "备"}, deltas)
+}
+
+func TestStreamMidStreamFailureDoesNotFallback(t *testing.T) {
+	// 流中段失败（已发出增量后的读/解码失败）→ 不切后备整轮重跑，
+	// 否则客户端会收到主控与后备两份重复输出；直接报错由上层发 error 帧。
+	primary := newFakeLLM(t, "", []string{"你", "好"})
+	primary.midStreamGarbage = true
+	fallback := newFakeLLM(t, "", []string{"后", "备"})
+	loop := newTestLoop(primary.endpoint(), fallback.endpoint(), true)
+
+	var deltas []string
+	_, err := loop.Run(context.Background(), []agent.Message{{Role: "user", Content: "hi"}},
+		func(delta string) { deltas = append(deltas, delta) })
+
+	require.Error(t, err, "流中段失败应报错而非静默切后备")
+	require.Equal(t, []string{"你", "好"}, deltas, "失败前已发出的增量保持原样")
+	require.Equal(t, 1, primary.requestCount())
+	require.Equal(t, 0, fallback.requestCount(), "已发增量后不得触达后备端点")
+}
+
+func TestToolLoopMidStreamFailureDoesNotFallback(t *testing.T) {
+	// 工具循环同一契约：chatWithTools 对已发增量的流中失败同样不切后备
+	primary := newFakeLLM(t, "", []string{"先吐一半"})
+	primary.midStreamGarbage = true
+	fallback := newFakeLLM(t, "", []string{"后备整轮"})
+	loop := newTestLoop(primary.endpoint(), fallback.endpoint(), true)
+
+	var deltas []string
+	_, err := loop.RunToolLoop(context.Background(),
+		[]agent.Message{{Role: "user", Content: "hi"}},
+		[]agent.ToolDef{{Type: "function", Function: agent.ToolDefFunc{Name: "noop"}}},
+		func(ctx context.Context, call agent.ToolCall) agent.ToolOutcome {
+			return agent.ToolOutcome{Result: "ok"}
+		},
+		3,
+		func(delta string) { deltas = append(deltas, delta) })
+
+	require.Error(t, err, "工具循环流中段失败应报错而非静默切后备")
+	require.Equal(t, []string{"先吐一半"}, deltas)
+	require.Equal(t, 1, primary.requestCount())
+	require.Equal(t, 0, fallback.requestCount(), "已发增量后不得触达后备端点")
 }
 
 func TestNonStreamRequestShape(t *testing.T) {

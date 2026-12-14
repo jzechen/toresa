@@ -195,9 +195,11 @@ func TestExportFlowReadyAndZip(t *testing.T) {
 	}
 }
 
-// TestExportOverSizeLimit 单包体积上限 1 GiB（spec §7.4 定稿）：请求期按源素材
-// 宽高（未压缩 RGBA 上界）估算，超限直接 400，不进入异步打包。
-func TestExportOverSizeLimit(t *testing.T) {
+// TestExportSizeIndependentOfSourceDims 体积校验只看素材对象的真实大小
+// （请求期逐对象 Head），与源素材宽高元数据无关——源图小、变体大的组合
+// 不再因源图尺寸被误判，也不得以源图尺寸放行真正超限的包（见
+// export_size_internal_test.go 的收口用例）。
+func TestExportSizeIndependentOfSourceDims(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	_, storageCfg := startMinIOStorage(t)
@@ -207,7 +209,8 @@ func TestExportOverSizeLimit(t *testing.T) {
 	sourceID, assetIDs := refineOneSource(t, h, mgo, "lake")
 	publishAssets(t, h, token, assetIDs)
 
-	// 抬高源素材尺寸元数据：40000×7000×4 = 1.12e9 字节 > 1 GiB
+	// 抬高源素材尺寸元数据：40000×7000×4 = 1.12e9 字节 > 1 GiB——
+	// 若仍按源图宽高估算，这里会 400；实际对象远小于上限，应照常导出
 	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
 	require.NoError(t, err)
 	_, err = coll.UpdateOne(context.Background(),
@@ -215,8 +218,13 @@ func TestExportOverSizeLimit(t *testing.T) {
 		bson.D{{Key: "$set", Value: bson.D{{Key: "width", Value: 40000}, {Key: "height", Value: 7000}}}})
 	require.NoError(t, err)
 
-	code, _ := postExport(t, h, assetIDs)
-	require.Equal(t, http.StatusBadRequest, code, "体积估算超 1 GiB 应 400")
+	code, data := postExport(t, h, assetIDs)
+	require.Equal(t, http.StatusOK, code, "体积校验应基于对象真实大小而非源图尺寸")
+	exportID, _ := data["exportID"].(string)
+	require.NotEmpty(t, exportID)
+
+	terminal, _ := waitExportTerminal(t, h, exportID)
+	require.Equal(t, mdb.ExportReady, terminal["status"])
 }
 
 // TestExportValidation 覆盖：混入不存在素材 404、未上架素材 400、
@@ -266,8 +274,9 @@ func TestExportValidation(t *testing.T) {
 	require.Equal(t, mdb.ExportReady, terminal["status"])
 }
 
-// TestExportFailedWhenObjectMissing 打包期 MinIO 对象缺失：状态机走
-// pending → packing → failed，错误原因落库（可重新发起导出）。
+// TestExportFailedWhenObjectMissing 请求期 MinIO 对象缺失：Head 校验直接 404，
+// 不创建导出包、不进入异步打包（打包期对象缺失 → failed 的状态机分支由
+// export_size_internal_test.go 的 TestRunExportMarksFailedWhenObjectMissing 同包钉住）。
 func TestExportFailedWhenObjectMissing(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
@@ -286,11 +295,14 @@ func TestExportFailedWhenObjectMissing(t *testing.T) {
 		bson.D{{Key: "_id", Value: assetIDs[0]}}).Decode(&asset))
 	require.NoError(t, store.Delete(context.Background(), asset.StorageKey))
 
-	code, data := postExport(t, h, assetIDs)
-	require.Equal(t, http.StatusOK, code)
-	exportID, _ := data["exportID"].(string)
-	require.NotEmpty(t, exportID)
+	code, _ := postExport(t, h, assetIDs)
+	require.Equal(t, http.StatusNotFound, code, "请求期对象缺失应 404，不创建导出包")
 
-	terminal, _ := waitExportTerminal(t, h, exportID)
-	require.Equal(t, mdb.ExportFailed, terminal["status"], "对象缺失应打包失败")
+	// 未创建任何导出包记录
+	// （HTTP 层无列表端点，这里经 Mongo 直接核对）
+	expoColl, err := mgo.GetCollection("toresa_test", mdb.ExportCollection)
+	require.NoError(t, err)
+	count, err := expoColl.CountDocuments(context.Background(), bson.D{{Key: "asset_ids", Value: assetIDs[0]}})
+	require.NoError(t, err)
+	require.Zero(t, count)
 }

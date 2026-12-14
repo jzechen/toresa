@@ -141,9 +141,18 @@ func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceM
 		return nil, errcode.ServerErr
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSourceFileSize))
+	// 多读 1 字节探测超限：LimitReader 截断后仍是 200 + 图片 Content-Type，
+	// 会把残缺文件当正常图片转发给客户端
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSourceFileSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("read source file failed with %w", err)
+	}
+	if len(data) > maxSourceFileSize {
+		// 上游文件超过代理上限属于服务端无法转发的故障：返回 5xx（ServerErr
+		// 经中间件映射 500），不返回截断数据
+		klog.ErrorS(fmt.Errorf("source file exceeds %d bytes limit", maxSourceFileSize),
+			"source file over proxy limit", "sourceID", req.SourceID, "url", url)
+		return nil, errcode.ServerErr
 	}
 
 	contentType := resp.Header.Get("Content-Type")

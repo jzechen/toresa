@@ -23,6 +23,10 @@ import (
 // 相对原生协议根地址（如 https://dashscope.aliyuncs.com）。
 const dashscopeGeneratePath = "/api/v1/services/aigc/multimodal-generation/generation"
 
+// maxProviderBodySize provider 响应体与生成图片的读取上限（与源文件代理的
+// 20 MiB 同量级）：地址来自配置/服务端返回，对恶意或异常端点不做无界 ReadAll。
+const maxProviderBodySize = 20 << 20
+
 // Generator 按 Provider Profile 构造生成客户端的统一入口（ADR-0002）：
 // profile 未配 adapter 走 OpenAI 兼容协议主干（Client），配了 adapter 走
 // 同名 Adapter。adapter 名未注册时返回错误，调用方在任务触发时即可发现
@@ -195,7 +199,7 @@ func (a *DashscopeImageAdapter) post(ctx context.Context, body interface{}) ([]b
 	}
 	defer rsp.Body.Close()
 
-	data, err := io.ReadAll(rsp.Body)
+	data, err := readLimited(rsp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -224,5 +228,18 @@ func (a *DashscopeImageAdapter) download(ctx context.Context, url string) ([]byt
 	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
 		return nil, fmt.Errorf("download returned %d", rsp.StatusCode)
 	}
-	return io.ReadAll(rsp.Body)
+	return readLimited(rsp.Body)
+}
+
+// readLimited 读取响应体并限制大小上限：读 limit+1 字节探测超限，
+// 超限报错而不返回截断数据。
+func readLimited(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxProviderBodySize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxProviderBodySize {
+		return nil, fmt.Errorf("provider response body exceeds %d bytes limit", maxProviderBodySize)
+	}
+	return data, nil
 }

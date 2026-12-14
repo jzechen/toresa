@@ -10,6 +10,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"k8s.io/klog/v2"
@@ -161,6 +162,10 @@ func (l *Loop) chatWithTools(ctx context.Context, msgs []Message, tools []ToolDe
 	text, calls, primaryErr := l.roundWithTools(ctx, snap.Primary, msgs, tools, onDelta)
 	if primaryErr == nil {
 		return text, calls, nil
+	}
+	if errors.Is(primaryErr, errDeltaEmitted) {
+		// 流中段失败：增量已发出，切后备重跑会造成输出重复，直接报错
+		return "", nil, primaryErr
 	}
 	klog.Warningf("agent primary endpoint failed, switching to fallback: %v", primaryErr)
 
