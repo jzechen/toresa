@@ -111,20 +111,7 @@ func (h *Handler) traceRefinements(ctx context.Context, sourceID string) ([]dto.
 	}
 	rsp := make([]dto.RefinementRsp, 0, len(tasks))
 	for i := range tasks {
-		t := &tasks[i]
-		rsp = append(rsp, dto.RefinementRsp{
-			TaskID:          t.Id_,
-			Status:          t.Status,
-			CaptionProfile:  t.CaptionProfile,
-			GenerateProfile: t.GenerateProfile,
-			VariantCount:    t.VariantCount,
-			Total:           int32(len(t.SourceIDs)),
-			DoneCount:       t.DoneCount,
-			SucceededCount:  t.SucceededCount,
-			FailedCount:     t.FailedCount,
-			Error:           t.Error,
-			SourceIDs:       t.SourceIDs,
-		})
+		rsp = append(rsp, *refinementToRsp(&tasks[i]))
 	}
 	return rsp, nil
 }

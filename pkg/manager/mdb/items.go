@@ -18,6 +18,16 @@ const (
 	RefineTaskFailed    = "failed"    // 存在失败，错误已记录
 )
 
+// 改造任务素材类型（一任务一类型，#61）与改造方式。
+// 历史任务（字段落库前创建）缺省视为 image + regeneration。
+const (
+	MediaTypeImage = "image" // 图像（现网流水线）
+	MediaTypeAudio = "audio" // 音频（音乐/音效/TTS，#61）
+
+	ModeRegeneration = "regeneration" // 再生成：源素材 → caption → 文生
+	ModeTransform    = "transform"    // 变换：源素材为底 remix/repaint（音频 a2a，#61）
+)
+
 // 采集任务状态（失败停留 failed 并记录错误，可重试）
 const (
 	CollectTaskPending   = "pending"   // 已创建待执行
@@ -93,6 +103,8 @@ type SourceMaterial struct {
 // 失败的源素材停留"改造中"并记录错误，可再次触发重试。
 type RefineTask struct {
 	Id_             string    `bson:"_id"`
+	MediaType       string    `bson:"media_type"`       // 素材类型：image/audio，一任务一类型（#61）
+	Mode            string    `bson:"mode"`             // 改造方式：regeneration/transform
 	CaptionProfile  string    `bson:"caption_profile"`  // 视觉理解 profile 名
 	GenerateProfile string    `bson:"generate_profile"` // 图片生成 profile 名
 	VariantCount    int32     `bson:"variant_count"`    // 每条源素材的变体数（4~8）

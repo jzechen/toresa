@@ -62,6 +62,23 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 		return nil, errcode.ServerErr
 	}
 
+	// 素材类型与改造方式缺省归一：缺省行为与既有图像链路完全一致（#61）
+	mediaType := req.MediaType
+	if mediaType == "" {
+		mediaType = mdb.MediaTypeImage
+	}
+	mode := req.Mode
+	if mode == "" {
+		mode = mdb.ModeRegeneration
+	}
+
+	// 一任务一类型（#61）：sourceIDs 必须与 mediaType 同类型，混入异类型
+	// 源素材整批拒绝（异类型源素材走错生成链路只会产出废变体）。
+	// 不存在的源素材不在此拒绝：沿用下方逐条置状态的跳过语义。
+	if err := h.validateSourceMediaTypes(ctx, req.SourceIDs, mediaType); err != nil {
+		return nil, err
+	}
+
 	// 本地 GPU 互斥（#62/#64）：本地推理 Adapter（comfyui 等）独占同机单卡，
 	// 同一时刻只放行一个改造任务。信号量在任务落库之前获取：占用中直接拒绝
 	//（HTTP 409，不产生任务记录、源素材不被置"改造中"），重新触发同批即可
@@ -81,6 +98,8 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 	now := time.Now()
 	task := mdb.RefineTask{
 		Id_:             primitive.NewObjectID().Hex(),
+		MediaType:       mediaType,
+		Mode:            mode,
 		CaptionProfile:  req.CaptionProfile,
 		GenerateProfile: req.GenerateProfile,
 		VariantCount:    int32(req.VariantCount),
@@ -142,6 +161,30 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 	return &dto.TriggerRefinementRsp{TaskID: task.Id_}, nil
 }
 
+// validateSourceMediaTypes 校验 sourceIDs 指向的源素材类型与任务 mediaType
+// 一致（#61 一任务一类型）。类型不匹配返回 InvalidArgument（整批拒绝）；
+// 源素材不存在不算类型不匹配，由触发流程的逐条置状态跳过。
+func (h *Handler) validateSourceMediaTypes(ctx context.Context, sourceIDs []string, mediaType string) error {
+	cur, err := h.source.Find(ctx,
+		bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: sourceIDs}}}},
+		options.Find().SetProjection(bson.D{{Key: "media_type", Value: 1}}))
+	if err != nil {
+		return fmt.Errorf("query source media types failed with %w", err)
+	}
+	var sources []mdb.SourceMaterial
+	if err := cur.All(ctx, &sources); err != nil {
+		return fmt.Errorf("decode source media types failed with %w", err)
+	}
+	for i := range sources {
+		if sources[i].MediaType != mediaType {
+			klog.InfoS("source media type mismatch",
+				"sourceID", sources[i].Id_, "sourceType", sources[i].MediaType, "taskType", mediaType)
+			return errcode.InvalidArgument
+		}
+	}
+	return nil
+}
+
 // GetRefinement 查询改造任务进度。
 func (h *Handler) GetRefinement(ctx context.Context, req *dto.GetRefinementReq) (*dto.RefinementRsp, error) {
 	var task mdb.RefineTask
@@ -152,8 +195,24 @@ func (h *Handler) GetRefinement(ctx context.Context, req *dto.GetRefinementReq) 
 	if err != nil {
 		return nil, fmt.Errorf("find refine task failed with %w", err)
 	}
+	return refinementToRsp(&task), nil
+}
+
+// refinementToRsp 改造任务 → 进度响应（详情与 trace 列表共用投影）。
+// 历史任务（字段落库前创建）缺省视为 image + regeneration。
+func refinementToRsp(task *mdb.RefineTask) *dto.RefinementRsp {
+	mediaType := task.MediaType
+	if mediaType == "" {
+		mediaType = mdb.MediaTypeImage
+	}
+	mode := task.Mode
+	if mode == "" {
+		mode = mdb.ModeRegeneration
+	}
 	return &dto.RefinementRsp{
 		TaskID:          task.Id_,
+		MediaType:       mediaType,
+		Mode:            mode,
 		Status:          task.Status,
 		CaptionProfile:  task.CaptionProfile,
 		GenerateProfile: task.GenerateProfile,
@@ -164,7 +223,7 @@ func (h *Handler) GetRefinement(ctx context.Context, req *dto.GetRefinementReq) 
 		FailedCount:     task.FailedCount,
 		Error:           task.Error,
 		SourceIDs:       task.SourceIDs,
-	}, nil
+	}
 }
 
 // GetSourceMaterial 查询单条源素材（含 Caption 与改造状态/错误）。
@@ -362,7 +421,7 @@ func (h *Handler) refineOneSource(
 		//    （含分数与淘汰原因）但不出现在待审队列
 		asset := mdb.Asset{
 			Id_:          primitive.NewObjectID().Hex(),
-			MediaType:    "image",
+			MediaType:    task.MediaType, // 音频任务（#61 起有值）产出音频变体；历史缺省 image 由创建端归一
 			SourceID:     sourceID,
 			TaskID:       task.Id_,
 			VariantNo:    i,
