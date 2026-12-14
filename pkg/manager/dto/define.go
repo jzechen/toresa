@@ -32,11 +32,13 @@ type AdminLoginRsp struct {
 /// TODO: add common data struct here, like the protobuf files, json struct definition...
 
 // CreateCollectTaskReq 创建采集任务：关键词、页数、许可范围。
+// mediaType 缺省 image；audio 走 Openverse 音频端点并在采集时下载入 MinIO（#63）。
 // 页数上限 12：Openverse 单 query 最多可见约 12 页结果。
 type CreateCollectTaskReq struct {
-	Keyword  string   `json:"keyword" binding:"required,max=200" example:"sunset"`
-	Pages    int      `json:"pages" binding:"required,min=1,max=12" example:"3"`
-	Licenses []string `json:"licenses" binding:"required,min=1,max=16" example:"cc0,by"`
+	Keyword   string   `json:"keyword" binding:"required,max=200" example:"sunset"`
+	Pages     int      `json:"pages" binding:"required,min=1,max=12" example:"3"`
+	Licenses  []string `json:"licenses" binding:"required,min=1,max=16" example:"cc0,by"`
+	MediaType string   `json:"mediaType" binding:"omitempty,oneof=image audio" example:"image" enums:"image,audio"`
 }
 
 // CreateCollectTaskRsp 创建采集任务的返回。
@@ -52,6 +54,7 @@ type GetCollectTaskReq struct {
 // CollectTaskRsp 采集任务进度。
 type CollectTaskRsp struct {
 	TaskID     string   `json:"taskID" example:"665f1a2b3c4d5e6f70819293"`
+	MediaType  string   `json:"mediaType" example:"image" enums:"image,audio"`
 	Status     string   `json:"status" example:"running" enums:"running,succeeded,failed"`
 	Keyword    string   `json:"keyword" example:"sunset"`
 	Pages      int32    `json:"pages" example:"3"`
@@ -110,6 +113,8 @@ type GetSourceMaterialReq struct {
 type SourceMaterialRsp struct {
 	SourceID          string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
 	MediaType         string    `json:"mediaType" example:"image"`
+	Duration          int32     `json:"duration,omitempty" example:"180000"` // 音频时长毫秒（#63），图像无此值
+	Filetype          string    `json:"filetype,omitempty" example:"mp3"`    // 音频容器格式（#63）
 	Title             string    `json:"title" example:"Sunset over the bay"`
 	SourceURL         string    `json:"sourceURL" example:"https://example.org/images/sunset.jpg"`
 	ForeignLandingURL string    `json:"foreignLandingURL" example:"https://example.org/photos/sunset"`

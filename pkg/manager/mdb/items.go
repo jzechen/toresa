@@ -73,13 +73,15 @@ const (
 // SourceMaterial 源素材：从开放许可聚合 API（Openverse）采集的原始素材元数据。
 // 来源 URL 全局唯一约束保证重复采集不产生重复源素材；
 // license/attribution/creator 字段满足 CC 署名义务。
+// 音频源素材（#63）：采集时即下载文件入 MinIO（duration/filetype 为音频元数据，
+// storage_key 指向 sources/… 对象）；图像链路维持实时代理，storage_key 为空。
 type SourceMaterial struct {
 	Id_               string    `bson:"_id"`        // Openverse 素材标识
-	MediaType         string    `bson:"media_type"` // 素材类型：image（音频/视频/3D 预留）
+	MediaType         string    `bson:"media_type"` // 素材类型：image/audio（#61）
 	TaskID            string    `bson:"task_id"`    // 采集自哪个任务
 	Keyword           string    `bson:"keyword"`    // 采集关键词
 	Title             string    `bson:"title"`
-	SourceURL         string    `bson:"source_url"`          // 原图 URL（源站 CDN），唯一
+	SourceURL         string    `bson:"source_url"`          // 原图/音频 URL（源站 CDN），唯一
 	Thumbnail         string    `bson:"thumbnail"`           // 缩略图 URL（源站/聚合 API 提供，可空）
 	ForeignLandingURL string    `bson:"foreign_landing_url"` // 源站落地页，署名指向
 	License           string    `bson:"license"`
@@ -92,6 +94,9 @@ type SourceMaterial struct {
 	Source            string    `bson:"source"`
 	Width             int32     `bson:"width"`
 	Height            int32     `bson:"height"`
+	Duration          int32     `bson:"duration"`     // 音频时长（毫秒，#63）；图像恒为 0
+	Filetype          string    `bson:"filetype"`     // 音频容器格式（mp3/ogg/wav…，#63）
+	StorageKey        string    `bson:"storage_key"`  // 音频文件在 MinIO 的对象 key（#63）
 	Caption           string    `bson:"caption"`      // 特征描述：改造阶段生成（ADR-0003）
 	RefineError       string    `bson:"refine_error"` // 最近一次改造失败的错误，成功后清空
 	Status            string    `bson:"status"`
@@ -144,6 +149,7 @@ type Asset struct {
 type CollectTask struct {
 	Id_        string    `bson:"_id"`
 	Type       string    `bson:"type"`
+	MediaType  string    `bson:"media_type"` // 素材类型：image（历史任务缺省）/audio（#63）
 	Keyword    string    `bson:"keyword"`
 	Pages      int32     `bson:"pages"`
 	Licenses   []string  `bson:"licenses"`

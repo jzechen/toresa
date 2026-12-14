@@ -51,6 +51,8 @@ func (h *Handler) GetMaterialTrace(ctx context.Context, req *dto.GetMaterialTrac
 		Source: &dto.SourceMaterialRsp{ // 与 GetSourceMaterial 相同的投影
 			SourceID:          sm.Id_,
 			MediaType:         sm.MediaType,
+			Duration:          sm.Duration,
+			Filetype:          sm.Filetype,
 			Title:             sm.Title,
 			SourceURL:         sm.SourceURL,
 			ForeignLandingURL: sm.ForeignLandingURL,

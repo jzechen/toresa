@@ -888,7 +888,7 @@ const docTemplate = `{
         },
         "/v1/collector/manager/material/collections": {
             "post": {
-                "description": "按关键词发起 Openverse 采集任务（异步执行）；页数上限 12（Openverse 单 query 最多可见约 12 页结果）。",
+                "description": "按关键词发起 Openverse 采集任务（异步执行）；mediaType 缺省 image，audio 走音频端点并在采集时下载入 MinIO（缺存储配置 400）。页数上限 12（Openverse 单 query 最多可见约 12 页结果）。",
                 "consumes": [
                     "application/json"
                 ],
@@ -1512,7 +1512,7 @@ const docTemplate = `{
         },
         "/v1/collector/manager/material/sources/{sourceID}/file": {
             "get": {
-                "description": "返回源素材文件本体（缩略图/原图代理），Content-Type 与素材媒体类型一致，供列表 \u003cimg\u003e 直引。",
+                "description": "返回源素材文件本体：图像走缩略图/原图实时代理；音频在采集时已下载入 MinIO，直接返回存储的对象（#63）。Content-Type 与素材类型一致。",
                 "produces": [
                     "application/octet-stream"
                 ],
@@ -1993,6 +1993,14 @@ const docTemplate = `{
                         "by"
                     ]
                 },
+                "mediaType": {
+                    "type": "string",
+                    "enum": [
+                        "image",
+                        "audio"
+                    ],
+                    "example": "image"
+                },
                 "pages": {
                     "type": "integer",
                     "example": 3
@@ -2077,6 +2085,14 @@ const docTemplate = `{
                         "cc0",
                         "by"
                     ]
+                },
+                "mediaType": {
+                    "type": "string",
+                    "enum": [
+                        "image",
+                        "audio"
+                    ],
+                    "example": "image"
                 },
                 "pages": {
                     "type": "integer",
@@ -2626,6 +2642,16 @@ const docTemplate = `{
                 "creatorURL": {
                     "type": "string",
                     "example": "https://example.org/~jane"
+                },
+                "duration": {
+                    "description": "音频时长毫秒（#63），图像无此值",
+                    "type": "integer",
+                    "example": 180000
+                },
+                "filetype": {
+                    "description": "音频容器格式（#63）",
+                    "type": "string",
+                    "example": "mp3"
                 },
                 "foreignLandingURL": {
                     "type": "string",

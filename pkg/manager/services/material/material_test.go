@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -40,13 +41,14 @@ import (
 
 // fakeOpenverse 记录收到的请求，并按 (q, page) 确定性地返回 page_size 条结果。
 type fakeOpenverse struct {
-	mu       sync.Mutex
-	server   *httptest.Server
-	failWith int          // >0 时图片搜索返回该状态码，模拟故障
-	reqs     []url.Values // 按到达顺序记录的 query
-	times    []time.Time  // 按到达顺序记录的请求时间
-	authHdrs []string     // 图片搜索请求携带的 Authorization 头
-	tokens   []tokenReq   // 换取 token 的请求
+	mu        sync.Mutex
+	server    *httptest.Server
+	failWith  int          // >0 时图片搜索返回该状态码，模拟故障
+	failAudio int          // >0 时音频搜索返回该状态码，模拟故障
+	reqs      []url.Values // 按到达顺序记录的 query
+	times     []time.Time  // 按到达顺序记录的请求时间
+	authHdrs  []string     // 搜索请求携带的 Authorization 头
+	tokens    []tokenReq   // 换取 token 的请求
 }
 
 // failImages 让图片搜索返回指定状态码。
@@ -54,6 +56,13 @@ func (f *fakeOpenverse) failImages(status int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.failWith = status
+}
+
+// failAudio 让音频搜索返回指定状态码。
+func (f *fakeOpenverse) failAudioWith(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failAudio = status
 }
 
 type tokenReq struct {
@@ -181,6 +190,69 @@ func newFakeOpenverse(t *testing.T) *fakeOpenverse {
 			"results":      results,
 		})
 	})
+	// 音频搜索（GET /v1/audio/，#63）：与图片端点同构，结果带音频元数据字段
+	mux.HandleFunc("/v1/audio/", func(w http.ResponseWriter, r *http.Request) {
+		if status := func() int {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.failAudio
+		}(); status > 0 {
+			http.Error(w, "injected failure", status)
+			return
+		}
+		q := r.URL.Query()
+		f.record(q)
+		f.recordAuth(r.Header.Get("Authorization"))
+
+		page, _ := strconv.Atoi(q.Get("page"))
+		pageSize, _ := strconv.Atoi(q.Get("page_size"))
+		if page <= 0 {
+			page = 1
+		}
+		if pageSize <= 0 {
+			pageSize = 20
+		}
+		keyword := q.Get("q")
+
+		results := make([]map[string]interface{}, 0, pageSize)
+		for i := 1; i <= pageSize; i++ {
+			id := fmt.Sprintf("audio-%s-p%d-r%d", keyword, page, i)
+			results = append(results, map[string]interface{}{
+				"id":                  id,
+				"title":               "audio title of " + id,
+				"foreign_landing_url": "https://commons.wikimedia.org/wiki/File:" + id,
+				"url":                 f.server.URL + "/audio-files/" + id + ".mp3",
+				"thumbnail":           "https://api.openverse.org/v1/audio/" + id + "/thumb/",
+				"creator":             "audio-creator-" + id,
+				"creator_url":         "https://commons.wikimedia.org/wiki/User:creator",
+				"license":             "cc0",
+				"license_version":     "1.0",
+				"license_url":         "https://creativecommons.org/publicdomain/zero/1.0/",
+				"provider":            "wikimedia_audio",
+				"source":              "wikimedia_audio",
+				"attribution":         "\"audio title of " + id + "\" by audio-creator-" + id + " is marked with CC0 1.0",
+				"duration":            183500,
+				"bit_rate":            128000,
+				"sample_rate":         "44100",
+				"filetype":            "mp3",
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"result_count": 120,
+			"page_count":   12,
+			"page_size":    pageSize,
+			"page":         page,
+			"results":      results,
+		})
+	})
+	// 音频文件本体（源站 CDN 替身）：确定性字节 + audio/mpeg
+	mux.HandleFunc("/audio-files/", func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/audio-files/")
+		w.Header().Set("Content-Type", "audio/mpeg")
+		_, _ = w.Write([]byte("fake-mp3-bytes-of-" + name))
+	})
+
 	// OAuth2 client credentials 换 token：仅接受 application/x-www-form-urlencoded
 	mux.HandleFunc("/v1/auth_tokens/token/", func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, http.MethodPost, r.Method)

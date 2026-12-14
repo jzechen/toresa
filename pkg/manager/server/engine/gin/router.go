@@ -254,7 +254,7 @@ func (g *Engine) adminPutAgentSettings(ctx *gin.Context) {
 // createCollectTask
 //
 //	@Summary		创建采集任务
-//	@Description	按关键词发起 Openverse 采集任务（异步执行）；页数上限 12（Openverse 单 query 最多可见约 12 页结果）。
+//	@Description	按关键词发起 Openverse 采集任务（异步执行）；mediaType 缺省 image，audio 走音频端点并在采集时下载入 MinIO（缺存储配置 400）。页数上限 12（Openverse 单 query 最多可见约 12 页结果）。
 //	@Tags			material
 //	@Accept			json
 //	@Produce		json
