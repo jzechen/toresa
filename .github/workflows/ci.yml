@@ -50,18 +50,17 @@ jobs:
         run: go test -p 1 -timeout 20m ./...
 
   # web/ SPA（toresa-shop）：类型检查 + 构建是前端唯一自动检查（spec 决定不引入
-  # 前端测试框架），必须进 CI 才算 guardrail。
+  # 前端测试框架），必须进 CI 才算 guardrail。包管理器统一 bun，bun.lock 是唯一
+  # 依赖事实来源；check:locales 校验中英语言包键位一致（ADR-0009）。
   web-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+          bun-version: 1.4.4
 
-      - name: Build web (tsc --noEmit + vite)
+      - name: Build web (locales parity + tsc --noEmit + vite)
         working-directory: web
-        run: npm ci && npm run build
+        run: bun install --frozen-lockfile && bun run check:locales && bun run build

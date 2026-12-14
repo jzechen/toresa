@@ -17,6 +17,22 @@ import (
 )
 
 // decideAsset 终审裁决（管理端 JWT 端点，shop 终审页调用）：JSON 或表单编码均可。
+//
+//	@Summary		终审裁决
+//	@Description	对素材做出终审裁决：publish（通过 → 上架）或 reject（淘汰）。同时接受 JSON 与表单编码。
+//	@Tags			material
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			assetID	path		string					true	"素材 ID"
+//	@Param			body	body		dto.DecideAssetReq		true	"裁决结果（decision: publish | reject）"
+//	@Success		200		{object}	response.Envelope{data=dto.NullRsp}	"裁决已生效"
+//	@Failure		400		{object}	response.Envelope				"参数校验失败"
+//	@Failure		401		{object}	response.Envelope				"缺失/无效/过期 JWT"
+//	@Failure		404		{object}	response.Envelope				"素材不存在"
+//	@Failure		409		{object}	response.Envelope				"与当前状态冲突（如已裁决）"
+//	@Failure		429		{object}	response.Envelope				"触发限流"
+//	@Router			/v1/collector/manager/material/assets/{assetID}/decision [post]
 func (g *Engine) decideAsset(ctx *gin.Context) {
 	uri := dto.AssetURIReq{}
 	err := ctx.ShouldBindUri(&uri)
@@ -32,6 +48,17 @@ func (g *Engine) decideAsset(ctx *gin.Context) {
 }
 
 // getAssetFile 返回素材文件本体（审核页图片预览）。
+//
+//	@Summary		获取素材文件
+//	@Description	返回素材文件本体（审核页图片预览），Content-Type 与素材媒体类型一致。
+//	@Tags			material
+//	@Produce		octet-stream
+//	@Param			assetID	path		string	true	"素材 ID"
+//	@Success		200		{string}	binary	"文件本体（Content-Type 按素材类型）"
+//	@Failure		400		{object}	response.Envelope	"参数校验失败"
+//	@Failure		404		{object}	response.Envelope	"素材不存在"
+//	@Failure		429		{object}	response.Envelope	"触发限流"
+//	@Router			/v1/collector/manager/material/assets/{assetID}/file [get]
 func (g *Engine) getAssetFile(ctx *gin.Context) {
 	req := dto.AssetURIReq{}
 	err := ctx.ShouldBindUri(&req)
@@ -47,6 +74,17 @@ func (g *Engine) getAssetFile(ctx *gin.Context) {
 }
 
 // downloadAsset 下载已上架素材：文件本体 + 许可证/署名元数据写入响应头。
+//
+//	@Summary		下载已上架素材
+//	@Description	文件本体以附件下载（Content-Disposition），许可证与署名元数据写入 X-License / X-Creator / X-Attribution 等响应头（履行署名义务，ADR-0001）。
+//	@Tags			material
+//	@Produce		octet-stream
+//	@Param			assetID	path		string	true	"素材 ID"
+//	@Success		200		{string}	binary	"文件本体（attachment，含许可证/署名响应头）"
+//	@Failure		400		{object}	response.Envelope	"参数校验失败"
+//	@Failure		404		{object}	response.Envelope	"素材不存在"
+//	@Failure		429		{object}	response.Envelope	"触发限流"
+//	@Router			/v1/collector/manager/material/assets/{assetID}/download [get]
 func (g *Engine) downloadAsset(ctx *gin.Context) {
 	req := dto.AssetURIReq{}
 	err := ctx.ShouldBindUri(&req)
@@ -73,6 +111,22 @@ func (g *Engine) downloadAsset(ctx *gin.Context) {
 }
 
 // browseAssets 浏览已上架素材。
+//
+//	@Summary		浏览已上架素材
+//	@Description	已上架素材分页列表：keyword 对 prompt（变体）与 title（源素材）模糊匹配；license 为多值逗号分隔；sortBy/order 控制排序（默认 createdAt 降序）。
+//	@Tags			material
+//	@Produce		json
+//	@Param			limit		query		integer							false	"单页条数（1~200）"
+//	@Param			offset		query		integer							false	"跳过条数"	default(0)
+//	@Param			keyword		query		string							false	"关键词模糊匹配（prompt 与 title）"
+//	@Param			mediaType	query		string							false	"媒体类型筛选"
+//	@Param			license		query		string							false	"许可证筛选（多值逗号分隔）"
+//	@Param			sortBy		query		string							false	"排序字段：createdAt / score"	default(createdAt)
+//	@Param			order		query		string							false	"排序方向：asc / desc"	default(desc)
+//	@Success		200			{object}	response.Envelope{data=dto.BrowseAssetsRsp}	"已上架素材列表（含 fileURL/downloadURL 与许可证、署名信息）"
+//	@Failure		400			{object}	response.Envelope				"参数校验失败"
+//	@Failure		429			{object}	response.Envelope				"触发限流"
+//	@Router			/v1/collector/manager/material/assets [get]
 func (g *Engine) browseAssets(ctx *gin.Context) {
 	req := dto.BrowseAssetsReq{}
 	err := ctx.ShouldBindQuery(&req)

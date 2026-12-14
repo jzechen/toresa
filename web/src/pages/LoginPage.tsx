@@ -1,5 +1,6 @@
 /** 管理端登录页（ADR-0006）：账号密码登录，成功进入管理端壳。 */
 import { type FormEvent, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { adminLogin } from "../api/auth";
 import { saveSession } from "../api/client";
 import { Button } from "@/components/ui/button";
@@ -23,6 +24,7 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const { t } = useTranslation();
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -33,7 +35,7 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
       saveSession(rsp.token, rsp.expiresAt);
       onLoggedIn();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "登录失败");
+      setError(err instanceof Error ? err.message : t("login.failed"));
     } finally {
       setSubmitting(false);
     }
@@ -46,13 +48,13 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
       </div>
       <Card className="w-full max-w-sm">
         <CardHeader>
-          <CardTitle>Toresa 管理端</CardTitle>
-          <CardDescription>管理员账号密码登录</CardDescription>
+          <CardTitle>{t("login.title")}</CardTitle>
+          <CardDescription>{t("login.subtitle")}</CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div className="flex flex-col gap-2">
-              <Label htmlFor="login-username">账号</Label>
+              <Label htmlFor="login-username">{t("login.username")}</Label>
               <Input
                 id="login-username"
                 value={username}
@@ -62,7 +64,7 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
               />
             </div>
             <div className="flex flex-col gap-2">
-              <Label htmlFor="login-password">密码</Label>
+              <Label htmlFor="login-password">{t("login.password")}</Label>
               <Input
                 id="login-password"
                 type="password"
@@ -78,7 +80,7 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
               </p>
             )}
             <Button type="submit" disabled={submitting}>
-              {submitting ? "登录中…" : "登录"}
+              {submitting ? t("login.submitting") : t("login.submit")}
             </Button>
           </form>
         </CardContent>

@@ -1,4 +1,5 @@
 import { Moon, Sun } from "lucide-react";
+import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/components/theme-provider";
@@ -10,12 +11,13 @@ import { cn } from "@/lib/utils";
  */
 export function ThemeToggle({ className }: { className?: string }) {
   const { resolvedTheme, setTheme } = useTheme();
+  const { t } = useTranslation();
 
   return (
     <Button
       variant="ghost"
       size="icon"
-      aria-label={resolvedTheme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+      aria-label={resolvedTheme === "dark" ? t("theme.toLight") : t("theme.toDark")}
       className={cn(className)}
       onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
     >

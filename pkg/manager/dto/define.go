@@ -13,19 +13,19 @@ import "time"
 type NullRsp struct{}
 
 type LoginReq struct {
-	UserID   string `json:"userID" binding:"required,max=32"`
-	Password string `json:"password" binding:"required,max=32"`
+	UserID   string `json:"userID" binding:"required,max=32" example:"admin"`
+	Password string `json:"password" binding:"required,max=32" example:"secret"`
 }
 
 // AdminLoginReq 管理端登录（ADR-0006）：单管理员账号密码。
 type AdminLoginReq struct {
-	Username string `json:"username" binding:"required,max=64"`
-	Password string `json:"password" binding:"required,max=128"`
+	Username string `json:"username" binding:"required,max=64" example:"admin"`
+	Password string `json:"password" binding:"required,max=128" example:"secret"`
 }
 
 // AdminLoginRsp 管理端登录成功：HS256 JWT（Bearer）与过期时间。
 type AdminLoginRsp struct {
-	Token     string    `json:"token"`
+	Token     string    `json:"token" example:"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."`
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
@@ -34,14 +34,14 @@ type AdminLoginRsp struct {
 // CreateCollectTaskReq 创建采集任务：关键词、页数、许可范围。
 // 页数上限 12：Openverse 单 query 最多可见约 12 页结果。
 type CreateCollectTaskReq struct {
-	Keyword  string   `json:"keyword" binding:"required,max=200"`
-	Pages    int      `json:"pages" binding:"required,min=1,max=12"`
-	Licenses []string `json:"licenses" binding:"required,min=1,max=16"`
+	Keyword  string   `json:"keyword" binding:"required,max=200" example:"sunset"`
+	Pages    int      `json:"pages" binding:"required,min=1,max=12" example:"3"`
+	Licenses []string `json:"licenses" binding:"required,min=1,max=16" example:"cc0,by"`
 }
 
 // CreateCollectTaskRsp 创建采集任务的返回。
 type CreateCollectTaskRsp struct {
-	TaskID string `json:"taskID"`
+	TaskID string `json:"taskID" example:"665f1a2b3c4d5e6f70819293"`
 }
 
 // GetCollectTaskReq 查询采集任务进度。
@@ -51,29 +51,29 @@ type GetCollectTaskReq struct {
 
 // CollectTaskRsp 采集任务进度。
 type CollectTaskRsp struct {
-	TaskID     string   `json:"taskID"`
-	Status     string   `json:"status"`
-	Keyword    string   `json:"keyword"`
-	Pages      int32    `json:"pages"`
-	DonePages  int32    `json:"donePages"`
-	FoundCount int32    `json:"foundCount"`
-	SavedCount int32    `json:"savedCount"`
-	Licenses   []string `json:"licenses"`
+	TaskID     string   `json:"taskID" example:"665f1a2b3c4d5e6f70819293"`
+	Status     string   `json:"status" example:"running" enums:"running,succeeded,failed"`
+	Keyword    string   `json:"keyword" example:"sunset"`
+	Pages      int32    `json:"pages" example:"3"`
+	DonePages  int32    `json:"donePages" example:"1"`
+	FoundCount int32    `json:"foundCount" example:"120"`
+	SavedCount int32    `json:"savedCount" example:"96"`
+	Licenses   []string `json:"licenses" example:"cc0,by"`
 	Error      string   `json:"error,omitempty"`
 }
 
 // TriggerRefinementReq 对一批源素材触发改造：Caption → 再生成（ADR-0003）。
 // 变体数 4~8；本票不做初筛，全部变体直接进入待审。
 type TriggerRefinementReq struct {
-	SourceIDs       []string `json:"sourceIDs" binding:"required,min=1,max=100"`
-	CaptionProfile  string   `json:"captionProfile" binding:"required,max=64"`
-	GenerateProfile string   `json:"generateProfile" binding:"required,max=64"`
-	VariantCount    int      `json:"variantCount" binding:"required,min=4,max=8"`
+	SourceIDs       []string `json:"sourceIDs" binding:"required,min=1,max=100" example:"665f1a2b3c4d5e6f70819293"`
+	CaptionProfile  string   `json:"captionProfile" binding:"required,max=64" example:"caption-default"`
+	GenerateProfile string   `json:"generateProfile" binding:"required,max=64" example:"gen-default"`
+	VariantCount    int      `json:"variantCount" binding:"required,min=4,max=8" example:"4"`
 }
 
 // TriggerRefinementRsp 触发改造的返回。
 type TriggerRefinementRsp struct {
-	TaskID string `json:"taskID"`
+	TaskID string `json:"taskID" example:"665f1a2b3c4d5e6f70819293"`
 }
 
 // GetRefinementReq 查询改造任务进度。
@@ -83,17 +83,17 @@ type GetRefinementReq struct {
 
 // RefinementRsp 改造任务进度。
 type RefinementRsp struct {
-	TaskID          string   `json:"taskID"`
-	Status          string   `json:"status"`
-	CaptionProfile  string   `json:"captionProfile"`
-	GenerateProfile string   `json:"generateProfile"`
-	VariantCount    int32    `json:"variantCount"`
-	Total           int32    `json:"total"`
-	DoneCount       int32    `json:"doneCount"`
-	SucceededCount  int32    `json:"succeededCount"`
-	FailedCount     int32    `json:"failedCount"`
+	TaskID          string   `json:"taskID" example:"665f1a2b3c4d5e6f70819293"`
+	Status          string   `json:"status" example:"running" enums:"running,succeeded,failed"`
+	CaptionProfile  string   `json:"captionProfile" example:"caption-default"`
+	GenerateProfile string   `json:"generateProfile" example:"gen-default"`
+	VariantCount    int32    `json:"variantCount" example:"4"`
+	Total           int32    `json:"total" example:"4"`
+	DoneCount       int32    `json:"doneCount" example:"2"`
+	SucceededCount  int32    `json:"succeededCount" example:"2"`
+	FailedCount     int32    `json:"failedCount" example:"0"`
 	Error           string   `json:"error,omitempty"`
-	SourceIDs       []string `json:"sourceIDs"`
+	SourceIDs       []string `json:"sourceIDs" example:"665f1a2b3c4d5e6f70819293"`
 }
 
 // GetSourceMaterialReq 查询单条源素材（含 Caption 与改造状态）。
@@ -103,9 +103,22 @@ type GetSourceMaterialReq struct {
 
 // SourceMaterialRsp 源素材详情。
 type SourceMaterialRsp struct {
-	SourceID          string    `json:"sourceID"`
-	MediaType         string    `json:"mediaType"`
-	Title             string    `json:"title"`
+	SourceID          string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
+	MediaType         string    `json:"mediaType" example:"image"`
+	Title             string    `json:"title" example:"Sunset over the bay"`
+	SourceURL         string    `json:"sourceURL" example:"https://example.org/images/sunset.jpg"`
+	ForeignLandingURL string    `json:"foreignLandingURL" example:"https://example.org/photos/sunset"`
+	License           string    `json:"license" example:"cc0"`
+	LicenseVersion    string    `json:"licenseVersion" example:"1.0"`
+	LicenseURL        string    `json:"licenseURL" example:"https://creativecommons.org/publicdomain/zero/1.0/"`
+	Creator           string    `json:"creator" example:"Jane Doe"`
+	CreatorURL        string    `json:"creatorURL" example:"https://example.org/~jane"`
+	Attribution       string    `json:"attribution" example:"Sunset over the bay by Jane Doe, CC0"`
+	Caption           string    `json:"caption,omitempty"`
+	Status            string    `json:"status" example:"collected" enums:"collected,refining,pending_review"`
+	RefineError       string    `json:"refineError,omitempty"`
+	CollectedAt       time.Time `json:"collectedAt"`
+}
 	SourceURL         string    `json:"sourceURL"`
 	ForeignLandingURL string    `json:"foreignLandingURL"`
 	License           string    `json:"license"`
@@ -190,17 +203,17 @@ type ListVariantsRsp struct {
 // AssetRsp 变体详情：生成参数（profile、模型、prompt、seed）可追溯（ADR-0003），
 // 含初筛结果（美学分与淘汰原因）。
 type AssetRsp struct {
-	AssetID      string    `json:"assetID"`
-	SourceID     string    `json:"sourceID"`
-	TaskID       string    `json:"taskID"`
-	VariantNo    int32     `json:"variantNo"`
-	Status       string    `json:"status"`
-	StorageKey   string    `json:"storageKey"`
-	Profile      string    `json:"profile"`
-	Model        string    `json:"model"`
-	Prompt       string    `json:"prompt"`
-	Seed         int64     `json:"seed"`
-	Score        float64   `json:"score"`
+	AssetID      string    `json:"assetID" example:"665f1a2b3c4d5e6f70819999"`
+	SourceID     string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
+	TaskID       string    `json:"taskID" example:"665f1a2b3c4d5e6f70819444"`
+	VariantNo    int32     `json:"variantNo" example:"1"`
+	Status       string    `json:"status" example:"generated" enums:"generated,pending_review,published,rejected"`
+	StorageKey   string    `json:"storageKey" example:"assets/665f/variant-1.png"`
+	Profile      string    `json:"profile" example:"gen-default"`
+	Model        string    `json:"model" example:"flux-schnell"`
+	Prompt       string    `json:"prompt" example:"watercolor painting of a sunset over the bay"`
+	Seed         int64     `json:"seed" example:"42"`
+	Score        float64   `json:"score" example:"8.1"`
 	RejectReason string    `json:"rejectReason,omitempty"`
 	CreatedAt    time.Time `json:"createdAt"`
 }

@@ -8,6 +8,7 @@
  * - 不再「未匹配路由兜底到采集页」：未知路径显式 404（票 #50）。
  */
 import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Link, Navigate, Route, Routes } from 'react-router-dom'
 import CollectPage from './pages/collect/CollectPage'
 import LibraryPage from './pages/library/LibraryPage'
@@ -86,15 +87,16 @@ export default function App() {
 
 /** 404：显式告知未匹配，侧栏仍可导航（替代旧的兜底跳转）。 */
 function NotFound() {
+  const { t } = useTranslation()
   return (
     <div>
-      <h2 className="text-xl font-semibold">页面不存在</h2>
+      <h2 className="text-xl font-semibold">{t('notFound.title')}</h2>
       <Card className="mt-4">
         <CardContent>
           <p className="text-sm text-muted-foreground">
-            访问的路径不存在。
+            {t('notFound.desc')}
             <Link to="/" className="text-primary hover:underline">
-              返回素材库
+              {t('notFound.backToLibrary')}
             </Link>
           </p>
         </CardContent>

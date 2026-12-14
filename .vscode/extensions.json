@@ -2,6 +2,7 @@
   // 本仓库推荐扩展：打开仓库时 VSCode 会提示安装缺失项
   "recommendations": [
     "golang.go",
+    "oven.bun-vscode",
     "spmeesseman.vscode-taskexplorer",
     "mongodb.mongodb-vscode",
     "ms-azuretools.vscode-containers",

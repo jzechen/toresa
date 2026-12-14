@@ -32,7 +32,7 @@ test:
 	  go test -p 1 -timeout 20m ./...'
 
 test-web:
-	cd web && npm ci && npm run build
+	cd web && bun install --frozen-lockfile && bun run check:locales && bun run build
 
 # CI 同款检查：任何未格式化文件即失败
 fmt:

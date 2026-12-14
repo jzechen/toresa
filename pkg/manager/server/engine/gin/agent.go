@@ -22,12 +22,33 @@ import (
 // agent 域 gin handler（spec §7.5）：会话管理为普通 JSON 端点；
 // 发送消息与确认卡为 POST SSE 流（不能用 EventSource，前端以 fetch 流式读取）。
 
+// createAgentChat
+//
+//	@Summary		创建 agent 会话
+//	@Description	新建一个 agent 会话（业务端匿名，会话不挂用户身份）。
+//	@Tags			agent
+//	@Produce		json
+//	@Success		200	{object}	response.Envelope{data=dto.CreateChatRsp}	"新会话 ID"
+//	@Failure		429	{object}	response.Envelope	"触发限流"
+//	@Router			/v1/collector/manager/agent/chats [post]
 func (g *Engine) createAgentChat(ctx *gin.Context) {
 	klog.V(4).InfoS("agent/createChat")
 	rsp, err := g.services.CreateChat(ctx.Request.Context(), &dto.NullRsp{})
 	response.JsonResponse(ctx, "agent/createChat", rsp, err)
 }
 
+// listAgentChats
+//
+//	@Summary		会话列表
+//	@Description	分页列出 agent 会话摘要（按更新时间倒序）。
+//	@Tags			agent
+//	@Produce		json
+//	@Param			offset	query		integer							false	"跳过条数"	default(0)
+//	@Param			limit	query		integer							false	"单页条数（默认 20，上限 100）"	default(20)
+//	@Success		200		{object}	response.Envelope{data=dto.ListChatsRsp}	"会话列表"
+//	@Failure		400		{object}	response.Envelope	"参数校验失败"
+//	@Failure		429		{object}	response.Envelope	"触发限流"
+//	@Router			/v1/collector/manager/agent/chats [get]
 func (g *Engine) listAgentChats(ctx *gin.Context) {
 	req := dto.ListChatsReq{}
 	err := ctx.ShouldBindQuery(&req)
@@ -38,6 +59,18 @@ func (g *Engine) listAgentChats(ctx *gin.Context) {
 	response.JsonResponse(ctx, "agent/listChats", rsp, err)
 }
 
+// getAgentMessages
+//
+//	@Summary		会话消息历史
+//	@Description	按会话 ID 拉取全部消息历史（user/assistant，按时间正序）。
+//	@Tags			agent
+//	@Produce		json
+//	@Param			chatID	path		string							true	"会话 ID（24 位 ObjectID hex）"
+//	@Success		200		{object}	response.Envelope{data=dto.ChatMessagesRsp}	"消息历史"
+//	@Failure		400		{object}	response.Envelope	"参数校验失败"
+//	@Failure		404		{object}	response.Envelope	"会话不存在"
+//	@Failure		429		{object}	response.Envelope	"触发限流"
+//	@Router			/v1/collector/manager/agent/chats/{chatID}/messages [get]
 func (g *Engine) getAgentMessages(ctx *gin.Context) {
 	req := dto.GetChatReq{}
 	err := ctx.ShouldBindUri(&req)
@@ -50,6 +83,21 @@ func (g *Engine) getAgentMessages(ctx *gin.Context) {
 
 // sendAgentMessage POST SSE：流开始前的失败走统一 JSON 错误壳；
 // 流开始后（首帧已写出）的失败一律以 error 帧吐出。
+//
+//	@Summary		发送消息（POST SSE 流）
+//	@Description	用户消息触发 agent 推理，响应为 SSE 流（Content-Type: text/event-stream，前端以 fetch 流式读取，不能用 EventSource）。
+//	@Description	帧格式 `event: <type>\ndata: <json>\n\n`，载荷见 dto.AgentEvent：
+//	@Description	delta → {text}；pending_confirm → {confirmID, tool, args, summary}（写工具确认卡，10 分钟有效）；
+//	@Description	done → {actions, messageID}；error → {code, msg}。流开始前的失败（会话不存在等）走统一 JSON 错误壳。
+//	@Tags			agent
+//	@Accept			json
+//	@Produce		text/event-stream
+//	@Param			chatID	path		string							true	"会话 ID（24 位 ObjectID hex）"
+//	@Param			body	body		dto.SendAgentMessageReq			true	"消息正文与勾选素材（可省）"
+//	@Success		200		{string}	string							"SSE 流（format: text/event-stream），帧类型 delta/pending_confirm/done/error"
+//	@Failure		400		{object}	response.Envelope				"参数校验失败或流开始前失败（统一 JSON 错误壳）"
+//	@Failure		429		{object}	response.Envelope				"触发限流"
+//	@Router			/v1/collector/manager/agent/chats/{chatID}/messages [post]
 func (g *Engine) sendAgentMessage(ctx *gin.Context) {
 	req := dto.SendAgentMessageReq{}
 	err := ctx.ShouldBindJSON(&req)
@@ -68,6 +116,21 @@ func (g *Engine) sendAgentMessage(ctx *gin.Context) {
 // confirmAgentMessage POST /agent/chats/:chatID/confirms SSE：
 // 确认 → 执行写工具 → 结果回灌续跑；取消 → 收尾不执行。
 // 确认卡不存在/已处理/过期为流开始前失败，走统一 JSON 错误壳。
+//
+//	@Summary		确认卡裁决（POST SSE 流）
+//	@Description	对 pending_confirm 帧的写工具确认卡做出裁决：confirm（执行写工具并续跑）或 cancel（收尾不执行）。
+//	@Description	响应为 SSE 流（Content-Type: text/event-stream），帧格式与载荷同 POST /agent/chats/{chatID}/messages（见 dto.AgentEvent）。
+//	@Description	确认卡不存在/已处理/过期（10 分钟有效）为流开始前失败，走统一 JSON 错误壳。
+//	@Tags			agent
+//	@Accept			json
+//	@Produce		text/event-stream
+//	@Param			chatID	path		string							true	"会话 ID（24 位 ObjectID hex）"
+//	@Param			body	body		dto.ConfirmAgentReq				true	"确认卡 ID 与裁决动作（confirm | cancel）"
+//	@Success		200		{string}	string							"SSE 流（format: text/event-stream），帧类型 delta/pending_confirm/done/error"
+//	@Failure		400		{object}	response.Envelope				"参数校验失败或流开始前失败（统一 JSON 错误壳）"
+//	@Failure		400		{object}	response.Envelope				"确认卡已过期（errcode.ConfirmExpired，经 ErrorHandler 归为 400）"
+//	@Failure		429		{object}	response.Envelope				"触发限流"
+//	@Router			/v1/collector/manager/agent/chats/{chatID}/confirms [post]
 func (g *Engine) confirmAgentMessage(ctx *gin.Context) {
 	req := dto.ConfirmAgentReq{}
 	err := ctx.ShouldBindJSON(&req)

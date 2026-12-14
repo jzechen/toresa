@@ -37,7 +37,7 @@
     {
       "label": "run: web dev（shop SPA，跨域直连 manager）",
       "type": "shell",
-      "command": "pnpm run dev",
+      "command": "bun run dev",
       "options": {"cwd": "${workspaceFolder}/web"},
       "isBackground": true,
       "problemMatcher": []
@@ -69,9 +69,9 @@
       "problemMatcher": []
     },
     {
-      "label": "test: web（tsc + vite 构建，CI 同款）",
+      "label": "test: web（locales 校验 + tsc + vite 构建，CI 同款）",
       "type": "shell",
-      "command": "npm ci && npm run build",
+      "command": "bun install --frozen-lockfile && bun run check:locales && bun run build",
       "options": {"cwd": "${workspaceFolder}/web"},
       "problemMatcher": []
     },
