@@ -86,7 +86,22 @@ func (g *Engine) CreateHandler() http.Handler {
 		g.NoRoute(g.serveWeb)
 	}
 
+	g.logRegisteredRoutes()
 	return g
+}
+
+// logRegisteredRoutes 启动时逐行打印已注册的路由端点与静态托管状态，
+// 便于部署后核对实际暴露面（方法 + 路径，结构化字段便于 grep）。
+func (g *Engine) logRegisteredRoutes() {
+	for _, route := range g.Routes() {
+		klog.InfoS("route registered", "method", route.Method, "path", route.Path, "handler", route.Handler)
+	}
+	if webRoot != "" {
+		klog.InfoS("SPA static hosting enabled", "webRoot", webRoot, "fallback", "NoRoute -> serveWeb")
+	} else {
+		klog.InfoS("SPA static hosting disabled", "webRoot", "empty (API-only)")
+	}
+	klog.InfoS("routes registered", "count", len(g.Routes()))
 }
 
 func (g *Engine) hello(ctx *gin.Context) {
