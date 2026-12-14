@@ -9,32 +9,39 @@
 import { useState } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import AgentDrawer from '@/pages/agent/AgentDrawer'
+import { LangToggle } from '@/components/lang-toggle'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { Button } from '@/components/ui/button'
 import { clearSession } from '@/api/client'
 import { cn } from '@/lib/utils'
+import { useTranslation } from 'react-i18next'
 
 interface AppShellProps {
   loggedIn: boolean
   onLoggedOut: () => void
 }
 
-/** 侧栏分区条目：to 为路由路径，label 为展示名。 */
+/** 侧栏分区条目：to 为路由路径，labelKey 为语言包键（展示名） */
 const BUSINESS_NAV = [
-  { to: '/', label: '素材库', end: true },
-  { to: '/collect', label: '采集' },
-  { to: '/lib/published', label: '已上架' },
-  { to: '/lib/trace', label: '溯源' },
+  { to: '/', labelKey: 'nav.library', end: true },
+  { to: '/collect', labelKey: 'nav.collect' },
+  { to: '/lib/published', labelKey: 'nav.published' },
+  { to: '/lib/trace', labelKey: 'nav.trace' },
 ]
 
 const ADMIN_NAV = [
-  { to: '/admin/review', label: '终审' },
-  { to: '/admin/settings', label: '设置' },
+  { to: '/admin/review', labelKey: 'nav.review' },
+  { to: '/admin/api', labelKey: 'nav.apiCatalogue' },
+  { to: '/admin/settings', labelKey: 'nav.settings' },
 ]
 
 export function AppShell({ loggedIn, onLoggedOut }: AppShellProps) {
+  // AI 助手抽屉开关：首次打开才挂载（懒加载），之后隐藏仅平移出屏、不卸载——
+  // 关闭再打开保留会话选择、消息流与发送中的请求
+  const [agentMounted, setAgentMounted] = useState(false)
   const [agentOpen, setAgentOpen] = useState(false)
   const navigate = useNavigate()
+  const { t } = useTranslation()
 
   function handleLogout() {
     clearSession()
@@ -46,7 +53,7 @@ export function AppShell({ loggedIn, onLoggedOut }: AppShellProps) {
     <div className="flex h-screen bg-background text-foreground">
       <aside className="flex w-[200px] shrink-0 flex-col gap-0.5 border-r bg-card px-2.5 py-3.5">
         <div className="px-2.5 pb-1.5 font-bold">Toresa</div>
-        <div className="mt-2 mb-1 px-1.5 text-[11px] tracking-wider text-muted-foreground">业务区</div>
+        <div className="mt-2 mb-1 px-1.5 text-[11px] tracking-wider text-muted-foreground">{t('nav.businessSection')}</div>
         <nav className="flex flex-col gap-0.5">
           {BUSINESS_NAV.map((item) => (
             <NavLink
@@ -55,11 +62,11 @@ export function AppShell({ loggedIn, onLoggedOut }: AppShellProps) {
               end={item.end}
               className={({ isActive }) => navLinkCls(isActive)}
             >
-              {item.label}
+              {t(item.labelKey)}
             </NavLink>
           ))}
         </nav>
-        <div className="mt-2 mb-1 px-1.5 text-[11px] tracking-wider text-muted-foreground">管理区</div>
+        <div className="mt-2 mb-1 px-1.5 text-[11px] tracking-wider text-muted-foreground">{t('nav.adminSection')}</div>
         <nav className="flex flex-col gap-0.5">
           {ADMIN_NAV.map((item) => (
             <NavLink
@@ -67,12 +74,13 @@ export function AppShell({ loggedIn, onLoggedOut }: AppShellProps) {
               to={item.to}
               className={({ isActive }) => navLinkCls(isActive)}
             >
-              {item.label}
+              {t(item.labelKey)}
             </NavLink>
           ))}
         </nav>
         <div className="flex-1" />
         <div className="flex flex-wrap items-center gap-1.5 p-1.5">
+          <LangToggle />
           <ThemeToggle />
           {loggedIn && (
             <Button
@@ -81,7 +89,7 @@ export function AppShell({ loggedIn, onLoggedOut }: AppShellProps) {
               className="text-muted-foreground"
               onClick={handleLogout}
             >
-              退出登录
+              {t('nav.logout')}
             </Button>
           )}
         </div>
@@ -90,16 +98,20 @@ export function AppShell({ loggedIn, onLoggedOut }: AppShellProps) {
         <Outlet />
       </main>
 
-      {/* AI 助手右抽屉：全局可唤起（spec §3 story 10） */}
-      {agentOpen ? (
-        <AgentDrawer onClose={() => setAgentOpen(false)} />
-      ) : (
+      {/* AI 助手右抽屉：全局可唤起（spec §3 story 10）；开关按钮 + 抽屉内 ✕ 均可切换 */}
+      {agentMounted && (
+        <AgentDrawer open={agentOpen} onClose={() => setAgentOpen(false)} />
+      )}
+      {!agentOpen && (
         <Button
           className="fixed right-5 bottom-5 z-20 shadow-lg"
-          onClick={() => setAgentOpen(true)}
-          aria-label="打开 AI 助手"
+          onClick={() => {
+            setAgentMounted(true)
+            setAgentOpen(true)
+          }}
+          aria-label={t('nav.openAgent')}
         >
-          AI 助手
+          {t('nav.agent')}
         </Button>
       )}
     </div>

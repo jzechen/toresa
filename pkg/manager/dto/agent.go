@@ -17,7 +17,7 @@ import (
 
 // CreateChatRsp POST /agent/chats 的返回。
 type CreateChatRsp struct {
-	ChatID string `json:"chatID"`
+	ChatID string `json:"chatID" example:"665f1a2b3c4d5e6f70819555"`
 }
 
 // ListChatsReq GET /agent/chats 的查询参数。
@@ -30,8 +30,8 @@ type ListChatsReq struct {
 
 // AgentChatSummary 会话列表项。
 type AgentChatSummary struct {
-	ChatID    string    `json:"chatID"`
-	Summary   string    `json:"summary"`
+	ChatID    string    `json:"chatID" example:"665f1a2b3c4d5e6f70819555"`
+	Summary   string    `json:"summary" example:"找一张可商用的日落照片"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
@@ -64,19 +64,19 @@ type AgentSelection struct {
 // ChatID 由 gin 层从 URI 参数取（不走 binding：ShouldBindUri 会连带对整个
 // 结构体跑 validator，body 字段会因未绑定而误报 required 失败）。
 type SendAgentMessageReq struct {
-	// ChatID URI 参数（24 位 ObjectID hex）
+	// ChatID URI 参数（24 位 ObjectID hex），由 gin 层从路径注入，不属于请求体字段
 	ChatID string
 	// Content 用户消息正文
-	Content string `json:"content" binding:"required,max=8000"`
+	Content string `json:"content" binding:"required,max=8000" example:"帮我找一张可商用的日落照片"`
 	// Selection 勾选素材（可省）
 	Selection *AgentSelection `json:"selection,omitempty"`
 }
 
 // AgentChatMessage 消息历史的对外形状（GET /agent/chats/:chatID/messages）。
 type AgentChatMessage struct {
-	ID        string    `json:"id"`
-	Role      string    `json:"role"`
-	Content   string    `json:"content"`
+	ID        string    `json:"id" example:"665f1a2b3c4d5e6f70819666"`
+	Role      string    `json:"role" example:"user" enums:"user,assistant"`
+	Content   string    `json:"content" example:"帮我找一张可商用的日落照片"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
@@ -123,10 +123,10 @@ type AgentEvent struct {
 // 确认执行或取消 pending_confirm 帧（spec §7.5）。
 // ChatID 由 gin 层从 URI 参数取（同 SendAgentMessageReq 的注释）。
 type ConfirmAgentReq struct {
-	// ChatID URI 参数（24 位 ObjectID hex）
+	// ChatID URI 参数（24 位 ObjectID hex），由 gin 层从路径注入，不属于请求体字段
 	ChatID string
 	// ConfirmID 待确认卡 ID
-	ConfirmID string `json:"confirmID" binding:"required,max=64"`
+	ConfirmID string `json:"confirmID" binding:"required,max=64" example:"665f1a2b3c4d5e6f70819777"`
 	// Action confirm（执行写工具并续跑）| cancel（收尾不执行）
-	Action string `json:"action" binding:"required,oneof=confirm cancel"`
+	Action string `json:"action" binding:"required,oneof=confirm cancel" example:"confirm" enums:"confirm,cancel"`
 }

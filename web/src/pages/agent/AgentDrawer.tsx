@@ -9,6 +9,7 @@
  * error 帧与断流（AgentStreamAbortedError）都在消息流内呈现为错误条目。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   AgentChatMessage,
   AgentChatSummary,
@@ -25,6 +26,7 @@ import { ApiError } from '../../api/client'
 import { useAgentSelection } from '../../state/agentSelection'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 /** 输入框统一观感（原生 textarea + token 化边框/圆角，shadcn 暂未引入 Textarea 组件） */
@@ -47,22 +49,28 @@ interface ConfirmCard extends PendingConfirm {
   status: 'pending' | 'confirmed' | 'canceled'
 }
 
-const TOOL_LABELS: Record<string, string> = {
-  create_collect_task: '创建采集任务',
-  trigger_refinement: '触发改造',
+/** 写工具 → 语言包键（agent.tool*）；未知工具原样展示工具名 */
+const TOOL_KEYS: Record<string, string> = {
+  create_collect_task: 'agent.toolCreateCollectTask',
+  trigger_refinement: 'agent.toolTriggerRefinement',
 }
 
 interface AgentDrawerProps {
-  /** 关闭抽屉（票 #50：抽屉由 AppShell 全局唤起，头部提供关闭按钮）。可选以兼容旧挂载点。 */
-  onClose?: () => void
+  /** 抽屉开合状态：由 AppShell 持有；关闭=平移出屏隐藏，组件不卸载（会话状态保留） */
+  open: boolean
+  /** 关闭抽屉（票 #50：抽屉由 AppShell 全局唤起，头部提供关闭按钮）。 */
+  onClose: () => void
 }
 
-export default function AgentDrawer({ onClose }: AgentDrawerProps) {
+export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
+  const { t } = useTranslation()
   const [chats, setChats] = useState<AgentChatSummary[]>([])
   const [chatID, setChatID] = useState<string>('')
   const [bubbles, setBubbles] = useState<Bubble[]>([])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
+  /** 历史会话栏展开/收起（收起后对话区占满抽屉） */
+  const [historyOpen, setHistoryOpen] = useState(true)
   const [listError, setListError] = useState('')
   const [selection, clearSelection] = useAgentSelection()
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -73,7 +81,7 @@ export default function AgentDrawer({ onClose }: AgentDrawerProps) {
       setChats(rsp.chats)
       return rsp.chats
     } catch (e) {
-      setListError(e instanceof Error ? e.message : '加载会话列表失败')
+      setListError(e instanceof Error ? e.message : t('agent.errList'))
       return []
     }
   }, [])
@@ -105,7 +113,7 @@ export default function AgentDrawer({ onClose }: AgentDrawerProps) {
           .map((m) => ({ role: m.role, content: m.content, id: m.id })),
       )
     } catch (e) {
-      setListError(e instanceof Error ? e.message : '加载会话失败')
+      setListError(e instanceof Error ? e.message : t('agent.errLoadChat'))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sending])
@@ -122,7 +130,7 @@ export default function AgentDrawer({ onClose }: AgentDrawerProps) {
       setChatID(rsp.chatID)
       setBubbles([])
     } catch (e) {
-      setListError(e instanceof Error ? e.message : '新建会话失败')
+      setListError(e instanceof Error ? e.message : t('agent.errNewChat'))
     }
   }, [sending])
 
@@ -159,14 +167,16 @@ export default function AgentDrawer({ onClose }: AgentDrawerProps) {
           patchLast((b) => ({
             ...b,
             failed: true,
-            content: b.content || `发送失败：${ev.msg}`,
+            content: b.content || t('agent.sendFailedWith', { msg: ev.msg }),
           }))
         }
       })
     } catch (e) {
       const msg =
-        e instanceof ApiError || e instanceof AgentStreamAbortedError ? e.message : '发送失败，请重试'
-      patchLast((b) => ({ ...b, failed: true, content: b.content || `发送失败：${msg}` }))
+        e instanceof ApiError || e instanceof AgentStreamAbortedError
+          ? e.message
+          : t('agent.sendFailed')
+      patchLast((b) => ({ ...b, failed: true, content: b.content || t('agent.sendFailedWith', { msg }) }))
     } finally {
       setSending(false)
       void refreshChats()
@@ -207,67 +217,108 @@ export default function AgentDrawer({ onClose }: AgentDrawerProps) {
   )
 
   return (
-    <aside className="fixed inset-y-0 right-0 z-20 flex w-[460px] max-w-[92vw] flex-col border-l bg-card shadow-lg">
+    <aside
+      className={cn(
+        'fixed inset-y-0 right-0 z-20 flex w-[600px] max-w-[92vw] flex-col border-l bg-card shadow-lg transition-transform duration-200',
+        open ? 'translate-x-0' : 'translate-x-full',
+      )}
+      aria-hidden={!open}
+    >
       <div className="flex items-center justify-between border-b px-3.5 py-3">
-        <span className="font-semibold">AI agent</span>
+        <span className="font-semibold">{t('agent.title')}</span>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => void newChat()} disabled={sending}>
-            ＋ 新建会话
+            {t('agent.newChat')}
           </Button>
           {onClose && (
-            <Button variant="ghost" size="icon" className="size-8" onClick={onClose} aria-label="关闭 AI 助手" title="关闭">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-8"
+              onClick={onClose}
+              aria-label={t('agent.closeAria')}
+              title={t('common.close')}
+            >
               ✕
             </Button>
           )}
         </div>
       </div>
 
-      <div className="flex max-h-40 flex-col gap-1 overflow-auto border-b p-2">
-        {listError && <p className="text-sm text-muted-foreground">{listError}</p>}
-        {chats.length === 0 && !listError && (
-          <p className="text-sm text-muted-foreground">暂无会话，点「新建会话」开始。</p>
-        )}
-        {chats.map((c) => (
-          <button
-            key={c.chatID}
-            className={cn(
-              'flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-accent disabled:cursor-default',
-              c.chatID === chatID && 'bg-accent font-semibold text-primary',
+      <div className="flex min-h-0 flex-1">
+        {/* 历史会话侧栏：与对话区分栏渲染，避免列表项（摘要+时间）被误读为对话消息；可收起 */}
+        <div
+          className={cn(
+            'flex shrink-0 flex-col border-r',
+            historyOpen ? 'w-36' : 'w-10',
+          )}
+        >
+          <div className="flex items-center justify-between border-b py-2 pl-2.5 pr-1">
+            {historyOpen && (
+              <span className="text-xs font-medium text-muted-foreground">{t('agent.history')}</span>
             )}
-            onClick={() => void switchChat(c.chatID)}
-            disabled={sending}
-            title={c.summary || '(空会话)'}
-          >
-            <span className="max-w-full overflow-hidden text-ellipsis whitespace-nowrap">
-              {c.summary || '(空会话)'}
-            </span>
-            <span className="text-[11px] text-muted-foreground">{new Date(c.updatedAt).toLocaleString()}</span>
-          </button>
-        ))}
-      </div>
-
-      <div className="flex flex-1 flex-col gap-2.5 overflow-auto p-3.5" ref={scrollRef}>
-        {bubbles.length === 0 && (
-          <p className="text-sm text-muted-foreground">
-            发消息开始对话。可以让我帮你规划采集任务、检索素材、触发改造。
-          </p>
-        )}
-        {bubbles.map((b, i) => (
-          <div
-            key={i}
-            className={cn(
-              'max-w-[85%] rounded-[10px] px-3 py-2 break-words whitespace-pre-wrap',
-              b.role === 'user'
-                ? 'self-end bg-primary text-primary-foreground'
-                : 'self-start bg-muted',
-              b.failed && 'bg-destructive/10 text-destructive',
-            )}
-          >
-            {b.content || (b.role === 'assistant' && sending ? '…' : '')}
-            {b.confirm && <ConfirmCardView card={b.confirm} onResolve={resolve} disabled={sending} />}
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-7 shrink-0"
+              onClick={() => setHistoryOpen((v) => !v)}
+              aria-label={historyOpen ? t('agent.hideHistory') : t('agent.showHistory')}
+              title={historyOpen ? t('agent.hideHistory') : t('agent.showHistory')}
+            >
+              {historyOpen ? <ChevronRight className="size-4" /> : <ChevronLeft className="size-4" />}
+            </Button>
           </div>
-        ))}
-      </div>
+          {historyOpen && (
+            <div className="flex flex-1 flex-col gap-1 overflow-auto p-2">
+              {listError && <p className="text-xs text-muted-foreground">{listError}</p>}
+              {chats.length === 0 && !listError && (
+                <p className="text-xs text-muted-foreground">{t('agent.noChats')}</p>
+              )}
+              {chats.map((c) => (
+                <button
+                  key={c.chatID}
+                  className={cn(
+                    'flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-accent disabled:cursor-default',
+                    c.chatID === chatID && 'bg-accent font-semibold text-primary',
+                  )}
+                  onClick={() => void switchChat(c.chatID)}
+                  disabled={sending}
+                  title={c.summary || t('agent.emptyChat')}
+                >
+                  <span className="max-w-full overflow-hidden text-ellipsis whitespace-nowrap text-[13px]">
+                    {c.summary || t('agent.emptyChat')}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    {new Date(c.updatedAt).toLocaleString()}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* 对话区：仅当前会话的消息流 + 输入 */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex flex-1 flex-col gap-2.5 overflow-auto p-3.5" ref={scrollRef}>
+            {bubbles.length === 0 && (
+              <p className="text-sm text-muted-foreground">{t('agent.hint')}</p>
+            )}
+            {bubbles.map((b, i) => (
+              <div
+                key={i}
+                className={cn(
+                  'max-w-[85%] rounded-[10px] px-3 py-2 break-words whitespace-pre-wrap',
+                  b.role === 'user'
+                    ? 'self-end bg-primary text-primary-foreground'
+                    : 'self-start bg-muted',
+                  b.failed && 'bg-destructive/10 text-destructive',
+                )}
+              >
+                {b.content || (b.role === 'assistant' && sending ? '…' : '')}
+                {b.confirm && <ConfirmCardView card={b.confirm} onResolve={resolve} disabled={sending} />}
+              </div>
+            ))}
+          </div>
 
       {selection && (
         <div
@@ -275,15 +326,19 @@ export default function AgentDrawer({ onClose }: AgentDrawerProps) {
           data-testid="agent-selection"
         >
           <span>
-            已带入素材 {selection.sources.length + selection.assets.length} 项
-            {selection.sources.length > 0 && `（源素材 ${selection.sources.length}）`}
-            {selection.assets.length > 0 && `（已上架 ${selection.assets.length}）`}
+            {t('agent.selectionCount', {
+              count: selection.sources.length + selection.assets.length,
+            })}
+            {selection.sources.length > 0 &&
+              t('agent.selectionSources', { count: selection.sources.length })}
+            {selection.assets.length > 0 &&
+              t('agent.selectionAssets', { count: selection.assets.length })}
           </span>
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
             {[...selection.sources, ...selection.assets].map((s) => s.title || s.id).join('、')}
           </span>
           <Button variant="ghost" size="sm" onClick={clearSelection} disabled={sending}>
-            移除
+            {t('agent.removeSelection')}
           </Button>
         </div>
       )}
@@ -294,10 +349,10 @@ export default function AgentDrawer({ onClose }: AgentDrawerProps) {
           value={input}
           placeholder={
             hasPendingConfirm
-              ? '请先处理上方确认卡'
+              ? t('agent.placeholderConfirm')
               : chatID
-                ? '输入消息，Enter 发送'
-                : '先新建会话'
+                ? t('agent.placeholderInput')
+                : t('agent.placeholderNewChat')
           }
           disabled={sending || !chatID || hasPendingConfirm}
           onChange={(e) => setInput(e.target.value)}
@@ -312,8 +367,10 @@ export default function AgentDrawer({ onClose }: AgentDrawerProps) {
           disabled={sending || !input.trim() || !chatID || hasPendingConfirm}
           onClick={() => void send()}
         >
-          {sending ? '回复中…' : '发送'}
+          {sending ? t('agent.replying') : t('common.send')}
         </Button>
+          </div>
+        </div>
       </div>
     </aside>
   )
@@ -329,6 +386,7 @@ function ConfirmCardView({
   onResolve: (confirmID: string, action: 'confirm' | 'cancel') => Promise<void>
   disabled: boolean
 }) {
+  const { t } = useTranslation()
   const pending = card.status === 'pending'
   return (
     <div
@@ -339,13 +397,19 @@ function ConfirmCardView({
       data-testid="agent-confirm-card"
     >
       <div className="flex items-center gap-2">
-        <Badge variant="outline">{TOOL_LABELS[card.tool] ?? card.tool}</Badge>
-        <b>{pending ? '需要你确认' : card.status === 'confirmed' ? '已执行' : '已取消'}</b>
+        <Badge variant="outline">{TOOL_KEYS[card.tool] ? t(TOOL_KEYS[card.tool]) : card.tool}</Badge>
+        <b>
+          {pending
+            ? t('agent.needConfirm')
+            : card.status === 'confirmed'
+              ? t('agent.executed')
+              : t('agent.canceled')}
+        </b>
       </div>
       <p className="text-[13px]">{card.summary}</p>
       {card.args != null && Object.keys(card.args as object).length > 0 && (
         <details>
-          <summary className="cursor-pointer text-xs text-muted-foreground">参数详情</summary>
+          <summary className="cursor-pointer text-xs text-muted-foreground">{t('agent.argsDetail')}</summary>
           <pre className="mt-1 max-h-[180px] overflow-auto rounded-md bg-muted p-1.5 text-[11px] break-all whitespace-pre-wrap">
             {JSON.stringify(card.args, null, 2)}
           </pre>
@@ -353,10 +417,10 @@ function ConfirmCardView({
       )}
       <div className="flex items-center gap-2">
         <Button size="sm" disabled={!pending || disabled} onClick={() => void onResolve(card.confirmID, 'confirm')}>
-          确认执行
+          {t('agent.confirmRun')}
         </Button>
         <Button size="sm" variant="outline" disabled={!pending || disabled} onClick={() => void onResolve(card.confirmID, 'cancel')}>
-          取消
+          {t('common.cancel')}
         </Button>
       </div>
     </div>

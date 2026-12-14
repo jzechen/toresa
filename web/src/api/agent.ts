@@ -15,6 +15,7 @@
  */
 import { MANAGER_BASE, ApiError, getJSON, postJSON } from './client'
 import type { AgentSelection } from '../state/agentSelection'
+import i18n from '@/lib/i18n'
 
 const AGENT_BASE = `${MANAGER_BASE}/agent`
 
@@ -74,7 +75,7 @@ export type AgentStreamEvent =
 /** 流被服务端中断（未收到 done/error 即结束）时的错误 */
 export class AgentStreamAbortedError extends Error {
   constructor() {
-    super('连接中断，回复未完成')
+    super(i18n.t('error.streamAborted'))
     this.name = 'AgentStreamAbortedError'
   }
 }
@@ -116,13 +117,13 @@ async function postAgentSSE(
 ): Promise<void> {
   const resp = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'Accept-Language': i18n.language },
     body: JSON.stringify(payload),
   })
 
   // 流开始前的失败（404/400 等）：统一 JSON 错误壳
   if (!resp.ok || !resp.body) {
-    let msg = `请求失败（HTTP ${resp.status}）`
+    let msg = i18n.t('error.requestFailed', { status: resp.status })
     let code = resp.status
     try {
       const body = (await resp.json()) as { code?: number; msg?: string }
@@ -178,7 +179,7 @@ async function postAgentSSE(
     if (event === 'error') {
       const p = JSON.parse(data) as { code?: number; msg?: string }
       terminated = true
-      onEvent({ type: 'error', code: p.code ?? 0, msg: p.msg ?? '未知错误' })
+      onEvent({ type: 'error', code: p.code ?? 0, msg: p.msg ?? i18n.t('common.unknownError') })
       return true
     }
     return false

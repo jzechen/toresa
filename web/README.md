@@ -1,19 +1,26 @@
 # toresa web（管理端 SPA）
 
-toresa-shop 管理端前端：React + TypeScript + Vite（ADR-0005）。
+toresa-shop 管理端前端：React + TypeScript + Vite（ADR-0005），包管理器统一 bun（`bun.lock` 为唯一依赖事实来源，`package.json` 声明 `engines.bun >= 1.4.4`）。
 
 ## 开发
 
 ```bash
-npm install
-npm run dev   # http://localhost:5173，API 经 vite 代理到 http://localhost:9302
+bun install
+bun run dev   # http://localhost:5173，API 经 vite 代理到 http://localhost:9302
 ```
 
 ## 构建
 
 ```bash
-npm run build   # tsc -b && vite build，产物在 dist/
+bun run build          # tsc --noEmit && vite build，产物在 dist/
+bun run check:locales  # 校验中英语言包键位一致（ADR-0009）
 ```
+
+## i18n（ADR-0009）
+
+- 用户可见文案一律出自 `src/locales/{zh,en}.json`（单 namespace），代码内不写用户文案。
+- 默认中文，header 右上角「中/EN」切换，偏好存 localStorage（key `toresa.lang`）。
+- 接口错误直接展示后端按 Accept-Language 返回的 `msg`（后端语言包见 `pkg/manager/utils/lang/`），前端不按 errcode 自译。
 
 ## 现状（票 #29）
 

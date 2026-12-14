@@ -31,6 +31,23 @@ jobs:
       - name: Gofmt
         run: test -z "$(gofmt -l pkg cmd)" || { gofmt -l pkg cmd; exit 1; }
 
+      # errcode stringer 新鲜度：新增错误码忘跑 go generate、或给常量写
+      # linecomment 改变 String() 输出（ADR-0009 翻译键漂移）都会红
+      - name: Check errcode stringer freshness
+        run: |
+          go install golang.org/x/tools/cmd/stringer@latest
+          go generate ./pkg/manager/utils/errcode/
+          git diff --exit-code pkg/manager/utils/errcode/
+
+      # OpenAPI spec 新鲜度校验：handler 注解改了但没跑 `make openapi` 就会红。
+      # swag CLI 与 go.mod 的 swaggo/swag v1.16.6 版本对齐。
+      - name: Check OpenAPI spec freshness
+        run: |
+          go install github.com/swaggo/swag/cmd/swag@v1.16.6
+          PATH=$PATH:$(go env GOPATH)/bin make openapi
+          diff -q pkg/manager/server/engine/gin/docsapi/swagger.json docs/openapi.json
+          git diff --exit-code docs/openapi.json pkg/manager/server/engine/gin/docsapi/docs.go
+
       # minio/minio 归档镜像已从 Docker Hub/quay 下架（docs/development.md），
       # testcontainers 只认本地 store：用官方 release 二进制（sha256 校验）自建同名镜像。
       # 注意用 Dockerfile 名：docker build 不认 podman 惯用的 Containerfile。
@@ -50,18 +67,17 @@ jobs:
         run: go test -p 1 -timeout 20m ./...
 
   # web/ SPA（toresa-shop）：类型检查 + 构建是前端唯一自动检查（spec 决定不引入
-  # 前端测试框架），必须进 CI 才算 guardrail。
+  # 前端测试框架），必须进 CI 才算 guardrail。包管理器统一 bun，bun.lock 是唯一
+  # 依赖事实来源；check:locales 校验中英语言包键位一致（ADR-0009）。
   web-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+          bun-version: 1.4.4
 
-      - name: Build web (tsc --noEmit + vite)
+      - name: Build web (locales parity + tsc --noEmit + vite)
         working-directory: web
-        run: npm ci && npm run build
+        run: bun install --frozen-lockfile && bun run check:locales && bun run build

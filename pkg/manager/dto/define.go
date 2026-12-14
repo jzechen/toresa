@@ -13,19 +13,19 @@ import "time"
 type NullRsp struct{}
 
 type LoginReq struct {
-	UserID   string `json:"userID" binding:"required,max=32"`
-	Password string `json:"password" binding:"required,max=32"`
+	UserID   string `json:"userID" binding:"required,max=32" example:"admin"`
+	Password string `json:"password" binding:"required,max=32" example:"secret"`
 }
 
 // AdminLoginReq 管理端登录（ADR-0006）：单管理员账号密码。
 type AdminLoginReq struct {
-	Username string `json:"username" binding:"required,max=64"`
-	Password string `json:"password" binding:"required,max=128"`
+	Username string `json:"username" binding:"required,max=64" example:"admin"`
+	Password string `json:"password" binding:"required,max=128" example:"secret"`
 }
 
 // AdminLoginRsp 管理端登录成功：HS256 JWT（Bearer）与过期时间。
 type AdminLoginRsp struct {
-	Token     string    `json:"token"`
+	Token     string    `json:"token" example:"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."`
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
@@ -34,14 +34,14 @@ type AdminLoginRsp struct {
 // CreateCollectTaskReq 创建采集任务：关键词、页数、许可范围。
 // 页数上限 12：Openverse 单 query 最多可见约 12 页结果。
 type CreateCollectTaskReq struct {
-	Keyword  string   `json:"keyword" binding:"required,max=200"`
-	Pages    int      `json:"pages" binding:"required,min=1,max=12"`
-	Licenses []string `json:"licenses" binding:"required,min=1,max=16"`
+	Keyword  string   `json:"keyword" binding:"required,max=200" example:"sunset"`
+	Pages    int      `json:"pages" binding:"required,min=1,max=12" example:"3"`
+	Licenses []string `json:"licenses" binding:"required,min=1,max=16" example:"cc0,by"`
 }
 
 // CreateCollectTaskRsp 创建采集任务的返回。
 type CreateCollectTaskRsp struct {
-	TaskID string `json:"taskID"`
+	TaskID string `json:"taskID" example:"665f1a2b3c4d5e6f70819293"`
 }
 
 // GetCollectTaskReq 查询采集任务进度。
@@ -51,29 +51,29 @@ type GetCollectTaskReq struct {
 
 // CollectTaskRsp 采集任务进度。
 type CollectTaskRsp struct {
-	TaskID     string   `json:"taskID"`
-	Status     string   `json:"status"`
-	Keyword    string   `json:"keyword"`
-	Pages      int32    `json:"pages"`
-	DonePages  int32    `json:"donePages"`
-	FoundCount int32    `json:"foundCount"`
-	SavedCount int32    `json:"savedCount"`
-	Licenses   []string `json:"licenses"`
+	TaskID     string   `json:"taskID" example:"665f1a2b3c4d5e6f70819293"`
+	Status     string   `json:"status" example:"running" enums:"running,succeeded,failed"`
+	Keyword    string   `json:"keyword" example:"sunset"`
+	Pages      int32    `json:"pages" example:"3"`
+	DonePages  int32    `json:"donePages" example:"1"`
+	FoundCount int32    `json:"foundCount" example:"120"`
+	SavedCount int32    `json:"savedCount" example:"96"`
+	Licenses   []string `json:"licenses" example:"cc0,by"`
 	Error      string   `json:"error,omitempty"`
 }
 
 // TriggerRefinementReq 对一批源素材触发改造：Caption → 再生成（ADR-0003）。
 // 变体数 4~8；本票不做初筛，全部变体直接进入待审。
 type TriggerRefinementReq struct {
-	SourceIDs       []string `json:"sourceIDs" binding:"required,min=1,max=100"`
-	CaptionProfile  string   `json:"captionProfile" binding:"required,max=64"`
-	GenerateProfile string   `json:"generateProfile" binding:"required,max=64"`
-	VariantCount    int      `json:"variantCount" binding:"required,min=4,max=8"`
+	SourceIDs       []string `json:"sourceIDs" binding:"required,min=1,max=100" example:"665f1a2b3c4d5e6f70819293"`
+	CaptionProfile  string   `json:"captionProfile" binding:"required,max=64" example:"caption-default"`
+	GenerateProfile string   `json:"generateProfile" binding:"required,max=64" example:"gen-default"`
+	VariantCount    int      `json:"variantCount" binding:"required,min=4,max=8" example:"4"`
 }
 
 // TriggerRefinementRsp 触发改造的返回。
 type TriggerRefinementRsp struct {
-	TaskID string `json:"taskID"`
+	TaskID string `json:"taskID" example:"665f1a2b3c4d5e6f70819293"`
 }
 
 // GetRefinementReq 查询改造任务进度。
@@ -83,17 +83,17 @@ type GetRefinementReq struct {
 
 // RefinementRsp 改造任务进度。
 type RefinementRsp struct {
-	TaskID          string   `json:"taskID"`
-	Status          string   `json:"status"`
-	CaptionProfile  string   `json:"captionProfile"`
-	GenerateProfile string   `json:"generateProfile"`
-	VariantCount    int32    `json:"variantCount"`
-	Total           int32    `json:"total"`
-	DoneCount       int32    `json:"doneCount"`
-	SucceededCount  int32    `json:"succeededCount"`
-	FailedCount     int32    `json:"failedCount"`
+	TaskID          string   `json:"taskID" example:"665f1a2b3c4d5e6f70819293"`
+	Status          string   `json:"status" example:"running" enums:"running,succeeded,failed"`
+	CaptionProfile  string   `json:"captionProfile" example:"caption-default"`
+	GenerateProfile string   `json:"generateProfile" example:"gen-default"`
+	VariantCount    int32    `json:"variantCount" example:"4"`
+	Total           int32    `json:"total" example:"4"`
+	DoneCount       int32    `json:"doneCount" example:"2"`
+	SucceededCount  int32    `json:"succeededCount" example:"2"`
+	FailedCount     int32    `json:"failedCount" example:"0"`
 	Error           string   `json:"error,omitempty"`
-	SourceIDs       []string `json:"sourceIDs"`
+	SourceIDs       []string `json:"sourceIDs" example:"665f1a2b3c4d5e6f70819293"`
 }
 
 // GetSourceMaterialReq 查询单条源素材（含 Caption 与改造状态）。
@@ -103,19 +103,19 @@ type GetSourceMaterialReq struct {
 
 // SourceMaterialRsp 源素材详情。
 type SourceMaterialRsp struct {
-	SourceID          string    `json:"sourceID"`
-	MediaType         string    `json:"mediaType"`
-	Title             string    `json:"title"`
-	SourceURL         string    `json:"sourceURL"`
-	ForeignLandingURL string    `json:"foreignLandingURL"`
-	License           string    `json:"license"`
-	LicenseVersion    string    `json:"licenseVersion"`
-	LicenseURL        string    `json:"licenseURL"`
-	Creator           string    `json:"creator"`
-	CreatorURL        string    `json:"creatorURL"`
-	Attribution       string    `json:"attribution"`
+	SourceID          string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
+	MediaType         string    `json:"mediaType" example:"image"`
+	Title             string    `json:"title" example:"Sunset over the bay"`
+	SourceURL         string    `json:"sourceURL" example:"https://example.org/images/sunset.jpg"`
+	ForeignLandingURL string    `json:"foreignLandingURL" example:"https://example.org/photos/sunset"`
+	License           string    `json:"license" example:"cc0"`
+	LicenseVersion    string    `json:"licenseVersion" example:"1.0"`
+	LicenseURL        string    `json:"licenseURL" example:"https://creativecommons.org/publicdomain/zero/1.0/"`
+	Creator           string    `json:"creator" example:"Jane Doe"`
+	CreatorURL        string    `json:"creatorURL" example:"https://example.org/~jane"`
+	Attribution       string    `json:"attribution" example:"Sunset over the bay by Jane Doe, CC0"`
 	Caption           string    `json:"caption,omitempty"`
-	Status            string    `json:"status"`
+	Status            string    `json:"status" example:"collected" enums:"collected,refining,pending_review"`
 	RefineError       string    `json:"refineError,omitempty"`
 	CollectedAt       time.Time `json:"collectedAt"`
 }
@@ -190,17 +190,17 @@ type ListVariantsRsp struct {
 // AssetRsp 变体详情：生成参数（profile、模型、prompt、seed）可追溯（ADR-0003），
 // 含初筛结果（美学分与淘汰原因）。
 type AssetRsp struct {
-	AssetID      string    `json:"assetID"`
-	SourceID     string    `json:"sourceID"`
-	TaskID       string    `json:"taskID"`
-	VariantNo    int32     `json:"variantNo"`
-	Status       string    `json:"status"`
-	StorageKey   string    `json:"storageKey"`
-	Profile      string    `json:"profile"`
-	Model        string    `json:"model"`
-	Prompt       string    `json:"prompt"`
-	Seed         int64     `json:"seed"`
-	Score        float64   `json:"score"`
+	AssetID      string    `json:"assetID" example:"665f1a2b3c4d5e6f70819999"`
+	SourceID     string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
+	TaskID       string    `json:"taskID" example:"665f1a2b3c4d5e6f70819444"`
+	VariantNo    int32     `json:"variantNo" example:"1"`
+	Status       string    `json:"status" example:"generated" enums:"generated,pending_review,published,rejected"`
+	StorageKey   string    `json:"storageKey" example:"assets/665f/variant-1.png"`
+	Profile      string    `json:"profile" example:"gen-default"`
+	Model        string    `json:"model" example:"flux-schnell"`
+	Prompt       string    `json:"prompt" example:"watercolor painting of a sunset over the bay"`
+	Seed         int64     `json:"seed" example:"42"`
+	Score        float64   `json:"score" example:"8.1"`
 	RejectReason string    `json:"rejectReason,omitempty"`
 	CreatedAt    time.Time `json:"createdAt"`
 }
@@ -249,8 +249,8 @@ type AssetURIReq struct {
 // DecideAssetReq 终审裁决：publish（通过 → 上架）或 reject（淘汰）。
 // 同时接受 JSON 与表单编码（审核页按钮为表单 POST）；路径参数经 AssetURIReq 绑定。
 type DecideAssetReq struct {
-	AssetID  string `uri:"assetID" binding:"required,max=64"`
-	Decision string `json:"decision" form:"decision" binding:"required,oneof=publish reject"`
+	AssetID  string `uri:"assetID" binding:"required,max=64" example:"665f1a2b3c4d5e6f70819999"`
+	Decision string `json:"decision" form:"decision" binding:"required,oneof=publish reject" example:"publish" enums:"publish,reject"`
 }
 
 // BrowseAssetsReq 浏览已上架素材。
@@ -329,12 +329,12 @@ type DownloadAssetRsp struct {
 // CreateExportReq 发起批量导出（spec §7.4，票 #36）：勾选的已上架素材。
 // 单包上限 500 条且 1 GiB（条数绑定层校验；体积由服务层对素材对象 Head 真实大小求和校验）。
 type CreateExportReq struct {
-	AssetIDs []string `json:"assetIDs" binding:"required,min=1,max=500"`
+	AssetIDs []string `json:"assetIDs" binding:"required,min=1,max=500" example:"665f1a2b3c4d5e6f70819999,665f1a2b3c4d5e6f70819998"`
 }
 
 // CreateExportRsp 发起导出的返回：导出包 ID，状态经轮询端点查询。
 type CreateExportRsp struct {
-	ExportID string `json:"exportID"`
+	ExportID string `json:"exportID" example:"665f1a2b3c4d5e6f70819777"`
 }
 
 // GetExportReq 查询导出包状态。
@@ -345,9 +345,9 @@ type GetExportReq struct {
 // ExportRsp 导出包状态（打包异步进行，轮询直到 ready/failed）。
 // DownloadURL 由路由层补全，指向 zip 流端点。
 type ExportRsp struct {
-	ExportID    string `json:"exportID"`
-	Status      string `json:"status"`
-	DownloadURL string `json:"downloadURL"`
+	ExportID    string `json:"exportID" example:"665f1a2b3c4d5e6f70819777"`
+	Status      string `json:"status" example:"ready" enums:"packing,ready,failed"`
+	DownloadURL string `json:"downloadURL" example:"/v1/collector/manager/material/exports/665f1a2b3c4d5e6f70819777/file"`
 }
 
 // ExportFileRsp 导出包 zip 内容（HTTP 层直接写响应体）。

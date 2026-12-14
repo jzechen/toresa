@@ -8,6 +8,7 @@
  * - 不再「未匹配路由兜底到采集页」：未知路径显式 404（票 #50）。
  */
 import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Link, Navigate, Route, Routes } from 'react-router-dom'
 import CollectPage from './pages/collect/CollectPage'
 import LibraryPage from './pages/library/LibraryPage'
@@ -15,6 +16,7 @@ import PublishedGridPage from './pages/library/PublishedGridPage'
 import SourceTracePage from './pages/library/SourceTracePage'
 import ReviewQueuePage from './pages/admin/ReviewQueuePage'
 import SettingsPage from './pages/settings/SettingsPage'
+import ApiCataloguePage from './pages/admin/ApiCataloguePage'
 import { AppShell } from './components/layout/AppShell'
 import { LoginPage } from './pages/LoginPage'
 import { Card, CardContent } from '@/components/ui/card'
@@ -76,6 +78,14 @@ export default function App() {
             </RequireLogin>
           }
         />
+        <Route
+          path="admin/api"
+          element={
+            <RequireLogin>
+              <ApiCataloguePage />
+            </RequireLogin>
+          }
+        />
         <Route path="admin" element={<Navigate to="/admin/review" replace />} />
         {/* 未匹配路由不再兜底到采集页（票 #50） */}
         <Route path="*" element={<NotFound />} />
@@ -86,15 +96,16 @@ export default function App() {
 
 /** 404：显式告知未匹配，侧栏仍可导航（替代旧的兜底跳转）。 */
 function NotFound() {
+  const { t } = useTranslation()
   return (
     <div>
-      <h2 className="text-xl font-semibold">页面不存在</h2>
+      <h2 className="text-xl font-semibold">{t('notFound.title')}</h2>
       <Card className="mt-4">
         <CardContent>
           <p className="text-sm text-muted-foreground">
-            访问的路径不存在。
+            {t('notFound.desc')}
             <Link to="/" className="text-primary hover:underline">
-              返回素材库
+              {t('notFound.backToLibrary')}
             </Link>
           </p>
         </CardContent>

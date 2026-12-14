@@ -14,10 +14,17 @@ endif
 # 不经此处，不受影响。
 TORESA_TEST_LOCK := /tmp/toresa-go-test.lock
 
-.PHONY: test test-web fmt check
+.PHONY: test test-web fmt check openapi
 
 # 完整门禁 = fmt + test + test-web，一条命令（推送/合并前用这个，勿只跑 test）
 check: fmt test test-web
+
+# 重新生成 OpenAPI spec（swag 注解 → docsapi/swagger.json → docs/openapi.json）；
+# CI 有同款新鲜度校验（重新生成后 diff），改了 handler 注解忘跑这个会红
+openapi:
+	swag init -g cmd/manager/main.go --output pkg/manager/server/engine/gin/docsapi \
+	  --outputTypes go,json --parseDependency --parseInternal
+	cp pkg/manager/server/engine/gin/docsapi/swagger.json docs/openapi.json
 
 test:
 	@sh -c 'lock="$(TORESA_TEST_LOCK)"; \
@@ -32,7 +39,7 @@ test:
 	  go test -p 1 -timeout 20m ./...'
 
 test-web:
-	cd web && npm ci && npm run build
+	cd web && bun install --frozen-lockfile && bun run check:locales && bun run build
 
 # CI 同款检查：任何未格式化文件即失败
 fmt:

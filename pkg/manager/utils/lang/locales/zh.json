@@ -1,0 +1,15 @@
+{
+  "OK": "成功",
+  "DBErr": "数据库操作失败",
+  "JsonMarshal": "数据序列化错误",
+  "ServerErr": "服务器内部错误",
+  "NotFound": "资源不存在",
+  "InvalidArgument": "请求参数无效",
+  "Conflict": "与当前状态冲突",
+  "Unauthorized": "未登录或登录已过期",
+  "Forbidden": "没有权限执行此操作",
+  "TooManyRequests": "请求过于频繁，请稍后重试",
+  "ConfirmExpired": "确认已过期（有效期 10 分钟），请重新发起",
+  "success": "成功",
+  "serverError": "服务器错误"
+}

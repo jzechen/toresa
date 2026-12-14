@@ -1,0 +1,15 @@
+{
+  "OK": "Success",
+  "DBErr": "Database operation failed",
+  "JsonMarshal": "Data serialization error",
+  "ServerErr": "Internal server error",
+  "NotFound": "Resource not found",
+  "InvalidArgument": "Invalid request argument",
+  "Conflict": "Conflict with current state",
+  "Unauthorized": "Not logged in or session expired",
+  "Forbidden": "Permission denied",
+  "TooManyRequests": "Too many requests, please retry later",
+  "ConfirmExpired": "Confirmation expired (valid for 10 minutes), please initiate again",
+  "success": "Success",
+  "serverError": "Server error"
+}

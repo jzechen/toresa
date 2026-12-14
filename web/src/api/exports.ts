@@ -6,6 +6,7 @@
  * 业务端匿名端点，无需登录态。DTO 与 pkg/manager/dto/define.go 保持一致。
  */
 import { MATERIAL_BASE, getJSON, postJSON } from './client'
+import i18n from '@/lib/i18n'
 
 export type ExportStatus = 'pending' | 'packing' | 'ready' | 'failed'
 
@@ -41,7 +42,7 @@ export async function pollExportUntilDone(
   for (;;) {
     const rsp = await getExport(exportID)
     if (rsp.status === 'ready' || rsp.status === 'failed') return rsp
-    if (Date.now() > deadline) throw new Error('导出打包超时，请稍后重试')
+    if (Date.now() > deadline) throw new Error(i18n.t('error.exportTimeout'))
     await new Promise((resolve) => setTimeout(resolve, intervalMs))
   }
 }

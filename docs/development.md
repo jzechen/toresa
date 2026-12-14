@@ -61,7 +61,7 @@ go test -p 1 ./...
 自动化测试用 httptest 假服务驱动 agent 循环（行为平价验收，见 ADR-0008）；真实模型端点的手动冒烟按此清单执行（合并 agent 协议层改动后做一次）：
 
 1. 起依赖与管理进程：`docker compose up -d`，然后 `go run ./cmd/manager`（`cmd/manager/config.yaml` 默认参数即可）
-2. 起前端：开发期 `cd web && npm run dev`（vite dev + CORS 放行）；或 `npm run build` 后把 `config.yaml` 的 `server.webRoot` 指向 `web/dist`，用 manager 同进程托管
+2. 起前端：开发期 `cd web && bun run dev`（vite dev + CORS 放行）；或 `bun run build` 后把 `config.yaml` 的 `server.webRoot` 指向 `web/dist`，用 manager 同进程托管
 3. 管理端登录 → 设置页：配置 agent 端点与密钥（保存即热生效；端点须 HTTPS，openai-go 仅 loopback 允许明文，见 ADR-0008）
 4. 任意页面唤起右下角 AI 助手抽屉，逐项过：
    - **读工具直答**：问"查一下来源/浏览素材"类指令——不经确认卡直接执行并流式回复
@@ -74,7 +74,8 @@ go test -p 1 ./...
 
 - **mongo-driver 全局设置了 `BSONOptions{UseJSONStructTags: true}`**：缺 bson tag 时回退 json tag；但 `mdb/items.go` 的模型一律显式写 bson tag，新模型照做（`_id` 字段命名 `Id_`）
 - **内联（inline）bson 结构体中不得出现与被内联结构体重复的 key**：驱动静默取外层字段，另一方永远是零值（见 CODING_STANDARDS.md）
-- **errcode**：新增错误码后运行 `go generate ./...` 重新生成 stringer；service 返回的错误必须是 `errcode.ErrCode` 才能被 gin 中间件映射为对应 HTTP 状态码
+- **errcode**：新增错误码后运行 `go generate ./...` 重新生成 stringer；service 返回的错误必须是 `errcode.ErrCode` 才能被 gin 中间件映射为对应 HTTP 状态码。errcode 常量**不要写 linecomment 充当文案**（会改变 `String()` 输出、漂移翻译键）；新增错误码须同步补 `pkg/manager/utils/lang/locales/{zh,en}.json`（有单测覆盖强制），用户文案见 ADR-0009
+- **Go 工具二进制装在 `~/work/go/bin`（GOBIN 非默认 `~/go/bin`）**：stringer、swag 等装到那里，不在 PATH 时用 `PATH=$PATH:$(go env GOPATH)/bin` 调用；CI 里 `go install` 后同样拼 PATH
 - **mdb `GetCollection` 每次调用会 Ping**：在服务构造期缓存 collection（见 sina/material service），不要在请求路径反复调用
 - Openverse 采集器注意：匿名 `page_size≤20`、单 query 总可见结果 ≤240 条，需要多关键词/多许可分桶而非深翻页（详见 `docs/integrations/openverse.md`）
 
@@ -84,4 +85,4 @@ go test -p 1 ./...
 
 ## CI
 
-`.github/workflows/ci.yml`：`go build ./...` + `go vet ./...` + gofmt 检查 + `go test -p 1 ./...`（testcontainers 用 runner 自带 Docker），另有独立 `web-build` job（`npm ci && npm run build`）。本地完整等价入口：`make check`（= `fmt` + `test` + `test-web`）。推送与 PR 均触发。
+`.github/workflows/ci.yml`：`go build ./...` + `go vet ./...` + gofmt 检查 + `go test -p 1 ./...`（testcontainers 用 runner 自带 Docker），另有独立 `web-build` job（`bun install --frozen-lockfile && bun run check:locales && bun run build`，语言包键位校验见 ADR-0009）；build-test 还会重新生成 OpenAPI spec 并 diff（改 handler 注解后跑 `make openapi`，否则 CI 红）。本地完整等价入口：`make check`（= `fmt` + `test` + `test-web`）。推送与 PR 均触发。

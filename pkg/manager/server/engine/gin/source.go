@@ -17,6 +17,22 @@ import (
 )
 
 // listSourceMaterials 源素材分页列表（素材库页数据源）。
+//
+//	@Summary		源素材分页列表
+//	@Description	按采集任务/状态/关键词/媒体类型筛选源素材；offset/limit 分页（limit 缺省 50），order 控制按采集时间升/降序（缺省 desc）。
+//	@Tags			material
+//	@Produce		json
+//	@Param			taskID		query		string							false	"按采集任务 ID 筛选"
+//	@Param			status		query		string							false	"按状态筛选：collected / refining / pending_review"	default(collected)
+//	@Param			keyword		query		string							false	"关键词模糊匹配"
+//	@Param			mediaType	query		string							false	"媒体类型筛选"
+//	@Param			offset		query		integer							false	"跳过条数"	default(0)
+//	@Param			limit		query		integer							false	"单页条数（1~200，缺省 50）"	default(50)
+//	@Param			order		query		string							false	"按采集时间排序：asc / desc"	default(desc)
+//	@Success		200			{object}	response.Envelope{data=dto.ListSourceMaterialsRsp}	"源素材列表（thumbnailURL 指向 file 端点）"
+//	@Failure		400			{object}	response.Envelope				"参数校验失败"
+//	@Failure		429			{object}	response.Envelope				"触发限流"
+//	@Router			/v1/collector/manager/material/sources [get]
 func (g *Engine) listSourceMaterials(ctx *gin.Context) {
 	req := dto.ListSourceMaterialsReq{}
 	err := ctx.ShouldBindQuery(&req)
@@ -34,6 +50,17 @@ func (g *Engine) listSourceMaterials(ctx *gin.Context) {
 }
 
 // getSourceFile 返回源素材文件本体（缩略图/原图代理，供列表 <img> 直引）。
+//
+//	@Summary		获取源素材文件
+//	@Description	返回源素材文件本体（缩略图/原图代理），Content-Type 与素材媒体类型一致，供列表 <img> 直引。
+//	@Tags			material
+//	@Produce		octet-stream
+//	@Param			sourceID	path		string	true	"源素材 ID"
+//	@Success		200			{string}	binary	"文件本体（Content-Type 按素材类型）"
+//	@Failure		400			{object}	response.Envelope	"参数校验失败"
+//	@Failure		404			{object}	response.Envelope	"源素材不存在"
+//	@Failure		429			{object}	response.Envelope	"触发限流"
+//	@Router			/v1/collector/manager/material/sources/{sourceID}/file [get]
 func (g *Engine) getSourceFile(ctx *gin.Context) {
 	req := dto.GetSourceMaterialReq{}
 	err := ctx.ShouldBindUri(&req)
