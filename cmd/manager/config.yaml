@@ -87,6 +87,20 @@ generation:
     #   baseURL: "http://host.containers.internal:7865"
     #   model: "ACE-Step-v1-3.5B"   # 仅入库存档用（Asset.model）
     #   adapter: "ace-step"
+    # 本地语音克隆（#83，选型依据 #60）：GPT-SoVITS 一键包 api_v2 跑 Windows
+    # 原生 127.0.0.1:9880（唯一常驻本地推理服务），manager 容器内经
+    # host.containers.internal 访问宿主机。音频任务走「audio caption 转写
+    # 形态（omni ASR）→ GPT-SoVITS 同转写文本 × N 次克隆推理」链路；
+    # refAudioDir/refAudioRemote 为参考音频共享目录映射（api_v2 的
+    # ref_audio_path 只接受服务端本地文件，须与容器 bind mount 同一宿主目录），
+    # 样例与协议说明见 docs/integrations/gpt-sovits-adapter.md
+    # - name: "gpt-sovits-local"
+    #   type: "generate"
+    #   baseURL: "http://host.containers.internal:9880"
+    #   model: "GPT-SoVITS-v2Pro"   # 仅入库存档用（Asset.model）
+    #   adapter: "gpt-sovits"
+    #   refAudioDir: "/ref-audio"        # manager 容器内导出目录（bind mount 宿主共享目录）
+    #   refAudioRemote: "D:/toresa/ref-audio"  # 同一目录在 GPT-SoVITS 服务端可见的路径
     # 云端音频 caption（#80，t2a 链路的描述腿）：qwen3.8-omni-flash 兼容模式
     # 直连，音频按 input_audio（base64 <10MB）下发
     # - name: "qwen-omni-audio-caption"

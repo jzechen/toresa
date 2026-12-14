@@ -110,13 +110,15 @@ func (h *Handler) generationSettingsFromConf() *dto.GenerationSettings {
 // APIKey 先原样带入，由 maskGenerationSettings 统一掩码后清空。
 func providerProfileSetting(p config.ProviderProfile) dto.ProviderProfileSetting {
 	return dto.ProviderProfileSetting{
-		Name:     p.Name,
-		Type:     p.Type,
-		BaseURL:  p.BaseURL,
-		APIKey:   p.APIKey,
-		Model:    p.Model,
-		Adapter:  p.Adapter,
-		Workflow: p.Workflow,
+		Name:           p.Name,
+		Type:           p.Type,
+		BaseURL:        p.BaseURL,
+		APIKey:         p.APIKey,
+		Model:          p.Model,
+		Adapter:        p.Adapter,
+		Workflow:       p.Workflow,
+		RefAudioDir:    p.RefAudioDir,
+		RefAudioRemote: p.RefAudioRemote,
 	}
 }
 
@@ -318,13 +320,15 @@ func generationConfigFromSettings(s *dto.GenerationSettings) config.GenerationCo
 	}
 	for _, p := range s.Profiles {
 		gen.Profiles = append(gen.Profiles, config.ProviderProfile{
-			Name:     p.Name,
-			Type:     p.Type,
-			BaseURL:  p.BaseURL,
-			APIKey:   p.APIKey,
-			Model:    p.Model,
-			Adapter:  p.Adapter,
-			Workflow: p.Workflow,
+			Name:           p.Name,
+			Type:           p.Type,
+			BaseURL:        p.BaseURL,
+			APIKey:         p.APIKey,
+			Model:          p.Model,
+			Adapter:        p.Adapter,
+			Workflow:       p.Workflow,
+			RefAudioDir:    p.RefAudioDir,
+			RefAudioRemote: p.RefAudioRemote,
 		})
 	}
 	return gen

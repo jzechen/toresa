@@ -30,7 +30,7 @@ const AdapterNameComfyUI = "comfyui"
 // 新增本地 Adapter 时同步维护本名单。
 func IsLocalAdapter(name string) bool {
 	switch name {
-	case AdapterNameComfyUI, AdapterNameACEStep, "gpt-sovits":
+	case AdapterNameComfyUI, AdapterNameACEStep, AdapterNameGPTSoVITS:
 		return true
 	}
 	return false

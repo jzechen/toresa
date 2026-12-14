@@ -38,6 +38,15 @@ type ProviderProfile struct {
 	// ${height} 由 Adapter 注入，样例见 docs/integrations/comfyui-adapter.md）；
 	// 其余 Adapter 忽略本字段
 	Workflow string `yaml:"workflow"`
+	// RefAudioDir 语音克隆参考音频的 manager 侧导出目录（选填，gpt-sovits
+	// Adapter 用，#83）：容器内可写路径，须与 GPT-SoVITS 侧目录 bind mount
+	// 同一宿主目录（api_v2 的 ref_audio_path 只接受服务端本地文件）。
+	// 其余 Adapter 忽略本字段
+	RefAudioDir string `yaml:"refAudioDir"`
+	// RefAudioRemote 上述共享目录在 GPT-SoVITS 服务端可见的路径前缀（选填，
+	// gpt-sovits Adapter 用；Windows 一键包通常为 D:/... 形式），ref_audio_path
+	// = RefAudioRemote + /{source_id}.{ext}。其余 Adapter 忽略本字段
+	RefAudioRemote string `yaml:"refAudioRemote"`
 }
 
 // ScreeningConfig 初筛配置：变体进入待审队列前的自动评分与感知指纹去重。

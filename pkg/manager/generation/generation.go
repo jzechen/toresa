@@ -98,6 +98,10 @@ type GenerateAudioRequest struct {
 	// Format 产物容器格式（wav/mp3/ogg/flac）；空用服务端默认。
 	// 变体 MinIO key 由请求的 format 决定（确定性，重试覆盖同一对象）
 	Format string
+	// RefAudioPath 语音克隆参考音频在推理服务端的路径（#83 GPT-SoVITS：
+	// api_v2 的 ref_audio_path 只接受服务端本地文件，无音频上传端点）；
+	// t2a 文生音频（ace-step）无此概念，忽略该字段
+	RefAudioPath string
 }
 
 // GeneratedAudio 生成的音频。

@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -34,9 +36,17 @@ const captionPrompt = "请描述这张图片的主体、构图、风格与色调
 
 // audioCaptionPrompt 音频特征描述指令（#80，云端 omni）：描述主体/风格/情绪，
 // 与 captionPrompt 同位（Caption 驱动生成 prompt），不含人物身份信息。
-// 转写（ASR 形态，同 profile 类型不同 prompt）留 TTS 票，不在此实现。
+// t2a 再生成（ace-step）使用。
 const audioCaptionPrompt = "请描述这段音频的主体、风格与情绪，" +
 	"输出一段可直接用于文生音乐/音效模型的中文描述，不要包含音频中的人物身份信息。"
+
+// transcriptionPrompt 逐字转写指令（#83 语音克隆链路的 caption 腿）：与
+// audioCaptionPrompt 同一 audio-caption profile 类型、prompt 不同（#61 第 4
+// 条：TTS 源的 caption 语义 = 转写）。转写文本存源素材 Caption（GLOSSARY
+// 「转写」），同时是克隆输出内容与查重参照——只要求转写文本本身，不要任何
+// 说明性前后缀，保证 text/prompt_text 下发内容干净。
+const transcriptionPrompt = "请逐字转写这段音频中的语音内容，" +
+	"只输出转写出的文本本身，不要输出任何说明、标注或额外符号。"
 
 // TriggerRefinement 对一批源素材触发改造：创建改造任务、把源素材置为"改造中"，
 // 异步执行 Caption → 再生成；变体全部进入"待审"（本票不做初筛）。
@@ -94,6 +104,13 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 	// 才在每个变体上报错，白占本地 GPU 互斥）
 	if generateProfile.Adapter == generation.AdapterNameComfyUI && strings.TrimSpace(generateProfile.Workflow) == "" {
 		klog.InfoS("comfyui generate profile missing workflow template", "profile", req.GenerateProfile)
+		return nil, errcode.InvalidArgument
+	}
+	// GPT-SoVITS 语音克隆的参考音频目录映射缺失同样触发即拒（api_v2 的
+	// ref_audio_path 只接受服务端本地文件，目录映射不完整则导出/下发必失败）
+	if generateProfile.Adapter == generation.AdapterNameGPTSoVITS &&
+		(strings.TrimSpace(generateProfile.RefAudioDir) == "" || strings.TrimSpace(generateProfile.RefAudioRemote) == "") {
+		klog.InfoS("gpt-sovits generate profile missing ref audio dir mapping", "profile", req.GenerateProfile)
 		return nil, errcode.InvalidArgument
 	}
 	if h.store == nil {
@@ -372,7 +389,7 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 
 	done, succeeded, failed := int32(0), int32(0), int32(0)
 	for _, sourceID := range task.SourceIDs {
-		if err := h.refineOneSource(ctx, task, sourceID, captionClient, generateClient, audioGenerator, generateProfile.Model, policy); err != nil {
+		if err := h.refineOneSource(ctx, task, sourceID, captionClient, generateClient, audioGenerator, *generateProfile, policy); err != nil {
 			klog.ErrorS(err, "refine source material failed", "taskID", task.Id_, "sourceID", sourceID)
 			failed++
 		} else {
@@ -402,7 +419,8 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 
 // refineOneSource 改造单条源素材：Caption → N 个变体 → MinIO → 初筛（图像）→
 // 变体入库。生成端按任务媒体类型走：图像 GenerateImage、音频 GenerateAudio
-// （#81 t2a，Caption 驱动文生音乐/音效，变体 key assets/{id}/v{n}.{ext}）。
+// （#81 t2a，Caption 驱动文生音乐/音效，变体 key assets/{id}/v{n}.{ext}；
+// #83 语音克隆 gpt-sovits 的 Caption 腿为转写、生成腿带参考音频路径）。
 // 返回 error 时源素材停留"改造中"并已记录 refine_error。
 func (h *Handler) refineOneSource(
 	ctx context.Context,
@@ -411,7 +429,7 @@ func (h *Handler) refineOneSource(
 	captionClient generation.Interface,
 	generateClient generation.Interface,
 	audioGenerator generation.AudioGenerator,
-	generateModel string,
+	generateProfile config.ProviderProfile,
 	policy *screeningPolicy,
 ) error {
 	var sm mdb.SourceMaterial
@@ -429,7 +447,7 @@ func (h *Handler) refineOneSource(
 	// 1. Caption：理解模型生成特征描述并持久化；请求形状随媒体类型走——
 	//    图像传源站 URL（image_url），音频按 storage_key 从 MinIO 取流后
 	//    以 input_audio 下发（音频不依赖外部 URL 可达性，#79/#80）
-	captionReq, err := h.captionRequest(ctx, &sm)
+	captionReq, err := h.captionRequest(ctx, &sm, generateProfile.Adapter)
 	if err != nil {
 		return h.failSource(sourceID, fmt.Errorf("build caption request: %w", err))
 	}
@@ -439,6 +457,17 @@ func (h *Handler) refineOneSource(
 	}
 	if err := h.setCaption(sourceID, caption); err != nil {
 		return h.failSource(sourceID, err)
+	}
+
+	// 语音克隆（#83 GPT-SoVITS）：把源音频字节导出到与 GPT-SoVITS 侧 bind
+	// mount 的共享目录，ref_audio_path 按服务端路径前缀 + source_id 确定性
+	// 文件名拼出（重试覆盖同一文件，评审规则 5）；t2a 链路无此步骤
+	refAudioPath := ""
+	if task.MediaType == mdb.MediaTypeAudio && generateProfile.Adapter == generation.AdapterNameGPTSoVITS {
+		refAudioPath, err = h.exportRefAudio(ctx, generateProfile, &sm, captionReq.AudioData)
+		if err != nil {
+			return h.failSource(sourceID, fmt.Errorf("export ref audio: %w", err))
+		}
 	}
 
 	// 2. 再生成：按变体数批量产出，每个变体独立 seed（可追溯可复现，ADR-0003）；
@@ -452,8 +481,9 @@ func (h *Handler) refineOneSource(
 		var imageData []byte
 		if task.MediaType == mdb.MediaTypeAudio {
 			audio, err := audioGenerator.GenerateAudio(ctx, &generation.GenerateAudioRequest{
-				Prompt: caption,
-				Seed:   seed,
+				Prompt:       caption,
+				Seed:         seed,
+				RefAudioPath: refAudioPath,
 			})
 			if err != nil {
 				return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
@@ -506,7 +536,7 @@ func (h *Handler) refineOneSource(
 			Status:       status,
 			StorageKey:   key,
 			Profile:      task.GenerateProfile,
-			Model:        generateModel,
+			Model:        generateProfile.Model,
 			Prompt:       caption,
 			Seed:         seed,
 			Score:        score,
@@ -536,14 +566,20 @@ func (h *Handler) refineOneSource(
 
 // captionRequest 按源素材媒体类型构造 caption 请求（#80）：图像型传源站
 // URL，音频型按 storage_key 从 MinIO 取字节（采集音频 #63 与自有素材 #79
-// 均落 MinIO；minio:// URI 不能当 URL 喂模型）。StorageKey 缺失的音频素材
+// 均落 MinIO；minio:// URI 不能当 URL 喂模型）。音频任务的 prompt 指令随
+// 生成端走：t2a 用描述指令（#80），语音克隆（gpt-sovits）用逐字转写指令
+// （#83，转写文本即克隆输出内容与查重参照）。StorageKey 缺失的音频素材
 // （老数据/异常数据）报明确错误，停留"改造中"可重试。
-func (h *Handler) captionRequest(ctx context.Context, sm *mdb.SourceMaterial) (*generation.CaptionRequest, error) {
+func (h *Handler) captionRequest(ctx context.Context, sm *mdb.SourceMaterial, generateAdapter string) (*generation.CaptionRequest, error) {
 	if sm.MediaType != mdb.MediaTypeAudio {
 		return &generation.CaptionRequest{
 			ImageURL: sm.SourceURL,
 			Prompt:   captionPrompt,
 		}, nil
+	}
+	prompt := audioCaptionPrompt
+	if generateAdapter == generation.AdapterNameGPTSoVITS {
+		prompt = transcriptionPrompt
 	}
 	if h.store == nil {
 		return nil, fmt.Errorf("audio source material requires object storage, storage not configured")
@@ -558,8 +594,30 @@ func (h *Handler) captionRequest(ctx context.Context, sm *mdb.SourceMaterial) (*
 	return &generation.CaptionRequest{
 		AudioData:   data,
 		AudioFormat: audioCaptionFormat(sm),
-		Prompt:      audioCaptionPrompt,
+		Prompt:      prompt,
 	}, nil
+}
+
+// exportRefAudio 把源音频字节导出到与 GPT-SoVITS 侧 bind mount 的共享目录
+// （#83）：api_v2 的 ref_audio_path 只接受服务端本地文件（无音频上传端点），
+// 文件名按 source_id + 容器扩展名确定性生成，重试覆盖同一文件不产生孤儿。
+// 返回随 /tts 下发的服务端路径（refAudioRemote 前缀 + 文件名）。
+func (h *Handler) exportRefAudio(ctx context.Context, profile config.ProviderProfile, sm *mdb.SourceMaterial, data []byte) (string, error) {
+	if len(data) == 0 {
+		return "", fmt.Errorf("audio source material has no local object (storage_key empty)")
+	}
+	ext := audioCaptionFormat(sm)
+	if ext == "" {
+		ext = "wav"
+	}
+	name := sm.Id_ + "." + ext
+	if err := os.MkdirAll(profile.RefAudioDir, 0o755); err != nil {
+		return "", fmt.Errorf("create ref audio dir %s: %w", profile.RefAudioDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(profile.RefAudioDir, name), data, 0o644); err != nil {
+		return "", fmt.Errorf("write ref audio %s: %w", name, err)
+	}
+	return strings.TrimRight(profile.RefAudioRemote, "/\\") + "/" + name, nil
 }
 
 // audioCaptionFormat 推导喂给 omni 模型的音频格式标记：优先采集端记录的

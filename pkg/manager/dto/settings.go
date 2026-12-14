@@ -26,6 +26,11 @@ type ProviderProfileSetting struct {
 	Adapter      string `json:"adapter" bson:"adapter" example:"siliconflow"`
 	// Workflow Adapter 附加配置（选填）：comfyui Adapter 的 workflow 模板 JSON
 	Workflow string `json:"workflow,omitempty" bson:"workflow,omitempty" example:"{\"3\": {\"class_type\": \"KSampler\"}}"`
+	// RefAudioDir 语音克隆参考音频的 manager 侧导出目录（gpt-sovits Adapter，
+	// 与 GPT-SoVITS 侧 bind mount 同一宿主目录）
+	RefAudioDir string `json:"refAudioDir,omitempty" bson:"refAudioDir,omitempty"`
+	// RefAudioRemote 共享目录在 GPT-SoVITS 服务端可见的路径前缀（gpt-sovits Adapter）
+	RefAudioRemote string `json:"refAudioRemote,omitempty" bson:"refAudioRemote,omitempty"`
 }
 
 // ScreeningSetting 初筛参数：config.ScreeningConfig 的 settings/API 形状。
