@@ -17,9 +17,19 @@
       "request": "launch",
       "mode": "test",
       "program": "${fileDirname}",
-      "env": {
-        "DOCKER_HOST": "unix:///Users/jzechen/.colima/default/docker.sock",
-        "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": "/var/run/docker.sock"
+      "windows": {
+        "env": {
+          "DOCKER_HOST": "npipe:////./pipe/podman-machine-default",
+          "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": "/var/run/docker.sock",
+          "TESTCONTAINERS_PROVIDER": "podman",
+          "TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED": "true"
+        }
+      },
+      "osx": {
+        "env": {
+          "DOCKER_HOST": "unix:///Users/jzechen/.colima/default/docker.sock",
+          "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": "/var/run/docker.sock"
+        }
       }
     },
     {
@@ -28,9 +38,19 @@
       "request": "launch",
       "mode": "test",
       "program": "${workspaceFolder}/pkg/manager/services/material",
-      "env": {
-        "DOCKER_HOST": "unix:///Users/jzechen/.colima/default/docker.sock",
-        "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": "/var/run/docker.sock"
+      "windows": {
+        "env": {
+          "DOCKER_HOST": "npipe:////./pipe/podman-machine-default",
+          "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": "/var/run/docker.sock",
+          "TESTCONTAINERS_PROVIDER": "podman",
+          "TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED": "true"
+        }
+      },
+      "osx": {
+        "env": {
+          "DOCKER_HOST": "unix:///Users/jzechen/.colima/default/docker.sock",
+          "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": "/var/run/docker.sock"
+        }
       }
     }
   ]

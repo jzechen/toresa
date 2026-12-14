@@ -4,7 +4,7 @@ Review 阶段执行的规则（实现阶段不加载）。来源：spec-1 code-r
 
 ## 测试
 
-1. **测试不得硬编码机器特定路径或主机地址**。依赖外部服务的测试用 testcontainers；确需外部实例的用环境变量开关并默认 skip（先例：`TORESA_TEST_MONGO`、`TORESA_TEST_DRIVE`）。审查任何新增测试的地址、路径字面量时执行此规则。
+1. **测试与 .vscode 任务/launch 配置不得硬编码机器特定路径或主机地址**。依赖外部服务的测试用 testcontainers；确需外部实例的用环境变量开关并默认 skip（先例：`TORESA_TEST_MONGO`、`TORESA_TEST_DRIVE`）。.vscode 的平台差异（compose 命令、socket 路径、testcontainers 环境变量）用 `windows`/`osx` 分支表达，不得顶格写死单机值（曾因顶格写死 macOS Colima 路径导致 Windows 环境整体不可用）。审查任何新增测试与 tasks/launch 配置的地址、路径字面量时执行此规则。
 
 ## 错误处理
 
@@ -19,3 +19,7 @@ Review 阶段执行的规则（实现阶段不加载）。来源：spec-1 code-r
 ## 并发与任务
 
 5. **可重试的任务必须幂等**：重试不得产生重复记录（依赖唯一索引兜底）或孤儿副作用（对象存储 key 必须确定性生成，重试复写同一对象）；任务状态变更前先持久化任务记录，插入失败不得把实体留在中间状态。
+
+## 仓库任务配置
+
+6. **tasks.json 的 shell 命令 flag 一律空格传值（`-c x`），不得用 `-c=x` 形式，也不得依赖引号存活**。PowerShell（5.x 与 7 实测一致）把裸 `-c=x` 在 `=` 处拆开，程序收到空 flag 值 + 裸位置参数；且 VSCode 经 `pwsh -Command` 裸 token 传输任务文本时会剥掉引号，引号包裹救不了（实抓 bug：`run: manager` 在 Windows 必然起不来）。CI 对此有 grep 检查；审查 .vscode 改动时同样核对（launch.json 的 args 是 dlv 直传数组、不经 shell，不受此限）。

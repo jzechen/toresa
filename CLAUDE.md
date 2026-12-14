@@ -18,7 +18,7 @@ Single-context layout: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain
 
 ### Development environment
 
-Test env requirements (Colima/`-p 1`/MinIO image), trap list (BSON tags, errcode mapping): `docs/development.md`.
+Dev/CI environment & container deps (macOS Colima, **Windows+Podman**, testcontainers env vars, archived MinIO image), env doctor (`go run ./cmd/envcheck`), trap list (BSON tags, errcode mapping): `docs/development.md`.
 
 ### External integrations
 

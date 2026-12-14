@@ -2,23 +2,33 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "env: doctor（环境自检）",
+      "type": "shell",
+      "command": "go run ./cmd/envcheck",
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
       "label": "deps: up（MongoDB+MinIO 自启动）",
       "type": "shell",
       "command": "docker compose up -d",
+      "windows": {"command": "podman compose up -d"},
       "options": {"cwd": "${workspaceFolder}"},
-      "problemMatcher": []
+      "problemMatcher": [],
+      "dependsOn": ["env: doctor（环境自检）"]
     },
     {
       "label": "deps: down",
       "type": "shell",
       "command": "docker compose down",
       "options": {"cwd": "${workspaceFolder}"},
+      "windows": {"command": "podman compose down"},
       "problemMatcher": []
     },
     {
       "label": "run: manager",
       "type": "shell",
-      "command": "go run ./cmd/manager/main.go -c=./cmd/manager/config.yaml --v=4",
+      "command": "go run ./cmd/manager/main.go -c ./cmd/manager/config.yaml --v 4",
       "options": {"cwd": "${workspaceFolder}"},
       "isBackground": true,
       "problemMatcher": [],
@@ -28,11 +38,23 @@
       "label": "test: MVP 全量（集成）",
       "type": "shell",
       "command": "go test -p 1 ./pkg/manager/config/ ./pkg/manager/generation/ ./pkg/manager/screening/ ./pkg/manager/storage/ ./pkg/manager/openverse/ ./pkg/manager/services/material/ ./pkg/manager/server/engine/gin/middleware/",
-      "options": {
-        "cwd": "${workspaceFolder}",
-        "env": {
-          "DOCKER_HOST": "unix:///Users/jzechen/.colima/default/docker.sock",
-          "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": "/var/run/docker.sock"
+      "options": {"cwd": "${workspaceFolder}"},
+      "windows": {
+        "options": {
+          "env": {
+            "DOCKER_HOST": "npipe:////./pipe/podman-machine-default",
+            "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": "/var/run/docker.sock",
+            "TESTCONTAINERS_PROVIDER": "podman",
+            "TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED": "true"
+          }
+        }
+      },
+      "osx": {
+        "options": {
+          "env": {
+            "DOCKER_HOST": "unix:///Users/jzechen/.colima/default/docker.sock",
+            "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": "/var/run/docker.sock"
+          }
         }
       },
       "group": {"kind": "test", "isDefault": true},

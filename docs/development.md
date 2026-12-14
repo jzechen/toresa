@@ -5,8 +5,11 @@
 ## 本地依赖自启动
 
 ```bash
+go run ./cmd/envcheck  # 环境自检：CLI/compose provider/归档镜像/服务健康，任一失败退出码 1
 docker compose up -d   # MongoDB(27017) + MinIO(9000/9001)，自动创建 toresa 桶
 ```
+
+自检失败时按各项提示修复（Windows/podman 的完整注意事项见下方专节）；`.vscode` 的 `deps: up` 任务已把自检挂为首环。
 
 连接参数与 `cmd/manager/config.yaml` 默认值一致。
 
@@ -27,6 +30,21 @@ go test -p 1 ./...
 **`-p 1` 必须带**：并行起多个测试容器会被资源受限的 Docker（如 Colima）OOM kill。
 
 **MinIO 测试镜像**：MinIO 社区版镜像已归档（dl.min.io 返回 410），拉取 `minio/minio:RELEASE.2024-01-16T16-07-38Z` 或更早的 RELEASE 版本；拉不到时可从 Go module proxy 交叉编译对应版本静态二进制自建镜像（`FROM scratch`）。
+
+### Windows + Podman
+
+不用 Docker Desktop，容器环境用 Podman（`podman machine` 跑着 hyperv 虚机）：
+
+- **compose provider**：`podman compose` 需要外部 provider，把 `docker-compose`（v2 独立二进制）放进 PATH（如 `C:\Users\<user>\bin\docker-compose.exe`）即可，`podman compose up -d` 会自动带上 Podman 的 Docker 兼容端点
+- **Docker 兼容端点与 testcontainers**：named pipe `\\.\pipe\podman-machine-default`，即 `DOCKER_HOST=npipe:////./pipe/podman-machine-default`。testcontainers 另需三个变量（`.vscode/` 的 windows 分支已配置）：
+  - `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock`：podman VM 内的真实 socket 路径，否则 ryuk 把 npipe 路径当容器内挂载点而报 mkdir 错
+  - `TESTCONTAINERS_PROVIDER=podman`：让 testcontainers 走 podman 分支（默认网络映射到 `podman`），否则 ryuk 请求 `bridge` 网络报 not found（podman CLI 也无法创建名为 bridge 的网络）
+  - `TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED=true`：rootless podman 机器的 SELinux 会拦 ryuk 对挂载 socket 的访问（`connect: permission denied`），需特权容器绕过
+- **从 Git Bash 手动跑测试注意**：MSYS 会把形如 `/var/run/docker.sock` 的环境变量值改写成 Windows 路径，命令前须加 `MSYS_NO_PATHCONV=1`（VSCode 任务/PowerShell 不受影响）
+- **PowerShell 下 `=` 风格 flag 注意**：PowerShell（5.1 与 7.x 实测一致）会把裸参数 `-c=./config.yaml` 在 `=` 处拆开，程序收到空 flag 值 + 一个裸位置参数（报 "does not take any arguments"）。且 VSCode 任务经 `pwsh -Command` 传输时会把命令里的引号剥掉，**引号包裹的修复方式无效**。故 tasks.json 的 `run: manager` 用空格形式 `-c ./cmd/manager/config.yaml --v 4`（pflag 原生支持，无 `=` 即无拆分点，全部 shell 免疫）。手动在 PowerShell 里跑时同样建议用空格形式；若用 `=` 形式必须加引号。仓库 `.vscode/settings.json` 已把 Windows 终端/任务默认 shell 钉到 PowerShell 7（`pwsh`，winget MSIX 安装）
+- **MinIO 镜像**：Docker Hub/quay 的 `minio/minio:RELEASE.2024-01-16T16-07-38Z` 已下架且穿透镜像源拉不到；从 GitHub release 下载官方静态二进制 `minio.linux-amd64.RELEASE.2024-01-16T16-07-38Z`（带 sha256sum 校验），`FROM scratch` 自建并 tag 成 `minio/minio:RELEASE.2024-01-16T16-07-38Z`，compose 与 testcontainers 即按原名复用、无需 override。注意 `COPY --chmod=0755`：podman 远端构建在 Windows 上会丢可执行位，漏了会报 `crun: ... not executable`
+- **mongo 镜像**：`mongo:7.0.0`（compose 用）与 `mongo:6`（material 集成测试用）Docker Hub 仍可正常拉取
+- **2C/2G 机器注意**：`-p 1` 必须带，理由同上节
 
 ## 环境依赖型测试的约定
 
