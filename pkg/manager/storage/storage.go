@@ -37,9 +37,9 @@ func NewClient(cfg *config.StorageConfig) (*Client, error) {
 	return &Client{mc: mc, bucket: cfg.Bucket}, nil
 }
 
-// EnsureBucket 确保素材桶存在；已存在时幂等。并发调用（多个改造任务同时
-// 开跑）时 check-then-create 的竞态会让后到者撞上 BucketAlreadyOwnedByYou，
-// 同样视为已存在。
+// EnsureBucket 确保素材桶存在；已存在时幂等。并发触发（规则 5）下
+// 两个 EnsureBucket 可能同时通过 exists 检查，后建者收到
+// BucketAlreadyOwnedByYou——按幂等成功处理，不作为失败。
 func (c *Client) EnsureBucket(ctx context.Context) error {
 	exists, err := c.mc.BucketExists(ctx, c.bucket)
 	if err != nil {
@@ -83,7 +83,8 @@ func (c *Client) Get(ctx context.Context, key string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Stat 查询对象大小（字节）；对象不存在时返回错误（可用 IsNoSuchKey 识别）。
+// Stat 返回对象大小（字节）；导出打包的体积上限校验用（真实对象大小，
+// 不按源素材尺寸估算）。
 func (c *Client) Stat(ctx context.Context, key string) (int64, error) {
 	info, err := c.mc.StatObject(ctx, c.bucket, key, minio.StatObjectOptions{})
 	if err != nil {
