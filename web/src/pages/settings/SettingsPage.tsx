@@ -16,6 +16,11 @@ import {
   putAgentSettings,
   putGenerationSettings,
 } from '../../api/settings'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 
 const PROFILE_TYPE_LABELS: Record<string, string> = {
   caption: '视觉理解（caption）',
@@ -49,26 +54,28 @@ export default function SettingsPage() {
 
   if (loading) {
     return (
-      <section className="admin-page">
-        <h2>密钥设置</h2>
-        <p className="dim">加载配置中…</p>
+      <section>
+        <h2 className="text-xl font-semibold">密钥设置</h2>
+        <p className="mt-3 text-sm text-muted-foreground">加载配置中…</p>
       </section>
     )
   }
   if (loadError || !gen || !agent) {
     return (
-      <section className="admin-page">
-        <h2>密钥设置</h2>
-        <p className="error-text">{loadError || '加载配置失败'}</p>
-        <button onClick={() => void reload()}>重试</button>
+      <section>
+        <h2 className="text-xl font-semibold">密钥设置</h2>
+        <p className="mt-3 text-sm text-destructive">{loadError || '加载配置失败'}</p>
+        <Button variant="outline" size="sm" className="mt-2" onClick={() => void reload()}>
+          重试
+        </Button>
       </section>
     )
   }
 
   return (
-    <section className="admin-page">
-      <h2>密钥设置</h2>
-      <p className="dim small">
+    <section>
+      <h2 className="text-xl font-semibold">密钥设置</h2>
+      <p className="mt-1 text-sm text-muted-foreground">
         配置保存在 MongoDB settings 集合并立即热生效（无需重启）；密钥只显示掩码（末 4 位），
         留空提交即保留旧值。
       </p>
@@ -111,115 +118,101 @@ function GenerationSection({ initial }: { initial: GenerationSettings }) {
   }
 
   return (
-    <form className="card form-card settings-block" onSubmit={submit}>
-      <h3>模型 Profile（generation）</h3>
-      {profiles.map((p, i) => (
-        <fieldset key={`${p.name}-${i}`} className="profile-fieldset">
-          <legend>
-            {p.name} <span className="tag">{PROFILE_TYPE_LABELS[p.type] ?? p.type}</span>
-          </legend>
-          <table className="forms">
-            <tbody>
-              <tr>
-                <td>端点</td>
-                <td>
-                  <input
+    <Card className="mt-4 max-w-xl">
+      <CardContent className="flex flex-col gap-4">
+        <form onSubmit={submit} className="flex flex-col gap-4">
+          <h3 className="text-sm font-semibold">模型 Profile（generation）</h3>
+          {profiles.map((p, i) => (
+            <fieldset
+              key={`${p.name}-${i}`}
+              className="rounded-lg border px-3 pt-1.5 pb-3"
+            >
+              <legend className="flex items-center gap-1.5 px-1.5 text-xs text-muted-foreground">
+                {p.name} <Badge variant="outline">{PROFILE_TYPE_LABELS[p.type] ?? p.type}</Badge>
+              </legend>
+              <div className="flex flex-col gap-2.5">
+                <FieldRow label="端点">
+                  <Input
                     value={p.baseURL}
                     placeholder="https://…/compatible-mode/v1"
                     onChange={(e) => updateProfile(i, { baseURL: e.target.value })}
                   />
-                </td>
-              </tr>
-              <tr>
-                <td>模型名</td>
-                <td>
-                  <input value={p.model} onChange={(e) => updateProfile(i, { model: e.target.value })} />
-                </td>
-              </tr>
-              <tr>
-                <td>Adapter</td>
-                <td>
-                  <input
+                </FieldRow>
+                <FieldRow label="模型名">
+                  <Input value={p.model} onChange={(e) => updateProfile(i, { model: e.target.value })} />
+                </FieldRow>
+                <FieldRow label="Adapter">
+                  <Input
                     value={p.adapter}
                     placeholder="留空 = OpenAI 兼容主干"
                     onChange={(e) => updateProfile(i, { adapter: e.target.value })}
                   />
-                </td>
-              </tr>
-              <tr>
-                <td>密钥</td>
-                <td>
-                  <input
+                </FieldRow>
+                <FieldRow label="密钥">
+                  <Input
                     type="password"
                     value={p.apiKey ?? ''}
                     placeholder={p.apiKeyMasked ? `已配置（${p.apiKeyMasked}），留空保留` : '未配置'}
                     onChange={(e) => updateProfile(i, { apiKey: e.target.value })}
                   />
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </fieldset>
-      ))}
+                </FieldRow>
+              </div>
+            </fieldset>
+          ))}
 
-      <h3>初筛参数（screening）</h3>
-      <table className="forms">
-        <tbody>
-          <tr>
-            <td>评分 profile</td>
-            <td>
-              <input
-                value={screening.profile}
-                placeholder="留空 = 初筛关闭"
-                onChange={(e) => {
-                  setSaved(false)
-                  setScreening((prev) => ({ ...prev, profile: e.target.value }))
-                }}
-              />
-            </td>
-          </tr>
-          <tr>
-            <td>美学阈值</td>
-            <td>
-              <input
+          <h3 className="text-sm font-semibold">初筛参数（screening）</h3>
+          <FieldRow label="评分 profile">
+            <Input
+              value={screening.profile}
+              placeholder="留空 = 初筛关闭"
+              onChange={(e) => {
+                setSaved(false)
+                setScreening((prev) => ({ ...prev, profile: e.target.value }))
+              }}
+            />
+          </FieldRow>
+          <FieldRow label="美学阈值">
+            <div className="flex items-center gap-2">
+              <Input
                 type="number"
                 step="0.1"
                 min={0}
+                className="max-w-32"
                 value={screening.aestheticThreshold}
                 onChange={(e) => {
                   setSaved(false)
                   setScreening((prev) => ({ ...prev, aestheticThreshold: Number(e.target.value) }))
                 }}
               />
-              <span className="form-hint">低于该值自动淘汰；0 = 不按分数淘汰</span>
-            </td>
-          </tr>
-          <tr>
-            <td>去重距离</td>
-            <td>
-              <input
+              <span className="text-xs text-muted-foreground">低于该值自动淘汰；0 = 不按分数淘汰</span>
+            </div>
+          </FieldRow>
+          <FieldRow label="去重距离">
+            <div className="flex items-center gap-2">
+              <Input
                 type="number"
                 min={0}
+                className="max-w-32"
                 value={screening.dedupDistance}
                 onChange={(e) => {
                   setSaved(false)
                   setScreening((prev) => ({ ...prev, dedupDistance: Number(e.target.value) }))
                 }}
               />
-              <span className="form-hint">感知指纹汉明距离 ≤ 该值判为雷同</span>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+              <span className="text-xs text-muted-foreground">感知指纹汉明距离 ≤ 该值判为雷同</span>
+            </div>
+          </FieldRow>
 
-      <div className="row">
-        <button className="pri" type="submit" disabled={saving}>
-          {saving ? '保存中…' : '保存 generation 配置'}
-        </button>
-        {saved && <span className="ok-text">已保存并热生效</span>}
-        {error && <span className="error-text">{error}</span>}
-      </div>
-    </form>
+          <div className="flex items-center gap-2">
+            <Button type="submit" disabled={saving}>
+              {saving ? '保存中…' : '保存 generation 配置'}
+            </Button>
+            {saved && <span className="text-sm text-emerald-600 dark:text-emerald-400">已保存并热生效</span>}
+            {error && <span className="text-sm text-destructive">{error}</span>}
+          </div>
+        </form>
+      </CardContent>
+    </Card>
   )
 }
 
@@ -259,67 +252,67 @@ function AgentSection({ initial }: { initial: AgentSettings }) {
   }
 
   return (
-    <form className="card form-card settings-block" onSubmit={submit}>
-      <h3>Agent 模型（agent）</h3>
-      <EndpointFields
-        title="主控端点"
-        endpoint={primary}
-        onChange={(patch) => {
-          setSaved(false)
-          setPrimary((prev) => ({ ...prev, ...patch }))
-        }}
-      />
-      <EndpointFields
-        title="后备端点"
-        endpoint={fallback}
-        onChange={(patch) => {
-          setSaved(false)
-          setFallback((prev) => ({ ...prev, ...patch }))
-        }}
-      />
-      <table className="forms">
-        <tbody>
-          <tr>
-            <td>工具轮数上限</td>
-            <td>
-              <input
+    <Card className="mt-4 max-w-xl">
+      <CardContent className="flex flex-col gap-4">
+        <form onSubmit={submit} className="flex flex-col gap-4">
+          <h3 className="text-sm font-semibold">Agent 模型（agent）</h3>
+          <EndpointFields
+            title="主控端点"
+            endpoint={primary}
+            onChange={(patch) => {
+              setSaved(false)
+              setPrimary((prev) => ({ ...prev, ...patch }))
+            }}
+          />
+          <EndpointFields
+            title="后备端点"
+            endpoint={fallback}
+            onChange={(patch) => {
+              setSaved(false)
+              setFallback((prev) => ({ ...prev, ...patch }))
+            }}
+          />
+          <FieldRow label="工具轮数上限">
+            <div className="flex items-center gap-2">
+              <Input
                 type="number"
                 min={1}
+                className="max-w-32"
                 value={maxToolRounds}
                 onChange={(e) => {
                   setSaved(false)
                   setMaxToolRounds(Number(e.target.value))
                 }}
               />
-              <span className="form-hint">单次请求 tool-call 循环上限（spec §8：默认 8）</span>
-            </td>
-          </tr>
-          <tr>
-            <td>改造批上限</td>
-            <td>
-              <input
+              <span className="text-xs text-muted-foreground">单次请求 tool-call 循环上限（spec §8：默认 8）</span>
+            </div>
+          </FieldRow>
+          <FieldRow label="改造批上限">
+            <div className="flex items-center gap-2">
+              <Input
                 type="number"
                 min={1}
+                className="max-w-32"
                 value={maxRefineSources}
                 onChange={(e) => {
                   setSaved(false)
                   setMaxRefineSources(Number(e.target.value))
                 }}
               />
-              <span className="form-hint">单轮触发改造的素材数上限（spec §8：默认 20）</span>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+              <span className="text-xs text-muted-foreground">单轮触发改造的素材数上限（spec §8：默认 20）</span>
+            </div>
+          </FieldRow>
 
-      <div className="row">
-        <button className="pri" type="submit" disabled={saving}>
-          {saving ? '保存中…' : '保存 agent 配置'}
-        </button>
-        {saved && <span className="ok-text">已保存并热生效</span>}
-        {error && <span className="error-text">{error}</span>}
-      </div>
-    </form>
+          <div className="flex items-center gap-2">
+            <Button type="submit" disabled={saving}>
+              {saving ? '保存中…' : '保存 agent 配置'}
+            </Button>
+            {saved && <span className="text-sm text-emerald-600 dark:text-emerald-400">已保存并热生效</span>}
+            {error && <span className="text-sm text-destructive">{error}</span>}
+          </div>
+        </form>
+      </CardContent>
+    </Card>
   )
 }
 
@@ -334,39 +327,38 @@ function EndpointFields({
   onChange: (patch: { baseURL?: string; apiKey?: string; model?: string }) => void
 }) {
   return (
-    <fieldset className="profile-fieldset">
-      <legend>{title}</legend>
-      <table className="forms">
-        <tbody>
-          <tr>
-            <td>端点</td>
-            <td>
-              <input
-                value={endpoint.baseURL}
-                placeholder="https://…/v1"
-                onChange={(e) => onChange({ baseURL: e.target.value })}
-              />
-            </td>
-          </tr>
-          <tr>
-            <td>模型名</td>
-            <td>
-              <input value={endpoint.model} onChange={(e) => onChange({ model: e.target.value })} />
-            </td>
-          </tr>
-          <tr>
-            <td>密钥</td>
-            <td>
-              <input
-                type="password"
-                value={endpoint.apiKey ?? ''}
-                placeholder={endpoint.apiKeyMasked ? `已配置（${endpoint.apiKeyMasked}），留空保留` : '未配置'}
-                onChange={(e) => onChange({ apiKey: e.target.value })}
-              />
-            </td>
-          </tr>
-        </tbody>
-      </table>
+    <fieldset className="rounded-lg border px-3 pt-1.5 pb-3">
+      <legend className="px-1.5 text-xs text-muted-foreground">{title}</legend>
+      <div className="flex flex-col gap-2.5">
+        <FieldRow label="端点">
+          <Input
+            value={endpoint.baseURL}
+            placeholder="https://…/v1"
+            onChange={(e) => onChange({ baseURL: e.target.value })}
+          />
+        </FieldRow>
+        <FieldRow label="模型名">
+          <Input value={endpoint.model} onChange={(e) => onChange({ model: e.target.value })} />
+        </FieldRow>
+        <FieldRow label="密钥">
+          <Input
+            type="password"
+            value={endpoint.apiKey ?? ''}
+            placeholder={endpoint.apiKeyMasked ? `已配置（${endpoint.apiKeyMasked}），留空保留` : '未配置'}
+            onChange={(e) => onChange({ apiKey: e.target.value })}
+          />
+        </FieldRow>
+      </div>
     </fieldset>
+  )
+}
+
+/** 表单一行：左标签（窄列、次要色）右控件，延续旧表单的信息结构 */
+function FieldRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="grid grid-cols-[84px_minmax(0,1fr)] items-center gap-2">
+      <Label className="whitespace-nowrap text-muted-foreground">{label}</Label>
+      <div className="min-w-0">{children}</div>
+    </div>
   )
 }
