@@ -6,21 +6,27 @@
  */
 
 // Package agent 实现 agent 域的 LLM loop（票 #37 / spec §7.5、§8）：
-// OpenAI 兼容协议客户端，主控 Primary 端点、后备 Fallback 端点请求级自动切换，
+// 基于 openai/openai-go v4 的 OpenAI 兼容协议客户端（选型见 ADR-0008），
+// 主控 Primary 端点、后备 Fallback 端点请求级自动切换，
 // 支持流式 delta 转发与整轮完成后单 delta 两种形态（实测结论留 T11 定夺）。
+// HTTP 调用、SSE 解析与流式 tool-call 按 index 聚合由 SDK（ChatCompletionAccumulator）
+// 承担，本包仅保留薄循环与领域类型（消息/工具）在 SDK 边界的互转。
 package agent
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
+	"net"
+	"net/url"
 	"strings"
 	"time"
+
+	openai "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/packages/param"
+	"github.com/openai/openai-go/v4/shared"
 
 	"github.com/jzechen/toresa/pkg/manager/config"
 	"github.com/jzechen/toresa/pkg/manager/contants"
@@ -124,156 +130,71 @@ func (l *Loop) round(ctx context.Context, ep config.AgentEndpoint, msgs []Messag
 }
 
 // roundWithTools 对单个端点执行一轮请求（可带工具声明），返回文本与工具调用。
+// 流式形态下由 SDK 逐段解码 SSE 并经 ChatCompletionAccumulator 聚合，
+// 文本增量按到达顺序转发；中途读失败时返回错误（此时增量已发出，
+// 不可重试，由上层直接报错——切换语义仅覆盖出流前的失败）。
 func (l *Loop) roundWithTools(ctx context.Context, ep config.AgentEndpoint, msgs []Message, tools []ToolDef, onDelta func(string)) (string, []ToolCall, error) {
-	body := chatRequest{
-		Model:    ep.Model,
-		Messages: msgs,
-		Stream:   l.stream,
-		Tools:    tools,
-	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return "", nil, fmt.Errorf("marshal chat request failed with %w", err)
+	if ep.BaseURL == "" {
+		return "", nil, errors.New("agent endpoint base URL is empty")
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep.BaseURL+"/chat/completions", bytes.NewReader(raw))
-	if err != nil {
-		return "", nil, err
+	params := openai.ChatCompletionNewParams{
+		Model:    ep.Model,
+		Messages: toParamMessages(msgs),
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if ep.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+ep.APIKey)
+	if len(tools) > 0 {
+		params.Tools = toParamTools(tools)
 	}
 
 	timeout := l.timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	client := &http.Client{Timeout: timeout}
+	opts := []option.RequestOption{
+		option.WithBaseURL(ep.BaseURL),
+		// 请求级超时（平移自 http.Client.Timeout 语义）：覆盖请求与流式响应全程
+		option.WithRequestTimeout(timeout),
+		// 关闭 SDK 内建重试（默认 2 次）：单端点内不重试，故障语义由
+		// 主备切换承担（重试会放大 429/超时的恢复等待且改变切换语义）
+		option.WithMaxRetries(0),
+	}
+	if ep.APIKey != "" {
+		opts = append(opts, option.WithAPIKey(ep.APIKey))
+	}
+	if isLoopbackHTTP(ep.BaseURL) {
+		// SDK 安全守卫：带凭证的明文 HTTP 仅允许 loopback（httptest 假服务、本地调试）
+		opts = append(opts, option.WithUnsafeAllowHTTP())
+	}
+	client := openai.NewClient(opts...)
 
 	klog.V(4).InfoS("agent chat request", "baseURL", ep.BaseURL, "model", ep.Model, "stream", l.stream, "tools", len(tools))
-	rsp, err := client.Do(req)
+
+	if l.stream {
+		return roundStream(ctx, client, params, onDelta)
+	}
+
+	rsp, err := client.Chat.Completions.New(ctx, params)
 	if err != nil {
 		return "", nil, fmt.Errorf("chat request failed with %w", err)
 	}
-	defer rsp.Body.Close()
-
-	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
-		data, _ := io.ReadAll(io.LimitReader(rsp.Body, 512))
-		return "", nil, fmt.Errorf("chat endpoint returned %d: %s", rsp.StatusCode, data)
-	}
-
-	if l.stream {
-		return l.consumeStream(rsp.Body, onDelta)
-	}
-	return consumeNonStream(rsp.Body, onDelta)
-}
-
-// chatRequest/chatResponse 仅覆盖 OpenAI Chat Completions 的最小子集。
-type chatRequest struct {
-	Model    string    `json:"model"`
-	Messages []Message `json:"messages"`
-	Stream   bool      `json:"stream"`
-	// Tools 工具声明（无工具轮为 nil，省略字段）
-	Tools []ToolDef `json:"tools,omitempty"`
-}
-
-type chatResponse struct {
-	Choices []struct {
-		Message struct {
-			Content   string     `json:"content"`
-			ToolCalls []ToolCall `json:"tool_calls"`
-		} `json:"message"`
-	} `json:"choices"`
-}
-
-// consumeNonStream 解析整段响应并以单 delta 回调（降级形态）。
-// 文本与工具调用可并存（模型边复述边调工具，spec §8 硬边界③）。
-func consumeNonStream(r io.Reader, onDelta func(string)) (string, []ToolCall, error) {
-	var rsp chatResponse
-	if err := json.NewDecoder(r).Decode(&rsp); err != nil {
-		return "", nil, fmt.Errorf("decode chat response failed with %w", err)
-	}
 	if len(rsp.Choices) == 0 {
-		return "", nil, fmt.Errorf("chat response has no choices")
+		return "", nil, errors.New("chat response has no choices")
 	}
 	msg := rsp.Choices[0].Message
 	if onDelta != nil && msg.Content != "" {
 		onDelta(msg.Content)
 	}
-	return msg.Content, msg.ToolCalls, nil
+	return msg.Content, toolCallsFromSDK(msg.ToolCalls), nil
 }
 
-// streamChunk OpenAI 兼容流式响应的每个 data 块：
-// choices[0].delta.content 为文本增量，delta.tool_calls 为工具调用增量
-// （arguments 可能分片到达，按 index 聚合）。
-type streamChunk struct {
-	Choices []struct {
-		Delta struct {
-			Content   string          `json:"content"`
-			ToolCalls []streamToolDlt `json:"tool_calls"`
-		} `json:"delta"`
-	} `json:"choices"`
-}
-
-// streamToolDlt 流式工具调用增量：首片带 id/name，后续片只带 arguments 分片，
-// 以 index 标识属于哪个调用。
-type streamToolDlt struct {
-	Index    int    `json:"index"`
-	ID       string `json:"id"`
-	Type     string `json:"type"`
-	Function struct {
-		Name      string `json:"name"`
-		Arguments string `json:"arguments"`
-	} `json:"function"`
-}
-
-// streamToolAcc 流式工具调用聚合器（按 index 聚合分片）。
-type streamToolAcc struct {
-	order []int
-	byIdx map[int]*ToolCall
-}
-
-func newStreamToolAcc() *streamToolAcc {
-	return &streamToolAcc{byIdx: make(map[int]*ToolCall)}
-}
-
-func (a *streamToolAcc) add(d streamToolDlt) {
-	tc, ok := a.byIdx[d.Index]
-	if !ok {
-		tc = &ToolCall{ID: d.ID, Type: d.Type}
-		if tc.Type == "" {
-			tc.Type = "function"
-		}
-		a.byIdx[d.Index] = tc
-		a.order = append(a.order, d.Index)
-	}
-	if d.ID != "" {
-		tc.ID = d.ID
-	}
-	if d.Function.Name != "" {
-		tc.Function.Name = d.Function.Name
-	}
-	tc.Function.Arguments += d.Function.Arguments
-}
-
-func (a *streamToolAcc) calls() []ToolCall {
-	out := make([]ToolCall, 0, len(a.order))
-	for _, idx := range a.order {
-		out = append(out, *a.byIdx[idx])
-	}
-	return out
-}
-
-// consumeStream 逐段解析流式响应（SSE：`data: {json}` 行，`data: [DONE]` 结束）：
-// 文本增量按到达顺序转发；工具调用增量按 index 聚合为完整 ToolCall。
-// 中途读失败时返回错误（此时增量已发出，不可重试，由上层直接报错——
-// 切换语义仅覆盖出流前的失败）。
-func (l *Loop) consumeStream(r io.Reader, onDelta func(string)) (string, []ToolCall, error) {
-	var full strings.Builder
-	acc := newStreamToolAcc()
-	// emitted 记录是否已向上层转发过增量：此后任何失败都不可再切后备
-	// （重跑会重复输出），错误以 errDeltaEmitted 哨兵包裹上报。
+// roundStream 流式形态：SDK 逐段解码 SSE（`data: {json}` / `data: [DONE]`），
+// ChatCompletionAccumulator 聚合增量（含 tool-call 按 index 聚合），
+// 文本增量按到达顺序转发给 onDelta。
+// emitted 记录是否已向上层转发过增量：此后任何失败都不可再切后备
+// （重跑会重复输出），错误以 errDeltaEmitted 哨兵包裹上报。
+func roundStream(ctx context.Context, client openai.Client, params openai.ChatCompletionNewParams, onDelta func(string)) (string, []ToolCall, error) {
+	stream := client.Chat.Completions.NewStreaming(ctx, params)
+	var acc openai.ChatCompletionAccumulator
 	emitted := false
 	streamErr := func(err error) error {
 		if emitted {
@@ -281,39 +202,142 @@ func (l *Loop) consumeStream(r io.Reader, onDelta func(string)) (string, []ToolC
 		}
 		return err
 	}
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if payload == "[DONE]" {
-			break
-		}
-
-		var chunk streamChunk
-		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
-			return "", nil, streamErr(fmt.Errorf("decode stream chunk failed with %w", err))
-		}
-		if len(chunk.Choices) == 0 {
-			continue
-		}
-		delta := chunk.Choices[0].Delta
-		if delta.Content != "" {
-			full.WriteString(delta.Content)
-			if onDelta != nil {
+	for stream.Next() {
+		chunk := stream.Current()
+		if len(chunk.Choices) > 0 && onDelta != nil {
+			if content := chunk.Choices[0].Delta.Content; content != "" {
 				emitted = true
-				onDelta(delta.Content)
+				onDelta(content)
 			}
 		}
-		for _, d := range delta.ToolCalls {
-			acc.add(d)
-		}
+		acc.AddChunk(chunk)
 	}
-	if err := scanner.Err(); err != nil {
+	if err := stream.Err(); err != nil {
 		return "", nil, streamErr(fmt.Errorf("read stream failed with %w", err))
 	}
-	return full.String(), acc.calls(), nil
+	// 空流（如仅 [DONE]，无任何 chunk）：与手写版行为平价，返回空文本而非报错
+	if len(acc.Choices) == 0 {
+		return "", nil, nil
+	}
+	msg := acc.Choices[0].Message
+	return msg.Content, toolCallsFromSDK(msg.ToolCalls), nil
+}
+
+// isLoopbackHTTP 端点是否为明文 HTTP 的 loopback 地址
+// （与 SDK WithUnsafeAllowHTTP 的放行条件一致：localhost 或回环 IP）。
+func isLoopbackHTTP(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	if strings.EqualFold(u.Hostname(), "localhost") {
+		return true
+	}
+	ip := net.ParseIP(u.Hostname())
+	return ip != nil && ip.IsLoopback()
+}
+
+// toParamMessages 领域消息序列 → SDK 消息参数（system/user/assistant/tool）。
+func toParamMessages(msgs []Message) []openai.ChatCompletionMessageParamUnion {
+	out := make([]openai.ChatCompletionMessageParamUnion, 0, len(msgs))
+	for _, m := range msgs {
+		switch m.Role {
+		case "system":
+			out = append(out, openai.ChatCompletionMessageParamUnion{
+				OfSystem: &openai.ChatCompletionSystemMessageParam{
+					Content: openai.ChatCompletionSystemMessageParamContentUnion{OfString: param.NewOpt(m.Content)},
+				},
+			})
+		case "user":
+			out = append(out, openai.ChatCompletionMessageParamUnion{
+				OfUser: &openai.ChatCompletionUserMessageParam{
+					Content: openai.ChatCompletionUserMessageParamContentUnion{OfString: param.NewOpt(m.Content)},
+				},
+			})
+		case "assistant":
+			am := openai.ChatCompletionAssistantMessageParam{}
+			if m.Content != "" {
+				am.Content.OfString = param.NewOpt(m.Content)
+			}
+			for _, tc := range m.ToolCalls {
+				am.ToolCalls = append(am.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{
+					OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
+						ID: tc.ID,
+						Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
+							Name:      tc.Function.Name,
+							Arguments: tc.Function.Arguments,
+						},
+					},
+				})
+			}
+			out = append(out, openai.ChatCompletionMessageParamUnion{OfAssistant: &am})
+		case RoleTool:
+			out = append(out, openai.ChatCompletionMessageParamUnion{
+				OfTool: &openai.ChatCompletionToolMessageParam{
+					Content:    openai.ChatCompletionToolMessageParamContentUnion{OfString: param.NewOpt(m.Content)},
+					ToolCallID: m.ToolCallID,
+				},
+			})
+		default:
+			// 未知角色按 user 透传（协议层不感知业务角色）
+			out = append(out, openai.ChatCompletionMessageParamUnion{
+				OfUser: &openai.ChatCompletionUserMessageParam{
+					Content: openai.ChatCompletionUserMessageParamContentUnion{OfString: param.NewOpt(m.Content)},
+				},
+			})
+		}
+	}
+	return out
+}
+
+// toParamTools 领域工具声明 → SDK 工具参数（function 类型）。
+func toParamTools(tools []ToolDef) []openai.ChatCompletionToolUnionParam {
+	out := make([]openai.ChatCompletionToolUnionParam, 0, len(tools))
+	for _, t := range tools {
+		fd := shared.FunctionDefinitionParam{
+			Name: t.Function.Name,
+			// Parameters 为 JSON Schema：原始 JSON 反序列化为通用 map 交给 SDK
+			Parameters:  jsonToFunctionParameters(t.Function.Parameters),
+			Description: param.NewOpt(t.Function.Description),
+		}
+		out = append(out, openai.ChatCompletionToolUnionParam{
+			OfFunction: &openai.ChatCompletionFunctionToolParam{Function: fd},
+		})
+	}
+	return out
+}
+
+// jsonToFunctionParameters JSON Schema 原始文本 → SDK 参数 map（非法输入按空参数）。
+func jsonToFunctionParameters(raw json.RawMessage) shared.FunctionParameters {
+	if len(raw) == 0 {
+		return nil
+	}
+	m := map[string]any{}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil
+	}
+	return m
+}
+
+// toolCallsFromSDK SDK 工具调用（union 变体）→ 领域 ToolCall。
+// custom 工具非本域声明（协议层只声明 function 工具），防御性跳过。
+func toolCallsFromSDK(tcs []openai.ChatCompletionMessageToolCallUnion) []ToolCall {
+	if len(tcs) == 0 {
+		return nil
+	}
+	out := make([]ToolCall, 0, len(tcs))
+	for _, tc := range tcs {
+		if tc.Type == "custom" {
+			continue
+		}
+		out = append(out, ToolCall{
+			ID:   tc.ID,
+			Type: "function",
+			Function: ToolFunc{
+				Name:      tc.Function.Name,
+				Arguments: tc.Function.Arguments,
+			},
+		})
+	}
+	return out
 }
