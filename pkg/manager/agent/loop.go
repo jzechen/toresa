@@ -18,9 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
-	"strings"
+	"net/http"
 	"time"
 
 	openai "github.com/openai/openai-go/v4"
@@ -158,12 +156,13 @@ func (l *Loop) roundWithTools(ctx context.Context, ep config.AgentEndpoint, msgs
 		// 主备切换承担（重试会放大 429/超时的恢复等待且改变切换语义）
 		option.WithMaxRetries(0),
 	}
+	// 凭证注入下沉到自定义 Doer（ADR-0008 改判，2026-12-14 需求方决定放行任意
+	// 明文 HTTP）：SDK 的凭证守卫对带凭证请求强制 HTTPS，WithUnsafeAllowHTTP
+	// 也只放行 loopback 且无公开选项可放宽；守卫仅拦"带凭证"请求，故不走
+	// WithAPIKey，改由 Doer 在守卫下层注入 Authorization 头——SDK 视角是无
+	// 凭证请求，守卫整体跳过，明文 HTTP 与 HTTPS 端点均可直连。
 	if ep.APIKey != "" {
-		opts = append(opts, option.WithAPIKey(ep.APIKey))
-	}
-	if isLoopbackHTTP(ep.BaseURL) {
-		// SDK 安全守卫：带凭证的明文 HTTP 仅允许 loopback（httptest 假服务、本地调试）
-		opts = append(opts, option.WithUnsafeAllowHTTP())
+		opts = append(opts, option.WithHTTPClient(bearerDoer(ep.APIKey)))
 	}
 	client := openai.NewClient(opts...)
 
@@ -227,18 +226,16 @@ func roundStream(ctx context.Context, client openai.Client, params openai.ChatCo
 	return msg.Content, toolCallsFromSDK(msg.ToolCalls), nil
 }
 
-// isLoopbackHTTP 端点是否为明文 HTTP 的 loopback 地址
-// （与 SDK WithUnsafeAllowHTTP 的放行条件一致：localhost 或回环 IP）。
-func isLoopbackHTTP(baseURL string) bool {
-	u, err := url.Parse(baseURL)
-	if err != nil || u.Scheme != "http" {
-		return false
-	}
-	if strings.EqualFold(u.Hostname(), "localhost") {
-		return true
-	}
-	ip := net.ParseIP(u.Hostname())
-	return ip != nil && ip.IsLoopback()
+// bearerDoer SDK 自定义 Doer：在 SDK 凭证守卫下层为每个请求注入
+// `Authorization: Bearer <key>`（见 round 选项处的改判说明）。实现 SDK 的
+// option.HTTPClient 接口（仅需 Do）；SDK 检查凭证时该请求尚未带
+// Authorization，守卫不生效。
+type bearerDoer string
+
+func (d bearerDoer) Do(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("Authorization", "Bearer "+string(d))
+	return http.DefaultClient.Do(req)
 }
 
 // toParamMessages 领域消息序列 → SDK 消息参数（system/user/assistant/tool）。
