@@ -797,3 +797,74 @@ select {
 .pub-kv dd {
   margin: 0;
 }
+
+/* ---- agent 确认卡与勾选带入（票 #38）---- */
+.agent-confirm {
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--acc);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  white-space: normal;
+}
+.agent-confirm.done {
+  border-left-color: var(--line);
+  opacity: 0.75;
+}
+.agent-confirm p {
+  margin: 0;
+  font-size: 13px;
+}
+.agent-confirm details pre {
+  margin: 4px 0 0;
+  font-size: 11px;
+  max-height: 180px;
+  overflow: auto;
+  background: var(--bg);
+  padding: 6px;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.agent-confirm .row {
+  gap: 8px;
+}
+.agent-selection {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px dashed var(--line);
+  font-size: 13px;
+}
+.agent-selection-titles {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 已上架网格勾选（发给 agent） */
+.pub-cell-wrap {
+  position: relative;
+  border-radius: 8px;
+}
+.pub-cell-wrap.picked .pub-cell {
+  outline: 2px solid var(--acc);
+  border-radius: 8px;
+}
+.pub-pick {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 2;
+  background: rgba(255, 255, 255, 0.9);
+  border-radius: 4px;
+  padding: 2px 4px;
+  line-height: 1;
+  cursor: pointer;
+}

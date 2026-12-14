@@ -24,6 +24,9 @@ const (
 	Forbidden                      // forbidden
 	TooManyRequests                // too many requests
 
+	// agent 确认卡（spec §8：confirmID 10 分钟有效期）
+	ConfirmExpired // 确认已过期（有效期 10 分钟），请重新发起
+
 	// TODO: add error code here
 )
 

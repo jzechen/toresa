@@ -210,14 +210,26 @@ const (
 	AgentRoleSystem    = "system"
 	AgentRoleUser      = "user"
 	AgentRoleAssistant = "assistant"
+	AgentRoleTool      = "tool"
 )
 
+// AgentToolCall 内嵌在 assistant 消息里的工具调用请求（OpenAI 兼容协议子集）。
+type AgentToolCall struct {
+	ID        string `bson:"id"`
+	Name      string `bson:"name"`
+	Arguments string `bson:"arguments"` // JSON 字符串（协议如此）
+}
+
 // AgentChatMessage agent 会话内嵌消息（spec §8：单会话单文档内嵌，不单独成集合）。
+// 工具协议消息（role=tool / 携带 tool_calls 的 assistant）同样入库保全过程，
+// 对外历史（GET /messages）过滤后只呈现 user/assistant 可读文本。
 type AgentChatMessage struct {
-	Id_       string    `bson:"_id"` // 消息级 ID（SSE done 帧 messageID 取此值）
-	Role      string    `bson:"role"`
-	Content   string    `bson:"content"`
-	CreatedAt time.Time `bson:"created_at"`
+	Id_        string          `bson:"_id"` // 消息级 ID（SSE done 帧 messageID 取此值）
+	Role       string          `bson:"role"`
+	Content    string          `bson:"content"`
+	ToolCalls  []AgentToolCall `bson:"tool_calls,omitempty"`
+	ToolCallID string          `bson:"tool_call_id,omitempty"`
+	CreatedAt  time.Time       `bson:"created_at"`
 }
 
 // AgentChat agent 会话：会话元信息 + 内嵌全部消息。库内保留全量，
@@ -228,4 +240,31 @@ type AgentChat struct {
 	Messages  []AgentChatMessage `bson:"messages"`
 	CreatedAt time.Time          `bson:"created_at"`
 	UpdatedAt time.Time          `bson:"updated_at"`
+}
+
+// agent 确认卡状态
+const (
+	AgentConfirmPending = "pending" // 待确认（唯一可被 confirm/cancel 的状态）
+	AgentConfirmDone    = "done"    // 已终态（确认执行或取消）
+)
+
+// AgentConfirm 待确认的写工具调用（确认卡，spec §8）：暂停时的对话快照
+// 一并入库，确认后续跑不依赖内存状态；expires_at 到期未处理即作废
+// （Mongo TTL 兜底清理 + 解析时显式校验双保险）。
+type AgentConfirm struct {
+	Id_       string             `bson:"_id"` // confirmID
+	ChatID    string             `bson:"chat_id"`
+	Tool      string             `bson:"tool"`
+	Args      string             `bson:"args"`       // 原始 JSON 参数
+	Summary   string             `bson:"summary"`    // 确认卡参数摘要
+	CallID    string             `bson:"call_id"`    // 暂停处 tool_call 的协议 ID
+	Messages  []AgentChatMessage `bson:"messages"`   // 暂停时完整对话（含系统提示词）
+	ToolNames []string           `bson:"tool_names"` // 暂停时工具集名（续跑需同一声明）
+	// 护栏计数（本轮已确认发起的采集任务数 / 改造批数）
+	CollectsUsed int       `bson:"collects_used"`
+	RefinesUsed  int       `bson:"refines_used"`
+	RoundsUsed   int       `bson:"rounds_used"` // 暂停前已用 tool-call 轮数
+	Status       string    `bson:"status"`
+	CreatedAt    time.Time `bson:"created_at"`
+	ExpiresAt    time.Time `bson:"expires_at"`
 }

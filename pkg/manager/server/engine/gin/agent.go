@@ -8,6 +8,7 @@
 package gin
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -19,7 +20,7 @@ import (
 )
 
 // agent 域 gin handler（spec §7.5）：会话管理为普通 JSON 端点；
-// 发送消息为 POST SSE 流（不能用 EventSource，前端以 fetch 流式读取）。
+// 发送消息与确认卡为 POST SSE 流（不能用 EventSource，前端以 fetch 流式读取）。
 
 func (g *Engine) createAgentChat(ctx *gin.Context) {
 	klog.V(4).InfoS("agent/createChat")
@@ -61,7 +62,33 @@ func (g *Engine) sendAgentMessage(ctx *gin.Context) {
 	}
 
 	klog.V(4).InfoS("agent/messages", "chatID", req.ChatID)
+	startAgentSSE(ctx, "agent/messages", req.ChatID, g.services.AppendAgentMessage, &req)
+}
 
+// confirmAgentMessage POST /agent/chats/:chatID/confirms SSE：
+// 确认 → 执行写工具 → 结果回灌续跑；取消 → 收尾不执行。
+// 确认卡不存在/已处理/过期为流开始前失败，走统一 JSON 错误壳。
+func (g *Engine) confirmAgentMessage(ctx *gin.Context) {
+	req := dto.ConfirmAgentReq{}
+	err := ctx.ShouldBindJSON(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "agent/confirms", "validate", err)
+	req.ChatID = ctx.Param("chatID")
+	if len(req.ChatID) != 24 {
+		response.CheckError(ctx, http.StatusBadRequest, "agent/confirms", "validate",
+			fmt.Errorf("chatID must be a 24-char object id"))
+	}
+
+	klog.V(4).InfoS("agent/confirms", "chatID", req.ChatID, "confirmID", req.ConfirmID, "action", req.Action)
+	startAgentSSE(ctx, "agent/confirms", req.ChatID, g.services.ResolveConfirm, &req)
+}
+
+// startAgentSSE SSE 端点公共骨架：首帧前失败走 JSON 错误壳，首帧后走 error 帧。
+func startAgentSSE[P any](
+	ctx *gin.Context,
+	module, chatID string,
+	run func(ctx context.Context, req *P, emit func(*dto.AgentEvent)) error,
+	req *P,
+) {
 	started := false
 	emit := func(ev *dto.AgentEvent) {
 		if !started {
@@ -74,13 +101,13 @@ func (g *Engine) sendAgentMessage(ctx *gin.Context) {
 		writeSSEFrame(ctx, ev)
 	}
 
-	if err := g.services.AppendAgentMessage(ctx.Request.Context(), &req, emit); err != nil {
+	if err := run(ctx.Request.Context(), req, emit); err != nil {
 		if !started {
-			// 流尚未开始（会话不存在/落库失败）：统一错误壳（由 ErrorHandler 映射状态码）
-			response.JsonResponse(ctx, "agent/messages", nil, err)
+			// 流尚未开始（会话/确认卡不存在、过期等）：统一错误壳（由 ErrorHandler 映射状态码）
+			response.JsonResponse(ctx, module, nil, err)
 			return
 		}
-		klog.Errorf("agent message round ended with error after stream started: %v", err)
+		klog.Errorf("%s round ended with error after stream started: %v", module, err)
 	}
 }
 
@@ -90,6 +117,10 @@ func writeSSEFrame(ctx *gin.Context, ev *dto.AgentEvent) {
 	switch ev.Type {
 	case dto.AgentEventDelta:
 		data = map[string]string{"text": ev.Text}
+	case dto.AgentEventPendingConfirm:
+		data = map[string]interface{}{
+			"confirmID": ev.ConfirmID, "tool": ev.Tool, "args": ev.Args, "summary": ev.Summary,
+		}
 	case dto.AgentEventDone:
 		data = map[string]interface{}{"actions": ev.Actions, "messageID": ev.MessageID}
 	case dto.AgentEventError:

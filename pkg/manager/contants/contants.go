@@ -46,6 +46,9 @@ const (
 
 	// AgentSummaryRunes 会话列表摘要的最大字符数（取首条用户消息截断）
 	AgentSummaryRunes = 50
+
+	// AgentConfirmTTL 确认卡有效期（spec §8：confirmID 10 分钟，过期拒绝）
+	AgentConfirmTTL = 10 * time.Minute
 )
 
 // DefaultOpenverseLicenses 默认许可范围（slice 无法作为 const）

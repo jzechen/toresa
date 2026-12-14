@@ -4,12 +4,14 @@
  * 时间/评分排序 + 分页；点开单张查看大图、Caption、署名与生成参数。
  */
 import { useCallback, useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   BrowseAssetsRsp,
   PublishedAsset,
   assetFileURL,
   browseAssets,
 } from '../../api/assets'
+import { AgentSelectionItem, setAgentSelection } from '../../state/agentSelection'
 
 /** Openverse 许可代码（与采集页一致） */
 const LICENSE_OPTIONS: Array<{ code: string; label: string }> = [
@@ -38,6 +40,9 @@ export default function PublishedGridPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [selected, setSelected] = useState<PublishedAsset | null>(null)
+  // 勾选（发给 agent 带入上下文，票 #38）：与单张详情（selected）互不干扰
+  const [picked, setPicked] = useState<Set<string>>(new Set())
+  const navigate = useNavigate()
 
   const licenseParam = licenses.join(',')
 
@@ -83,6 +88,25 @@ export default function PublishedGridPage() {
   const total = rsp?.total ?? 0
   const assets = rsp?.assets ?? []
 
+  const togglePick = (assetID: string) => {
+    setPicked((prev) => {
+      const next = new Set(prev)
+      if (next.has(assetID)) next.delete(assetID)
+      else next.add(assetID)
+      return next
+    })
+  }
+
+  /** 勾选素材发给 agent（票 #38）：selection 随消息带入对话上下文 */
+  const sendToAgent = () => {
+    if (picked.size === 0) return
+    const items: AgentSelectionItem[] = assets
+      .filter((a) => picked.has(a.assetID))
+      .map((a) => ({ id: a.assetID, title: a.caption || a.prompt, prompt: a.prompt }))
+    setAgentSelection({ sources: [], assets: items })
+    navigate('/agent')
+  }
+
   return (
     <div className="page page-wide">
       <h2>已上架素材</h2>
@@ -117,6 +141,9 @@ export default function PublishedGridPage() {
           </select>
           <span className="spacer" />
           <span className="dim small">共 {total} 件</span>
+          <button onClick={sendToAgent} disabled={picked.size === 0} data-testid="send-to-agent">
+            发给 agent（{picked.size}）
+          </button>
         </div>
         <div className="row filter-row license-row">
           <label className="dim small">许可</label>
@@ -136,13 +163,23 @@ export default function PublishedGridPage() {
 
       <div className="pub-grid" data-testid="published-grid">
         {assets.map((a) => (
-          <button key={a.assetID} type="button" className="pub-cell" onClick={() => setSelected(a)} title={a.caption || a.prompt}>
-            <img src={assetFileURL(a.assetID)} alt={a.caption || a.prompt} loading="lazy" />
-            <div className="pub-cell-meta">
-              <span className="dim small">{a.license.toUpperCase()}</span>
-              {typeof a.score === 'number' && <span className="dim small">★ {a.score.toFixed(1)}</span>}
-            </div>
-          </button>
+          <div key={a.assetID} className={`pub-cell-wrap${picked.has(a.assetID) ? ' picked' : ''}`}>
+            <label className="pub-pick">
+              <input
+                type="checkbox"
+                checked={picked.has(a.assetID)}
+                onChange={() => togglePick(a.assetID)}
+                aria-label={`勾选 ${a.caption || a.prompt}`}
+              />
+            </label>
+            <button type="button" className="pub-cell" onClick={() => setSelected(a)} title={a.caption || a.prompt}>
+              <img src={assetFileURL(a.assetID)} alt={a.caption || a.prompt} loading="lazy" />
+              <div className="pub-cell-meta">
+                <span className="dim small">{a.license.toUpperCase()}</span>
+                {typeof a.score === 'number' && <span className="dim small">★ {a.score.toFixed(1)}</span>}
+              </div>
+            </button>
+          </div>
         ))}
       </div>
 

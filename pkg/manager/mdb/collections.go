@@ -22,4 +22,7 @@ const (
 	SettingsCollection = "settings"
 	// AgentChatCollection agent 会话集合（spec §8）：单会话单文档内嵌消息
 	AgentChatCollection = "agent_chats"
+	// AgentConfirmCollection agent 确认卡集合（spec §8）：待确认写工具调用
+	// 与暂停时对话快照；过期满 10 分钟（TTL 索引兜底清理）
+	AgentConfirmCollection = "agent_confirms"
 )

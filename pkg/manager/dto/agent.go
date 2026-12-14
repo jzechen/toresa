@@ -7,7 +7,10 @@
 
 package dto
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // agent 域 DTO（spec §7.5）：会话管理、消息历史与 SSE 帧载荷。
 // 业务端匿名（ADR-0006），会话不挂用户身份。
@@ -84,18 +87,20 @@ type ChatMessagesRsp struct {
 
 // SSE 帧类型（spec §7.5）
 const (
-	AgentEventDelta = "delta"
-	AgentEventDone  = "done"
-	AgentEventError = "error"
+	AgentEventDelta          = "delta"
+	AgentEventPendingConfirm = "pending_confirm"
+	AgentEventDone           = "done"
+	AgentEventError          = "error"
 )
 
 // AgentEvent SSE 帧载荷：gin 层按 Type 选择 `event:` 行并序列化 Data 字段。
-// delta → {text}；done → {actions, messageID}；error → {code, msg}。
+// delta → {text}；pending_confirm → {confirmID, tool, args, summary}；
+// done → {actions, messageID}；error → {code, msg}。
 type AgentEvent struct {
 	Type string `json:"-"`
 	// Text delta 帧的增量文本（可能一次性整轮）
 	Text string `json:"text,omitempty"`
-	// Actions done 帧的操作列表（本票无工具，恒为空数组）
+	// Actions done 帧的操作列表（无终审类操作，恒为空数组）
 	Actions []interface{} `json:"actions"`
 	// MessageID done 帧的助手消息 ID
 	MessageID string `json:"messageID,omitempty"`
@@ -103,4 +108,25 @@ type AgentEvent struct {
 	Code int `json:"code,omitempty"`
 	// Msg error 帧的错误说明
 	Msg string `json:"msg,omitempty"`
+
+	// ConfirmID pending_confirm 帧的确认卡 ID（10 分钟有效）
+	ConfirmID string `json:"confirmID,omitempty"`
+	// Tool pending_confirm 帧的写工具名
+	Tool string `json:"tool,omitempty"`
+	// Args pending_confirm 帧的工具参数（原始 JSON 对象）
+	Args json.RawMessage `json:"args,omitempty"`
+	// Summary pending_confirm 帧的参数摘要（确认卡正文）
+	Summary string `json:"summary,omitempty"`
+}
+
+// ConfirmAgentReq POST /agent/chats/:chatID/confirms 的请求：
+// 确认执行或取消 pending_confirm 帧（spec §7.5）。
+// ChatID 由 gin 层从 URI 参数取（同 SendAgentMessageReq 的注释）。
+type ConfirmAgentReq struct {
+	// ChatID URI 参数（24 位 ObjectID hex）
+	ChatID string
+	// ConfirmID 待确认卡 ID
+	ConfirmID string `json:"confirmID" binding:"required,max=64"`
+	// Action confirm（执行写工具并续跑）| cancel（收尾不执行）
+	Action string `json:"action" binding:"required,oneof=confirm cancel"`
 }

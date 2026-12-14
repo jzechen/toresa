@@ -27,13 +27,15 @@ type Handler struct {
 	Agent    *agentdomain.Handler
 }
 
-// NewHandler 构造聚合服务。
+// NewHandler 构造聚合服务。agent 工具经 material 子服务进程内直调
+// （不经 HTTP 自环），故先构造 Material 再注入 Agent。
 func NewHandler(cfg *config.CollectorManager, mgo mdb.Interface) *Handler {
+	mat := material.NewMaterialHandler(cfg, mgo)
 	return &Handler{
 		Sina:     sina.NewSinaHandler(cfg, mgo),
-		Material: material.NewMaterialHandler(cfg, mgo),
+		Material: mat,
 		Admin:    admin.NewAdminHandler(cfg, mgo),
-		Agent:    agentdomain.NewAgentHandler(cfg, mgo),
+		Agent:    agentdomain.NewAgentHandler(cfg, mgo, mat),
 	}
 }
 
@@ -141,4 +143,8 @@ func (h *Handler) GetMessages(ctx context.Context, req *dto.GetChatReq) (*dto.Ch
 
 func (h *Handler) AppendAgentMessage(ctx context.Context, req *dto.SendAgentMessageReq, emit func(*dto.AgentEvent)) error {
 	return h.Agent.AppendAgentMessage(ctx, req, emit)
+}
+
+func (h *Handler) ResolveConfirm(ctx context.Context, req *dto.ConfirmAgentReq, emit func(*dto.AgentEvent)) error {
+	return h.Agent.ResolveConfirm(ctx, req, emit)
 }
