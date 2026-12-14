@@ -51,6 +51,15 @@ const (
 	CollectTaskTypeOpenverse = "openverse"
 )
 
+// 导出包状态（状态机：pending → packing → ready；失败 failed 并记录错误。
+// 打包异步进行：素材文件在 MinIO，同步打包会撞请求超时，进度落库供轮询）
+const (
+	ExportPending = "pending" // 已创建待打包
+	ExportPacking = "packing" // 打包中
+	ExportReady   = "ready"   // 打包完成，zip 可下载
+	ExportFailed  = "failed"  // 打包失败，错误已记录
+)
+
 // SourceMaterial 源素材：从开放许可聚合 API（Openverse）采集的原始素材元数据。
 // 来源 URL 全局唯一约束保证重复采集不产生重复源素材；
 // license/attribution/creator 字段满足 CC 署名义务。
@@ -133,6 +142,19 @@ type CollectTask struct {
 	Error      string    `bson:"error"`
 	CreatedAt  time.Time `bson:"created_at"`
 	UpdatedAt  time.Time `bson:"updated_at"`
+}
+
+// Export 导出包：一次批量导出（勾选的已上架素材）的异步打包任务。
+// 素材文件与 zip 产物都在 MinIO，这里只存任务状态与产物指针（ADR-0004）。
+type Export struct {
+	Id_       string    `bson:"_id"`
+	AssetIDs  []string  `bson:"asset_ids"`   // 本次导出的素材（已上架）
+	Status    string    `bson:"status"`
+	ObjectKey string    `bson:"object_key,omitempty"` // zip 产物的 MinIO key（ready 后有效）
+	SizeBytes int64     `bson:"size_bytes"`           // zip 字节数（ready 后有效）
+	Error     string    `bson:"error,omitempty"`      // 失败原因（failed 时有效）
+	CreatedAt time.Time `bson:"created_at"`
+	UpdatedAt time.Time `bson:"updated_at"`
 }
 
 // AdminAccount 管理端管理员账号（ADR-0006）：settings 集合中 `_id` 固定为

@@ -1,0 +1,296 @@
+/**
+ * @Time: 2026/12/14 11:00
+ * @Author: jzechen
+ * @File: export_test.go
+ * @Software: GoLand toresa
+ */
+
+package material_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/jzechen/toresa/pkg/manager/mdb"
+	"github.com/stretchr/testify/require"
+	"go.mongodb.org/mongo-driver/bson"
+)
+
+// ---------------------------------------------------------------------------
+// 批量导出（spec §7.4，票 #36）：POST /material/exports 异步打包，
+// GET /material/exports/:exportID 轮询状态，GET .../file 拉取 zip。
+// 业务端匿名端点；已上架数据来自真实流水线（采集 → 改造 → 终审 publish）。
+
+// publishAssets 终审通过全部待审变体（裁决端点挂 JWT，票 #39）。
+func publishAssets(t *testing.T, h http.Handler, token string, assetIDs []string) {
+	t.Helper()
+	for _, id := range assetIDs {
+		require.Equal(t, http.StatusOK, postDecision(t, h, token, id, "publish", "json"))
+	}
+}
+
+// postExport 发起导出请求，返回 HTTP 状态码与响应 data（不要求成功）。
+func postExport(t *testing.T, h http.Handler, assetIDs []string) (int, map[string]interface{}) {
+	t.Helper()
+	body, err := json.Marshal(map[string]interface{}{"assetIDs": assetIDs})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/v1/collector/manager/material/exports", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	var envelope struct {
+		Code int                 `json:"code"`
+		Data map[string]interface{} `json:"data"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &envelope)
+	return rec.Code, envelope.Data
+}
+
+// waitExportTerminal 轮询导出状态直到 ready/failed，返回终态 data 与观察到的
+// 全部中间状态（状态机核对用）。
+func waitExportTerminal(t *testing.T, h http.Handler, exportID string) (map[string]interface{}, []string) {
+	t.Helper()
+	var seen []string
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		data := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/exports/"+exportID, nil)
+		status, _ := data["status"].(string)
+		if len(seen) == 0 || seen[len(seen)-1] != status {
+			seen = append(seen, status)
+		}
+		if status == mdb.ExportReady || status == mdb.ExportFailed {
+			return data, seen
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("export %s not terminal in time, seen: %v", exportID, seen)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestExportOverCountLimit 单包条数上限 500（spec §7.4 定稿）：超限直接 400。
+func TestExportOverCountLimit(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, _ := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	ids := make([]string, 501)
+	for i := range ids {
+		ids[i] = "asset-overflow"
+	}
+	code, _ := postExport(t, h, ids)
+	require.Equal(t, http.StatusBadRequest, code, "501 条应超上限 400")
+}
+
+// TestExportFlowReadyAndZip 覆盖：勾选已上架素材 → 发起导出 → 轮询状态机
+// （pending → packing → ready）→ 下载 zip；包内含全部素材文件与 metadata.json
+// 清单（署名/license/生成参数，ADR-0001）。
+func TestExportFlowReadyAndZip(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
+
+	_, assetIDs := refineOneSource(t, h, mgo, "dog")
+	publishAssets(t, h, token, assetIDs)
+
+	code, data := postExport(t, h, assetIDs)
+	require.Equal(t, http.StatusOK, code)
+	exportID, _ := data["exportID"].(string)
+	require.NotEmpty(t, exportID, "create export should return exportID")
+
+	// 轮询到终态，状态机只允许四个状态
+	terminal, seen := waitExportTerminal(t, h, exportID)
+	require.Equal(t, mdb.ExportReady, terminal["status"], "seen: %v", seen)
+	for _, st := range seen {
+		require.Contains(t, []string{mdb.ExportPending, mdb.ExportPacking, mdb.ExportReady, mdb.ExportFailed}, st)
+	}
+	require.Contains(t, terminal["downloadURL"], exportID+"/file", "downloadURL 应指向 zip 端点")
+
+	// 落库：zip 字节数已记录
+	coll, err := mgo.GetCollection("toresa_test", mdb.ExportCollection)
+	require.NoError(t, err)
+	var exp mdb.Export
+	require.NoError(t, coll.FindOne(context.Background(), bson.D{{Key: "_id", Value: exportID}}).Decode(&exp))
+	require.Positive(t, exp.SizeBytes)
+
+	// 下载 zip：4 个素材文件 + metadata.json
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/exports/"+exportID+"/file", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Header().Get("Content-Type"), "application/zip")
+	require.Contains(t, rec.Header().Get("Content-Disposition"), ".zip")
+
+	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	require.NoError(t, err)
+	files := map[string][]byte{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		require.NoError(t, err)
+		content, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		require.NoError(t, rc.Close())
+		files[f.Name] = content
+	}
+	require.Len(t, files, len(assetIDs)+1, "应含全部素材文件与 metadata.json")
+
+	metaRaw, ok := files["metadata.json"]
+	require.True(t, ok, "metadata.json 应在包内")
+	var meta struct {
+		ExportedAt string `json:"exportedAt"`
+		Items      []struct {
+			File           string `json:"file"`
+			AssetID        string `json:"assetID"`
+			SourceID       string `json:"sourceID"`
+			Title          string `json:"title"`
+			Profile        string `json:"profile"`
+			Model          string `json:"model"`
+			Prompt         string `json:"prompt"`
+			Seed           int64  `json:"seed"`
+			License        string `json:"license"`
+			LicenseVersion string `json:"licenseVersion"`
+			LicenseURL     string `json:"licenseURL"`
+			Creator        string `json:"creator"`
+			CreatorURL     string `json:"creatorURL"`
+			Attribution    string `json:"attribution"`
+			SourceURL      string `json:"sourceURL"`
+		} `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(metaRaw, &meta))
+	require.Len(t, meta.Items, len(assetIDs))
+	byAsset := map[string]int{}
+	for i, item := range meta.Items {
+		byAsset[item.AssetID] = i
+		// 素材文件本体与 MinIO 落库对象一致
+		require.Contains(t, files, item.File, "清单中的文件应在包内")
+		require.Equal(t, testPNG(t), files[item.File])
+		// 署名与许可证（ADR-0001 署名义务）
+		require.Equal(t, "by", item.License)
+		require.Equal(t, "4.0", item.LicenseVersion)
+		require.NotEmpty(t, item.LicenseURL)
+		require.NotEmpty(t, item.Creator)
+		require.NotEmpty(t, item.CreatorURL)
+		require.NotEmpty(t, item.Attribution)
+		require.NotEmpty(t, item.SourceURL)
+		require.NotEmpty(t, item.Title)
+		// 生成参数（可追溯，ADR-0003）
+		require.Equal(t, "image-gen", item.Profile)
+		require.Equal(t, "wanx-v1", item.Model)
+		require.NotZero(t, item.Seed)
+		require.NotEmpty(t, item.Prompt)
+	}
+	for _, id := range assetIDs {
+		require.Contains(t, byAsset, id, "每个勾选素材都应在清单中")
+	}
+}
+
+// TestExportOverSizeLimit 单包体积上限 1 GiB（spec §7.4 定稿）：请求期按源素材
+// 宽高（未压缩 RGBA 上界）估算，超限直接 400，不进入异步打包。
+func TestExportOverSizeLimit(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
+
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "lake")
+	publishAssets(t, h, token, assetIDs)
+
+	// 抬高源素材尺寸元数据：40000×7000×4 = 1.12e9 字节 > 1 GiB
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	_, err = coll.UpdateOne(context.Background(),
+		bson.D{{Key: "_id", Value: sourceID}},
+		bson.D{{Key: "$set", Value: bson.D{{Key: "width", Value: 40000}, {Key: "height", Value: 7000}}}})
+	require.NoError(t, err)
+
+	code, _ := postExport(t, h, assetIDs)
+	require.Equal(t, http.StatusBadRequest, code, "体积估算超 1 GiB 应 400")
+}
+
+// TestExportValidation 覆盖：混入不存在素材 404、未上架素材 400、
+// 不存在的导出包状态/文件 404、未就绪的导出包文件不可下载。
+func TestExportValidation(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
+
+	_, assetIDs := refineOneSource(t, h, mgo, "rain")
+
+	// 混入不存在的素材：404
+	code, _ := postExport(t, h, append(assetIDs, "no-such-asset"))
+	require.Equal(t, http.StatusNotFound, code)
+
+	// 混入未上架素材（仍待审）：400
+	code, _ = postExport(t, h, assetIDs)
+	require.Equal(t, http.StatusBadRequest, code, "待审素材不可导出")
+
+	// 发起一次合法导出但不等它完成：未就绪（pending/packing）不可下载
+	publishAssets(t, h, token, assetIDs)
+	code, data := postExport(t, h, assetIDs)
+	require.Equal(t, http.StatusOK, code)
+	exportID, _ := data["exportID"].(string)
+	require.NotEmpty(t, exportID)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/exports/"+exportID+"/file", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.NotEqual(t, http.StatusOK, rec.Code, "未就绪的导出包不应可下载")
+
+	// 不存在的导出包：状态 404、文件 404
+	for _, path := range []string{
+		"/v1/collector/manager/material/exports/no-such-export",
+		"/v1/collector/manager/material/exports/no-such-export/file",
+	} {
+		req = httptest.NewRequest(http.MethodGet, path, nil)
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusNotFound, rec.Code, "path: %s", path)
+	}
+
+	// 终态核对：合法导出仍应走到 ready
+	terminal, _ := waitExportTerminal(t, h, exportID)
+	require.Equal(t, mdb.ExportReady, terminal["status"])
+}
+
+// TestExportFailedWhenObjectMissing 打包期 MinIO 对象缺失：状态机走
+// pending → packing → failed，错误原因落库（可重新发起导出）。
+func TestExportFailedWhenObjectMissing(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	store, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
+
+	_, assetIDs := refineOneSource(t, h, mgo, "storm")
+	publishAssets(t, h, token, assetIDs)
+
+	// 删掉一个素材的对象文件，模拟存储侧缺对象
+	coll, err := mgo.GetCollection("toresa_test", mdb.AssetCollection)
+	require.NoError(t, err)
+	var asset mdb.Asset
+	require.NoError(t, coll.FindOne(context.Background(),
+		bson.D{{Key: "_id", Value: assetIDs[0]}}).Decode(&asset))
+	require.NoError(t, store.Delete(context.Background(), asset.StorageKey))
+
+	code, data := postExport(t, h, assetIDs)
+	require.Equal(t, http.StatusOK, code)
+	exportID, _ := data["exportID"].(string)
+	require.NotEmpty(t, exportID)
+
+	terminal, _ := waitExportTerminal(t, h, exportID)
+	require.Equal(t, mdb.ExportFailed, terminal["status"], "对象缺失应打包失败")
+}

@@ -25,4 +25,7 @@ const (
 	// AgentConfirmCollection agent 确认卡集合（spec §8）：待确认写工具调用
 	// 与暂停时对话快照；过期满 10 分钟（TTL 索引兜底清理）
 	AgentConfirmCollection = "agent_confirms"
+	// ExportCollection 导出包集合（spec §7.4，票 #36）：异步打包任务的状态记录，
+	// zip 产物在 MinIO（ADR-0004），这里只存元数据
+	ExportCollection = "exports"
 )

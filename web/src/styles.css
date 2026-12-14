@@ -744,12 +744,30 @@ select {
   grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
   gap: 12px;
 }
+.pub-cell-wrap {
+  position: relative;
+}
+.pub-check {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 2;
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
 .pub-cell {
   padding: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
   text-align: left;
+  width: 100%;
+}
+.export-bar {
+  margin-top: 16px;
+  align-items: center;
+  gap: 12px;
 }
 .pub-cell img {
   width: 100%;
@@ -846,25 +864,4 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* 已上架网格勾选（发给 agent） */
-.pub-cell-wrap {
-  position: relative;
-  border-radius: 8px;
-}
-.pub-cell-wrap.picked .pub-cell {
-  outline: 2px solid var(--acc);
-  border-radius: 8px;
-}
-.pub-pick {
-  position: absolute;
-  top: 6px;
-  left: 6px;
-  z-index: 2;
-  background: rgba(255, 255, 255, 0.9);
-  border-radius: 4px;
-  padding: 2px 4px;
-  line-height: 1;
-  cursor: pointer;
 }

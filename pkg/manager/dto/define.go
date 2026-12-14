@@ -325,3 +325,34 @@ type DownloadAssetRsp struct {
 	LicenseURL     string
 	Attribution    string
 }
+
+// CreateExportReq 发起批量导出（spec §7.4，票 #36）：勾选的已上架素材。
+// 单包上限 500 条且 1 GiB（条数绑定层校验；体积由服务层按源素材尺寸元数据估算）。
+type CreateExportReq struct {
+	AssetIDs []string `json:"assetIDs" binding:"required,min=1,max=500"`
+}
+
+// CreateExportRsp 发起导出的返回：导出包 ID，状态经轮询端点查询。
+type CreateExportRsp struct {
+	ExportID string `json:"exportID"`
+}
+
+// GetExportReq 查询导出包状态。
+type GetExportReq struct {
+	ExportID string `uri:"exportID" binding:"required,max=64"`
+}
+
+// ExportRsp 导出包状态（打包异步进行，轮询直到 ready/failed）。
+// DownloadURL 由路由层补全，指向 zip 流端点。
+type ExportRsp struct {
+	ExportID    string `json:"exportID"`
+	Status      string `json:"status"`
+	DownloadURL string `json:"downloadURL"`
+}
+
+// ExportFileRsp 导出包 zip 内容（HTTP 层直接写响应体）。
+type ExportFileRsp struct {
+	Data        []byte
+	ContentType string
+	FileName    string
+}

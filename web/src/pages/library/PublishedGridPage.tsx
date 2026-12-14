@@ -2,8 +2,10 @@
  * 已上架素材网格页（spec §6「上架网格 browse assets」，票 #35）：
  * 缩略图网格（<img> 直引 file 端点）+ 关键词/媒体类型/许可证过滤 +
  * 时间/评分排序 + 分页；点开单张查看大图、Caption、署名与生成参数。
+ * 批量导出（spec §7.4，票 #36）：勾选多件 → 底部操作条发起导出 →
+ * 轮询打包状态 → 就绪后触发 zip 下载。
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   BrowseAssetsRsp,
@@ -11,6 +13,7 @@ import {
   assetFileURL,
   browseAssets,
 } from '../../api/assets'
+import { EXPORT_COUNT_LIMIT, createExport, pollExportUntilDone } from '../../api/exports'
 import { AgentSelectionItem, setAgentSelection } from '../../state/agentSelection'
 
 /** Openverse 许可代码（与采集页一致） */
@@ -40,8 +43,12 @@ export default function PublishedGridPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [selected, setSelected] = useState<PublishedAsset | null>(null)
-  // 勾选（发给 agent 带入上下文，票 #38）：与单张详情（selected）互不干扰
-  const [picked, setPicked] = useState<Set<string>>(new Set())
+
+  // 批量导出（票 #36）：勾选集合 + 打包进度
+  const [checked, setChecked] = useState<Set<string>>(new Set())
+  const [exporting, setExporting] = useState(false)
+  const [exportMsg, setExportMsg] = useState('')
+  const exportMsgIsError = useRef(false)
   const navigate = useNavigate()
 
   const licenseParam = licenses.join(',')
@@ -85,11 +92,8 @@ export default function PublishedGridPage() {
     )
   }
 
-  const total = rsp?.total ?? 0
-  const assets = rsp?.assets ?? []
-
-  const togglePick = (assetID: string) => {
-    setPicked((prev) => {
+  const toggleCheck = (assetID: string) => {
+    setChecked((prev) => {
       const next = new Set(prev)
       if (next.has(assetID)) next.delete(assetID)
       else next.add(assetID)
@@ -97,15 +101,63 @@ export default function PublishedGridPage() {
     })
   }
 
-  /** 勾选素材发给 agent（票 #38）：selection 随消息带入对话上下文 */
+  const checkAllOnPage = () => {
+    setChecked((prev) => {
+      const next = new Set(prev)
+      for (const a of assets) next.add(a.assetID)
+      return next
+    })
+  }
+
+  const clearChecked = () => {
+    setChecked(new Set())
+    setExportMsg('')
+  }
+
+  /** 发起导出 → 轮询打包状态 → 就绪后触发 zip 下载（票 #36）。 */
+  const startExport = async () => {
+    if (exporting || checked.size === 0) return
+    setExporting(true)
+    setExportMsg('正在创建导出包…')
+    exportMsgIsError.current = false
+    try {
+      const { exportID } = await createExport([...checked])
+      setExportMsg('打包中，请稍候…')
+      const done = await pollExportUntilDone(exportID)
+      if (done.status === 'failed') {
+        exportMsgIsError.current = true
+        setExportMsg('打包失败，请重试或减少勾选数量')
+        return
+      }
+      // 就绪：借助隐藏 <a> 触发浏览器下载 zip
+      const link = document.createElement('a')
+      link.href = done.downloadURL
+      link.download = `toresa-export-${exportID}.zip`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      setExportMsg('导出包已开始下载')
+      setChecked(new Set())
+    } catch (err) {
+      exportMsgIsError.current = true
+      setExportMsg(err instanceof Error ? err.message : '导出失败，请稍后重试')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  /** 勾选素材发给 agent（票 #38）：selection（id+title+prompt）随消息带入对话上下文 */
   const sendToAgent = () => {
-    if (picked.size === 0) return
+    if (checked.size === 0) return
     const items: AgentSelectionItem[] = assets
-      .filter((a) => picked.has(a.assetID))
+      .filter((a) => checked.has(a.assetID))
       .map((a) => ({ id: a.assetID, title: a.caption || a.prompt, prompt: a.prompt }))
     setAgentSelection({ sources: [], assets: items })
     navigate('/agent')
   }
+
+  const total = rsp?.total ?? 0
+  const assets = rsp?.assets ?? []
 
   return (
     <div className="page page-wide">
@@ -141,9 +193,6 @@ export default function PublishedGridPage() {
           </select>
           <span className="spacer" />
           <span className="dim small">共 {total} 件</span>
-          <button onClick={sendToAgent} disabled={picked.size === 0} data-testid="send-to-agent">
-            发给 agent（{picked.size}）
-          </button>
         </div>
         <div className="row filter-row license-row">
           <label className="dim small">许可</label>
@@ -163,15 +212,14 @@ export default function PublishedGridPage() {
 
       <div className="pub-grid" data-testid="published-grid">
         {assets.map((a) => (
-          <div key={a.assetID} className={`pub-cell-wrap${picked.has(a.assetID) ? ' picked' : ''}`}>
-            <label className="pub-pick">
-              <input
-                type="checkbox"
-                checked={picked.has(a.assetID)}
-                onChange={() => togglePick(a.assetID)}
-                aria-label={`勾选 ${a.caption || a.prompt}`}
-              />
-            </label>
+          <div key={a.assetID} className="pub-cell-wrap">
+            <input
+              type="checkbox"
+              className="pub-check"
+              aria-label={`选择素材 ${a.assetID}`}
+              checked={checked.has(a.assetID)}
+              onChange={() => toggleCheck(a.assetID)}
+            />
             <button type="button" className="pub-cell" onClick={() => setSelected(a)} title={a.caption || a.prompt}>
               <img src={assetFileURL(a.assetID)} alt={a.caption || a.prompt} loading="lazy" />
               <div className="pub-cell-meta">
@@ -182,6 +230,32 @@ export default function PublishedGridPage() {
           </div>
         ))}
       </div>
+
+      {checked.size > 0 && (
+        <div className="card row export-bar">
+          <span>
+            已选 {checked.size} 件
+            {checked.size > EXPORT_COUNT_LIMIT && (
+              <span className="error-text">（超出单包 {EXPORT_COUNT_LIMIT} 条上限）</span>
+            )}
+          </span>
+          <button className="pri" disabled={exporting || checked.size > EXPORT_COUNT_LIMIT} onClick={startExport}>
+            导出选中素材
+          </button>
+          <button type="button" onClick={checkAllOnPage} disabled={exporting}>
+            全选本页
+          </button>
+          <button type="button" onClick={clearChecked} disabled={exporting}>
+            清除选择
+          </button>
+          <button type="button" onClick={sendToAgent} data-testid="send-to-agent">
+            发给 agent
+          </button>
+          {exportMsg && (
+            <span className={`small ${exportMsgIsError.current ? 'error-text' : 'dim'}`}>{exportMsg}</span>
+          )}
+        </div>
+      )}
 
       {total > PAGE_SIZE && (
         <div className="row pager">

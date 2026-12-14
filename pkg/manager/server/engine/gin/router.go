@@ -47,6 +47,12 @@ func (g *Engine) CreateHandler() http.Handler {
 	material.GET("/assets/:assetID/file", g.getAssetFile)
 	material.GET("/assets/:assetID/download", g.downloadAsset)
 
+	// 素材域：批量导出（业务端匿名，spec §7.4，票 #36）：
+	// 发起导出（异步打包）→ 轮询状态 → 拉取 zip
+	material.POST("/exports", g.createExport)
+	material.GET("/exports/:exportID", g.getExport)
+	material.GET("/exports/:exportID/file", g.getExportFile)
+
 	// 管理端（ADR-0006）：登录公开，其余端点挂 JWT 鉴权中间件；
 	// T3（settings）/ T4 的管理端端点挂在 authed 组上
 	adminGroup := g.Group("/v1/collector/manager/admin")
