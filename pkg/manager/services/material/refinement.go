@@ -239,6 +239,8 @@ func (h *Handler) GetSourceMaterial(ctx context.Context, req *dto.GetSourceMater
 	return &dto.SourceMaterialRsp{
 		SourceID:          sm.Id_,
 		MediaType:         sm.MediaType,
+		Duration:          sm.Duration, // 音频时长（#63），图像恒为 0 不序列化
+		Filetype:          sm.Filetype,
 		Title:             sm.Title,
 		SourceURL:         sm.SourceURL,
 		ForeignLandingURL: sm.ForeignLandingURL,

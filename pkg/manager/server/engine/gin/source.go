@@ -49,10 +49,10 @@ func (g *Engine) listSourceMaterials(ctx *gin.Context) {
 	response.JsonResponse(ctx, "material/listSourceMaterials", rsp, err)
 }
 
-// getSourceFile 返回源素材文件本体（缩略图/原图代理，供列表 <img> 直引）。
+// getSourceFile 返回源素材文件本体（供列表直引）。
 //
 //	@Summary		获取源素材文件
-//	@Description	返回源素材文件本体（缩略图/原图代理），Content-Type 与素材媒体类型一致，供列表 <img> 直引。
+//	@Description	返回源素材文件本体：图像走缩略图/原图实时代理；音频在采集时已下载入 MinIO，直接返回存储的对象（#63）。Content-Type 与素材类型一致。
 //	@Tags			material
 //	@Produce		octet-stream
 //	@Param			sourceID	path		string	true	"源素材 ID"
