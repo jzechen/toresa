@@ -189,17 +189,16 @@ func (conf *CollectorManager) SetDefaultConfig() {
 	}
 
 	// webRoot（票 #54）：先按工作目录解析相对路径，不存在再退回可执行文件目录
-	// （与 drive.path 同套路）；最终仍不是有效目录则告警并退回 API-only
+	// （与 drive.path 同套路）；最终仍不是有效目录（含 ENOTDIR/EACCES 等异常
+	// stat 错误）则告警并退回 API-only——前端托管不可用不应阻塞 manager 启动
 	if conf.Server.WebRoot != "" {
-		_, err := os.Stat(conf.Server.WebRoot)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			panic(err)
-		}
-		if errors.Is(err, os.ErrNotExist) {
+		info, statErr := os.Stat(conf.Server.WebRoot)
+		if errors.Is(statErr, os.ErrNotExist) {
 			conf.Server.WebRoot = path.Join(utils.ExecPath, conf.Server.WebRoot)
+			info, statErr = os.Stat(conf.Server.WebRoot)
 		}
-		if info, err := os.Stat(conf.Server.WebRoot); err != nil || !info.IsDir() {
-			klog.Warningf("server.webRoot %q not found, serving API only", conf.Server.WebRoot)
+		if statErr != nil || !info.IsDir() {
+			klog.Warningf("server.webRoot %q not usable, serving API only: %v", conf.Server.WebRoot, statErr)
 			conf.Server.WebRoot = ""
 		}
 	}
