@@ -2394,6 +2394,22 @@ const docTemplate = `{
                     "type": "string",
                     "example": "gen-default"
                 },
+                "mediaType": {
+                    "type": "string",
+                    "enum": [
+                        "image",
+                        "audio"
+                    ],
+                    "example": "image"
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": [
+                        "regeneration",
+                        "transform"
+                    ],
+                    "example": "regeneration"
+                },
                 "sourceIDs": {
                     "type": "array",
                     "items": {
@@ -2670,6 +2686,22 @@ const docTemplate = `{
                     "type": "string",
                     "maxLength": 64,
                     "example": "gen-default"
+                },
+                "mediaType": {
+                    "type": "string",
+                    "enum": [
+                        "image",
+                        "audio"
+                    ],
+                    "example": "image"
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": [
+                        "regeneration",
+                        "transform"
+                    ],
+                    "example": "regeneration"
                 },
                 "sourceIDs": {
                     "type": "array",

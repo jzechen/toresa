@@ -47,6 +47,10 @@ export interface ListSourcesRsp {
 
 export interface TriggerRefinementReq {
   sourceIDs: string[]
+  /** 素材类型：image/audio，缺省 image（#61） */
+  mediaType?: 'image' | 'audio'
+  /** 改造方式：regeneration/transform，缺省 regeneration */
+  mode?: 'regeneration' | 'transform'
   captionProfile: string
   generateProfile: string
   /** 4~8 */
@@ -59,6 +63,8 @@ export interface TriggerRefinementRsp {
 
 export interface RefinementRsp {
   taskID: string
+  mediaType: 'image' | 'audio'
+  mode: 'regeneration' | 'transform'
   status: string
   captionProfile: string
   generateProfile: string
