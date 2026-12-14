@@ -37,6 +37,7 @@
     "published": "Published",
     "trace": "Trace",
     "review": "Review",
+    "apiCatalogue": "API Endpoints",
     "settings": "Settings",
     "businessSection": "Business",
     "adminSection": "Admin",
@@ -296,5 +297,9 @@
     "requestFailed": "Request failed (HTTP {{status}})",
     "streamAborted": "Connection interrupted, reply incomplete",
     "exportTimeout": "Export packaging timed out. Please try again later"
+  },
+  "apiCatalogue": {
+    "title": "Endpoint Catalogue",
+    "desc": "All HTTP endpoints the backend currently serves (rendered live from the manager OpenAPI spec). Spec content is shown verbatim, untranslated."
   }
 }

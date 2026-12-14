@@ -16,6 +16,7 @@ import PublishedGridPage from './pages/library/PublishedGridPage'
 import SourceTracePage from './pages/library/SourceTracePage'
 import ReviewQueuePage from './pages/admin/ReviewQueuePage'
 import SettingsPage from './pages/settings/SettingsPage'
+import ApiCataloguePage from './pages/admin/ApiCataloguePage'
 import { AppShell } from './components/layout/AppShell'
 import { LoginPage } from './pages/LoginPage'
 import { Card, CardContent } from '@/components/ui/card'
@@ -74,6 +75,14 @@ export default function App() {
           element={
             <RequireLogin>
               <SettingsPage />
+            </RequireLogin>
+          }
+        />
+        <Route
+          path="admin/api"
+          element={
+            <RequireLogin>
+              <ApiCataloguePage />
             </RequireLogin>
           }
         />

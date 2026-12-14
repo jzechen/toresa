@@ -31,6 +31,7 @@ const BUSINESS_NAV = [
 
 const ADMIN_NAV = [
   { to: '/admin/review', labelKey: 'nav.review' },
+  { to: '/admin/api', labelKey: 'nav.apiCatalogue' },
   { to: '/admin/settings', labelKey: 'nav.settings' },
 ]
 

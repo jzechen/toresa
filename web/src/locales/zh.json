@@ -37,6 +37,7 @@
     "published": "已上架",
     "trace": "溯源",
     "review": "终审",
+    "apiCatalogue": "API 端点",
     "settings": "设置",
     "businessSection": "业务区",
     "adminSection": "管理区",
@@ -296,5 +297,9 @@
     "requestFailed": "请求失败（HTTP {{status}}）",
     "streamAborted": "连接中断，回复未完成",
     "exportTimeout": "导出打包超时，请稍后重试"
+  },
+  "apiCatalogue": {
+    "title": "端点目录",
+    "desc": "后端当前支持的全部 HTTP 端点（由 manager 的 OpenAPI spec 实时渲染）。spec 内容不翻译，为数据原文。"
   }
 }
