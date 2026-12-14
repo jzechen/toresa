@@ -7,11 +7,12 @@
 
 package agent
 
-// agent 工具集（spec §8，票 #13/#38）：5 个业务端工具，管理端能力
+// agent 工具集（spec §8，票 #13/#38/#87）：6 个业务端工具，管理端能力
 // （终审/settings/review-queue/单文件下载）不进工具集（ADR-0001 边界）。
 // 读工具直接执行；写工具一律先出示确认卡（pending_confirm），确认后才执行，
-// 结果回灌 loop 续跑。护栏：单条用户消息 ≤1 采集任务 + ≤1 批改造，
-// 改造批 sourceIDs ≤ maxRefineSources；轮数上限由 loop 层强制。
+// 结果回灌 loop 续跑。护栏：单条用户消息 ≤1 采集任务 + ≤1 批改造
+//（图像与音频改造共用 refines 计数，#87），改造批 sourceIDs ≤ maxRefineSources；
+// 轮数上限由 loop 层强制。
 
 import (
 	"context"
@@ -34,11 +35,12 @@ import (
 
 // 工具名（与 spec §8 工具表一一对应）
 const (
-	ToolCreateCollect  = "create_collect_task"
-	ToolTriggerRefine  = "trigger_refinement"
-	ToolListSources    = "list_sources"
-	ToolBrowseAssets   = "browse_assets"
-	ToolMaterialDetail = "get_material_detail"
+	ToolCreateCollect      = "create_collect_task"
+	ToolTriggerRefine      = "trigger_refinement"
+	ToolTriggerAudioRefine = "trigger_audio_refinement"
+	ToolListSources        = "list_sources"
+	ToolBrowseAssets       = "browse_assets"
+	ToolMaterialDetail     = "get_material_detail"
 )
 
 // 读工具结果里列表的默认/上限条数（控制回灌 token 量）
@@ -82,6 +84,28 @@ func ToolDefs() []agent.ToolDef {
 							"description": "源素材 ID 列表"},
 						"captionProfile": {"type": "string", "description": "Caption 配置 Profile 名，缺省 vlm-caption"},
 						"generateProfile": {"type": "string", "description": "生图配置 Profile 名，缺省 image-gen"},
+						"variantCount": {"type": "integer", "description": "每条源素材的变体数 4~8，缺省 4"}
+					}
+				}`),
+			},
+		},
+		{
+			Type: "function",
+			Function: agent.ToolDefFunc{
+				Name: ToolTriggerAudioRefine,
+				Description: "对一批音频源素材（音乐/音效）触发音频改造（音频 Caption → 再生成/变换，变体进入待审）。" +
+					"这是写操作，需要用户在确认卡上确认后才会真正执行。sourceIDs 可从 list_sources（mediaType=audio）结果获取；" +
+					"改造所用的 caption/生成配置由系统按服务端设置解析，无需也无法在参数中指定。" +
+					"TTS 语音克隆（文字转语音）暂不支持：用户需要配音/语音时，请如实说明该能力建设中，" +
+					"并引导其通过业务端上传自有语音素材（上传后可用 list_sources 检索）。",
+				Parameters: json.RawMessage(`{
+					"type": "object",
+					"required": ["sourceIDs"],
+					"properties": {
+						"sourceIDs": {"type": "array", "items": {"type": "string"},
+							"description": "音频源素材 ID 列表"},
+						"mode": {"type": "string", "enum": ["transform", "regeneration"],
+							"description": "改造方式：transform=以源素材为底变换（缺省）/ regeneration=再生成"},
 						"variantCount": {"type": "integer", "description": "每条源素材的变体数 4~8，缺省 4"}
 					}
 				}`),
@@ -184,6 +208,27 @@ func (s *turnState) dispatch(ctx context.Context, call agent.ToolCall) agent.Too
 				len(args.SourceIDs), args.CaptionProfile, args.GenerateProfile, args.VariantCount),
 		}}
 
+	case ToolTriggerAudioRefine:
+		// 护栏复用 refines 单轮计数（#77/#87：同为一次有成本改造任务，
+		// 与图像改造合计 ≤1 批/轮）
+		if s.refines >= 1 {
+			return toolRefusal("单条消息最多发起 1 批改造任务，本轮已经发起过一次，不能再触发。请向用户说明并建议新起一条消息。")
+		}
+		args, reject := parseAudioRefineArgs(call.Function.Arguments, s.maxRefine)
+		if reject != "" {
+			return toolRefusal(reject)
+		}
+		// 音频 caption/生成 profile 由服务端按配置解析（不向模型暴露，#77）；
+		// 链路未就绪时即时拒绝，不出确认卡（#62/#64 失败语义：不静默）
+		if _, _, reject := s.h.resolveAudioProfiles(); reject != "" {
+			return toolRefusal(reject)
+		}
+		s.refines++
+		return agent.ToolOutcome{Pause: &agent.PendingWrite{
+			Call:    call,
+			Summary: audioRefineSummary(args),
+		}}
+
 	case ToolListSources:
 		var args struct {
 			Keyword   string `json:"keyword"`
@@ -275,6 +320,30 @@ func (s *turnState) executeConfirmed(ctx context.Context, tool, args string) str
 		}
 		return marshalToolResult(rsp)
 
+	case ToolTriggerAudioRefine:
+		argsv, reject := parseAudioRefineArgs(args, s.maxRefine)
+		if reject != "" {
+			return "执行失败：" + reject
+		}
+		// 确认期间配置可能热更新（ADR-0006），执行时按当次快照解析 profile；
+		// 解析失败以明确错误回灌，不静默（#62/#64）
+		captionProfile, generateProfile, reject := s.h.resolveAudioProfiles()
+		if reject != "" {
+			return "执行失败：" + reject
+		}
+		rsp, err := s.h.material.TriggerRefinement(ctx, &dto.TriggerRefinementReq{
+			SourceIDs:       argsv.SourceIDs,
+			MediaType:       mdb.MediaTypeAudio,
+			Mode:            argsv.Mode,
+			CaptionProfile:  captionProfile,
+			GenerateProfile: generateProfile,
+			VariantCount:    argsv.VariantCount,
+		})
+		if err != nil {
+			return writeFailure(err)
+		}
+		return marshalToolResult(rsp)
+
 	default:
 		return "执行失败：未知写工具 " + tool
 	}
@@ -347,6 +416,70 @@ func parseRefineArgs(raw string, maxSources int) (refineArgs, string) {
 		return out, fmt.Sprintf("variantCount 超出范围 4~8（当前 %d）", out.VariantCount)
 	}
 	return out, ""
+}
+
+// audioRefineArgs 音频改造工具参数（#87）：不暴露 profile，服务端解析。
+type audioRefineArgs struct {
+	SourceIDs    []string
+	Mode         string
+	VariantCount int
+}
+
+func parseAudioRefineArgs(raw string, maxSources int) (audioRefineArgs, string) {
+	var rawArgs struct {
+		SourceIDs    []string `json:"sourceIDs"`
+		Mode         string   `json:"mode"`
+		VariantCount int      `json:"variantCount"`
+	}
+	if err := strictUnmarshal(raw, &rawArgs); err != nil {
+		return audioRefineArgs{}, "参数不是合法 JSON 对象：" + err.Error()
+	}
+	if len(rawArgs.SourceIDs) == 0 {
+		return audioRefineArgs{}, "缺少 sourceIDs（源素材 ID 列表）参数"
+	}
+	if maxSources > 0 && len(rawArgs.SourceIDs) > maxSources {
+		return audioRefineArgs{}, fmt.Sprintf("单批改造最多 %d 条源素材（当前 %d 条），请拆分批次", maxSources, len(rawArgs.SourceIDs))
+	}
+	out := audioRefineArgs{
+		SourceIDs:    rawArgs.SourceIDs,
+		Mode:         firstNonEmpty(rawArgs.Mode, mdb.ModeTransform),
+		VariantCount: rawArgs.VariantCount,
+	}
+	if out.Mode != mdb.ModeTransform && out.Mode != mdb.ModeRegeneration {
+		return out, fmt.Sprintf("mode 仅支持 transform/regeneration（当前 %q）", out.Mode)
+	}
+	if out.VariantCount == 0 {
+		out.VariantCount = 4
+	}
+	if out.VariantCount < 4 || out.VariantCount > 8 {
+		return out, fmt.Sprintf("variantCount 超出范围 4~8（当前 %d）", out.VariantCount)
+	}
+	return out, ""
+}
+
+// audioModeText 改造方式的确认卡展示文本（#61：变换优先为缺省）。
+func audioModeText(mode string) string {
+	if mode == mdb.ModeRegeneration {
+		return "再生成(regeneration)"
+	}
+	return "变换(transform)"
+}
+
+// audioRefineSummary 音频改造确认卡 Summary（#87 契约：含媒体类型/改造方式/
+// 变体数/源素材数四要素；不含 profile 信息，profile 不向用户参数面暴露）。
+func audioRefineSummary(args audioRefineArgs) string {
+	return fmt.Sprintf("对 %d 条源素材触发音频改造（媒体类型：音频，改造方式：%s，每条 %d 个变体）",
+		len(args.SourceIDs), audioModeText(args.Mode), args.VariantCount)
+}
+
+// resolveAudioProfiles 按配置解析音频改造使用的 caption/generate profile
+// （#77 设计定稿：不向 LLM 暴露 profile，服务端解析）。第三个返回值非空
+// 表示链路未就绪/配置缺失，调用方以明确错误即时拒绝，不静默（#62/#64）。
+// 音频 profile 形态依赖 #80（音频 caption）/ #81（ACE-Step 生成 Adapter）落地，
+// 当前无解析依据，恒返回未就绪错误；两张票落地后在此按 GenerationSnapshot
+// 解析真实 profile 名并校验。
+func (h *Handler) resolveAudioProfiles() (captionProfile, generateProfile, reject string) {
+	return "", "", "音频改造链路未就绪：音频 caption/生成 profile 尚未接入（能力建设中），暂时无法触发音频改造"
 }
 
 // strictUnmarshal 解析工具参数（必须是 JSON 对象）。
