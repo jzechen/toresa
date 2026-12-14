@@ -106,7 +106,7 @@ func TestScoreMissingImage(t *testing.T) {
 var fakeAudioPCM = []byte("RIFF0000WAVEfmt fake-audio-pcm-bytes")
 
 // TestScoreAudioOpenAICompatible 音频初筛评分（#84）：AudioData 走 input_audio
-// 内容块（base64 data URI + 容器格式标记），与音频 caption 同款模型形态，
+// 内容块（裸 base64 + 容器格式标记），与音频 caption 同款模型形态，
 // 同样受 base64 载荷上限约束。
 func TestScoreAudioOpenAICompatible(t *testing.T) {
 	fake := newFakeOpenAI(t)
@@ -136,7 +136,7 @@ func TestScoreAudioOpenAICompatible(t *testing.T) {
 	require.NoError(t, err)
 	require.InDelta(t, 7.2, rsp.Score, 1e-9)
 
-	// 内容块形状：text（音频评分指令）+ input_audio（data URI + format）
+	// 内容块形状：text（音频评分指令）+ input_audio（裸 base64 + format）
 	require.Len(t, gotContent, 2)
 	text := gotContent[0].(map[string]interface{})
 	require.Contains(t, text["text"], "音频")
@@ -144,7 +144,7 @@ func TestScoreAudioOpenAICompatible(t *testing.T) {
 	require.Equal(t, "input_audio", audio["type"])
 	block := audio["input_audio"].(map[string]interface{})
 	require.Equal(t, "wav", block["format"])
-	require.Equal(t, "data:;base64,"+base64.StdEncoding.EncodeToString(fakeAudioPCM), block["data"])
+	require.Equal(t, base64.StdEncoding.EncodeToString(fakeAudioPCM), block["data"], "裸 base64，无 data URI 前缀")
 }
 
 // TestScoreAudioPayloadTooLarge 音频载荷超 provider 10MB 上限时客户端即报错，

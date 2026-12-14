@@ -64,6 +64,17 @@ type AudioTransformer interface {
 // 文件形态），超限在客户端即报错，不让含糊的 provider 4xx 出现在异步任务里。
 const maxCaptionAudioB64 = 10 << 20
 
+// MaxCaptionAudioRaw 上述 base64 上限对应的原始音频字节上限（base64 编码
+// 膨胀 4/3 倍，向上取整计入余量）：调用方在编码前用原始尺寸预判，如上传
+// 链路（#79）的链路消费能力提示、初筛规则层（#84）的载荷上限守卫。
+const MaxCaptionAudioRaw = maxCaptionAudioB64 / 4 * 3
+
+// AudioPayloadTooLarge 报告原始音频字节编码为 base64 后是否超过 provider
+// 的 input_audio 载荷上限（不实际编码，按 4/3 膨胀估算）。
+func AudioPayloadTooLarge(data []byte) bool {
+	return base64.StdEncoding.EncodedLen(len(data)) >= maxCaptionAudioB64
+}
+
 // CaptionRequest 特征描述请求。图像型（ImageURL）与音频型（AudioData）
 // 二选一，都给或都不给是调用方错误。
 type CaptionRequest struct {
@@ -167,8 +178,9 @@ type chatResponse struct {
 }
 
 // Caption 实现见接口注释：user 消息携带 text 内容块加一个媒体内容块——
-// 图像型为 image_url（源站 URL），音频型为 input_audio（base64 data URI，
-// OpenAI 兼容多模态消息形态，云端 omni 模型同构接受）。
+// 图像型为 image_url（源站 URL），音频型为 input_audio（裸 base64 + 容器
+// 格式字段，OpenAI 兼容多模态消息形态；DashScope compatible-mode 真机
+// 联调（#66）时需核对其实际接受形态）。
 func (c *Client) Caption(ctx context.Context, req *CaptionRequest) (string, error) {
 	content, err := c.captionContent(req)
 	if err != nil {
@@ -222,17 +234,19 @@ func (c *Client) captionContent(req *CaptionRequest) ([]map[string]interface{}, 
 	}
 }
 
-// audioContentBlock 构造 input_audio 内容块（OpenAI 兼容多模态消息形态，
-// 云端 omni 模型同构接受）：base64 data URI + 容器格式标记。载荷上限
-// maxCaptionAudioB64 对 caption 与评分（#84）同样适用——超限在客户端即
-// 报错，不让含糊的 provider 4xx 出现在异步任务里。
+// audioContentBlock 构造 input_audio 内容块（OpenAI 兼容多模态消息形态）：
+// data 字段为裸 base64 字符串（不带 data: 前缀），容器格式在单独的 format
+// 字段。载荷上限 maxCaptionAudioB64 对 caption 与评分（#84）同样适用——
+// 超限在客户端即报错，不让含糊的 provider 4xx 出现在异步任务里。
+// 注：OpenAI 规范为裸 base64；DashScope compatible-mode 对 input_audio 的
+// 实际接受形态在真机联调（#66）时核对。
 func audioContentBlock(data []byte, format string) (map[string]interface{}, error) {
 	b64 := base64.StdEncoding.EncodeToString(data)
 	if len(b64) >= maxCaptionAudioB64 {
 		return nil, fmt.Errorf("audio payload exceeds provider limit (base64 %d bytes, limit %d)",
 			len(b64), maxCaptionAudioB64)
 	}
-	audio := map[string]interface{}{"data": "data:;base64," + b64}
+	audio := map[string]interface{}{"data": b64}
 	if format != "" {
 		audio["format"] = format
 	}

@@ -151,7 +151,7 @@ func TestTriggerRefinementAudioTaskModeScope(t *testing.T) {
 	require.Equal(t, mdb.ModeRegeneration, terminal["mode"], "task data: %v", terminal)
 
 	// caption 请求形状（#80）：音频按 storage_key 从 MinIO 取流，以 input_audio
-	// 内容块（base64 data URI + 格式）喂模型，不是把 minio:// 或源站 URL 当图片传
+	// 内容块（裸 base64 + 格式）喂模型，不是把 minio:// 或源站 URL 当图片传
 	//（transform 与 regeneration 两次任务各跑一次 caption）
 	require.Len(t, fakeGen.captionReqs, 2)
 	msg := fakeGen.captionReqs[0]["messages"].([]interface{})[0].(map[string]interface{})
@@ -161,7 +161,7 @@ func TestTriggerRefinementAudioTaskModeScope(t *testing.T) {
 	audioPart := content[1].(map[string]interface{})
 	require.Equal(t, "input_audio", audioPart["type"])
 	inputAudio := audioPart["input_audio"].(map[string]interface{})
-	require.Equal(t, "data:;base64,"+base64.StdEncoding.EncodeToString(fakeAudioClip), inputAudio["data"])
+	require.Equal(t, base64.StdEncoding.EncodeToString(fakeAudioClip), inputAudio["data"], "裸 base64，无 data URI 前缀")
 	require.Equal(t, "mp3", inputAudio["format"])
 
 	// 描述文本落源素材 Caption，业务端详情可见（#80 验收一）
