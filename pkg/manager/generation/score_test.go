@@ -101,3 +101,67 @@ func TestScoreMissingImage(t *testing.T) {
 	_, err = adapter.Score(context.Background(), &generation.ScoreRequest{})
 	require.Error(t, err)
 }
+
+// fakeAudioPCM 测试音频字节：仅断言请求回放，不要求可解码。
+var fakeAudioPCM = []byte("RIFF0000WAVEfmt fake-audio-pcm-bytes")
+
+// TestScoreAudioOpenAICompatible 音频初筛评分（#84）：AudioData 走 input_audio
+// 内容块（base64 data URI + 容器格式标记），与音频 caption 同款模型形态，
+// 同样受 base64 载荷上限约束。
+func TestScoreAudioOpenAICompatible(t *testing.T) {
+	fake := newFakeOpenAI(t)
+	var gotContent []interface{}
+	fake.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/chat/completions", r.URL.Path)
+		var body map[string]interface{}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		gotContent = body["messages"].([]interface{})[0].(map[string]interface{})["content"].([]interface{})
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"choices": []map[string]interface{}{
+				{"message": map[string]interface{}{"role": "assistant", "content": "评分：7.2 分"}},
+			},
+		})
+	})
+
+	client := generation.NewClient(generation.ProviderProfile{
+		Name: "audio-score", Type: "score",
+		BaseURL: fake.server.URL, APIKey: "sk-test", Model: "qwen3.8-omni-flash",
+	})
+	rsp, err := client.Score(context.Background(), &generation.ScoreRequest{
+		AudioData:   fakeAudioPCM,
+		AudioFormat: "wav",
+	})
+	require.NoError(t, err)
+	require.InDelta(t, 7.2, rsp.Score, 1e-9)
+
+	// 内容块形状：text（音频评分指令）+ input_audio（data URI + format）
+	require.Len(t, gotContent, 2)
+	text := gotContent[0].(map[string]interface{})
+	require.Contains(t, text["text"], "音频")
+	audio := gotContent[1].(map[string]interface{})
+	require.Equal(t, "input_audio", audio["type"])
+	block := audio["input_audio"].(map[string]interface{})
+	require.Equal(t, "wav", block["format"])
+	require.Equal(t, "data:;base64,"+base64.StdEncoding.EncodeToString(fakeAudioPCM), block["data"])
+}
+
+// TestScoreAudioPayloadTooLarge 音频载荷超 provider 10MB 上限时客户端即报错，
+// 不发出请求。
+func TestScoreAudioPayloadTooLarge(t *testing.T) {
+	fake := newFakeOpenAI(t)
+	called := false
+	fake.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+	})
+
+	client := generation.NewClient(generation.ProviderProfile{
+		Name: "audio-score", Type: "score", BaseURL: fake.server.URL, Model: "omni",
+	})
+	_, err := client.Score(context.Background(), &generation.ScoreRequest{
+		AudioData: make([]byte, 10<<20), // base64 后必超 10MB
+	})
+	require.Error(t, err)
+	require.False(t, called)
+}

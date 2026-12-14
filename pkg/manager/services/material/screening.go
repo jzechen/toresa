@@ -55,6 +55,47 @@ func (h *Handler) buildScreeningPolicy() (*screeningPolicy, error) {
 	return policy, nil
 }
 
+// audioScreeningPolicy 音频初筛策略（#84 三件套：本地规则 + 云端 omni 打分 +
+// chromaprint 指纹判重），与图像 screeningPolicy 同构分层。
+// 未配置 score 类 profile 时为 nil，音频初筛整体关闭（变体直接进入待审）。
+type audioScreeningPolicy struct {
+	scorer          generation.Scorer
+	scoreThreshold  float64 // 打分阈值，低于即淘汰；0 表示不按分数淘汰
+	minDurationMs   int     // 时长下限，低于即淘汰；0 表示不设下限
+	maxDurationMs   int     // 时长上限，超出即淘汰；0 表示不设上限
+	maxSilenceRatio float64 // 静音样本占比上限，超出即淘汰；0 表示不检测
+	maxClipRatio    float64 // 削波样本占比上限，超出即淘汰；0 表示不检测
+	dedupDistance   int     // chromaprint 指纹判重距离
+}
+
+// buildAudioScreeningPolicy 从生成配置构造音频初筛策略（#84）。
+// profile 未配置返回 nil（音频初筛整体关闭，链路不中断，行为与图像一致）；
+// 音频评分要求云端 omni 形态（OpenAI 兼容 input_audio，#80 同款），非标
+// Adapter（本地 aesthetic predictor 等图像专用服务）视为配置错误。
+func (h *Handler) buildAudioScreeningPolicy() (*audioScreeningPolicy, error) {
+	gen := h.conf.GenerationSnapshot()
+	a := gen.Screening.Audio
+	if a.Profile == "" {
+		return nil, nil
+	}
+	profile, err := gen.Profile(a.Profile, config.ProviderTypeScore)
+	if err != nil {
+		return nil, err
+	}
+	if profile.Adapter != "" {
+		return nil, fmt.Errorf("audio score profile %q must use the OpenAI-compatible audio form, got adapter %q", a.Profile, profile.Adapter)
+	}
+	return &audioScreeningPolicy{
+		scorer:          generation.NewClient(*profile),
+		scoreThreshold:  a.ScoreThreshold,
+		minDurationMs:   a.MinDurationMs,
+		maxDurationMs:   a.MaxDurationMs,
+		maxSilenceRatio: a.MaxSilenceRatio,
+		maxClipRatio:    a.MaxClipRatio,
+		dedupDistance:   a.DedupDistance,
+	}, nil
+}
+
 // screenVariant 对变体执行初筛：美学评分 + 感知指纹判重。
 // 返回变体应处的状态、分数、感知指纹与淘汰原因。
 // 评分调用失败返回 error（改造失败，源素材停留"改造中"可重试）。
@@ -116,6 +157,119 @@ func (h *Handler) findDuplicateFingerprint(ctx context.Context, phash uint64, di
 			return false, fmt.Errorf("decode fingerprint failed with %w", err)
 		}
 		if screening.HammingDistance(phash, uint64(row.Phash)) <= distance {
+			return true, nil
+		}
+	}
+	return false, cur.Err()
+}
+
+// screenAudioVariant 对音频变体执行初筛（#84 三件套，与图像 screenVariant
+// 同构分层）：本地规则 → 云端 omni 打分 → chromaprint 判重。
+// sourceFP 为源素材的音频指纹（源素材不可解码时为 0，跳过源对照判重）。
+// 返回变体应处的状态、分数、音频指纹与淘汰原因；评分调用失败返回 error
+// （改造失败，源素材停留"改造中"可重试）。
+//
+// 规则层在打分与指纹之前短路：被规则淘汰的变体不再消耗云端评分调用与
+// CPU 指纹计算，故其分数与指纹落 0（0 同时是两者"无值"的哨兵语义）。
+// 规则淘汰复用 score_below_threshold 原因（具体规则记入运行日志）。
+func (h *Handler) screenAudioVariant(ctx context.Context, policy *audioScreeningPolicy, data []byte, format string, sourceFP uint64) (status string, score float64, afp int64, rejectReason string, err error) {
+	wav, decodeErr := screening.DecodeWav(data)
+	if decodeErr != nil {
+		// 非 WAV 变体（mp3/ogg 等）无法本地解码：规则层与指纹层跳过
+		//（与图片解码失败的处理一致，不淘汰），字节直接交云端打分
+		klog.V(4).InfoS("skip audio rules and fingerprint", "reason", decodeErr)
+	} else {
+		stats := wav.Stats()
+		if reason := audioRuleViolation(policy, stats); reason != "" {
+			klog.InfoS("audio variant rejected by local rules", "durationMs", stats.DurationMs,
+				"silenceRatio", stats.SilenceRatio, "clipRatio", stats.ClipRatio)
+			return mdb.AssetRejected, 0, 0, reason, nil
+		}
+		// chromaprint 指纹：无论后续判重结果如何都随变体持久化（回溯淘汰原因）
+		fp, fpErr := screening.AudioFingerprint(wav)
+		if fpErr != nil {
+			// 指纹失败不影响评分与入库，只是没有指纹可判重
+			klog.V(4).InfoS("skip audio fingerprint", "reason", fpErr)
+		} else {
+			afp = int64(fp) // 位型保存在 int64 中（uint64 可能超出 int64 表示范围）
+		}
+	}
+
+	// 云端 omni 打分在进入待审前自动完成并持久化；阈值 0 表示不按分数淘汰
+	rsp, scoreErr := policy.scorer.Score(ctx, &generation.ScoreRequest{
+		AudioData:   data,
+		AudioFormat: format,
+	})
+	if scoreErr != nil {
+		return "", 0, afp, "", fmt.Errorf("audio scoring failed with %w", scoreErr)
+	}
+	score = rsp.Score
+	if policy.scoreThreshold > 0 && score < policy.scoreThreshold {
+		return mdb.AssetRejected, score, afp, mdb.AssetRejectLowScore, nil
+	}
+
+	if afp != 0 {
+		duplicated, dupErr := h.findDuplicateAudioFingerprint(ctx, uint64(afp), sourceFP, policy.dedupDistance)
+		if dupErr != nil {
+			return "", score, afp, "", fmt.Errorf("audio fingerprint dedup check failed with %w", dupErr)
+		}
+		if duplicated {
+			return mdb.AssetRejected, score, afp, mdb.AssetRejectDuplicate, nil
+		}
+	}
+
+	return mdb.AssetPendingReview, score, afp, "", nil
+}
+
+// audioRuleViolation 本地规则检测（#84 三件套第一层）：时长范围、静音占比、
+// 削波占比，阈值 0 的规则不启用。命中返回 score_below_threshold（淘汰原因
+// 复用既有枚举），未命中返回空串。
+func audioRuleViolation(policy *audioScreeningPolicy, stats screening.AudioStats) string {
+	switch {
+	case policy.minDurationMs > 0 && stats.DurationMs < policy.minDurationMs:
+		klog.InfoS("audio rule hit: duration below minimum", "durationMs", stats.DurationMs, "min", policy.minDurationMs)
+		return mdb.AssetRejectLowScore
+	case policy.maxDurationMs > 0 && stats.DurationMs > policy.maxDurationMs:
+		klog.InfoS("audio rule hit: duration above maximum", "durationMs", stats.DurationMs, "max", policy.maxDurationMs)
+		return mdb.AssetRejectLowScore
+	case policy.maxSilenceRatio > 0 && stats.SilenceRatio > policy.maxSilenceRatio:
+		klog.InfoS("audio rule hit: silence ratio above maximum", "silenceRatio", stats.SilenceRatio, "max", policy.maxSilenceRatio)
+		return mdb.AssetRejectLowScore
+	case policy.maxClipRatio > 0 && stats.ClipRatio > policy.maxClipRatio:
+		klog.InfoS("audio rule hit: clip ratio above maximum", "clipRatio", stats.ClipRatio, "max", policy.maxClipRatio)
+		return mdb.AssetRejectLowScore
+	}
+	return ""
+}
+
+// findDuplicateAudioFingerprint chromaprint 指纹判重（#84）：先与源素材指纹
+// 对照（变体间判重由下方集合查询天然覆盖——同批先入库的变体也在查询范围内），
+// 再与所有未淘汰音频变体的指纹比较，汉明距离 ≤ distance 即判为雷同。
+// 与图像判重同构：淘汰记录不作为判重基准（低分雷同不连坐挡住后来者），
+// 指纹为 0 的记录不作为判重基准（不可解码的变体没有指纹）。
+func (h *Handler) findDuplicateAudioFingerprint(ctx context.Context, afp, sourceFP uint64, distance int) (bool, error) {
+	if sourceFP != 0 && screening.HammingDistance(afp, sourceFP) <= distance {
+		return true, nil
+	}
+	filter := bson.D{
+		{Key: "afp", Value: bson.D{{Key: "$ne", Value: 0}}},
+		{Key: "status", Value: bson.D{{Key: "$ne", Value: mdb.AssetRejected}}},
+	}
+	cur, err := h.asset.Find(ctx, filter,
+		options.Find().SetProjection(bson.D{{Key: "afp", Value: 1}}))
+	if err != nil {
+		return false, fmt.Errorf("find existing audio fingerprints failed with %w", err)
+	}
+	defer cur.Close(ctx)
+
+	for cur.Next(ctx) {
+		var row struct {
+			Afp int64 `bson:"afp"`
+		}
+		if err := cur.Decode(&row); err != nil {
+			return false, fmt.Errorf("decode audio fingerprint failed with %w", err)
+		}
+		if screening.HammingDistance(afp, uint64(row.Afp)) <= distance {
 			return true, nil
 		}
 	}

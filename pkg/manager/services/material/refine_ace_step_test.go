@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	"github.com/stretchr/testify/require"
@@ -28,7 +27,8 @@ import (
 // 服务端（material 链路测试用）：POST /gradio_api/upload 接收 a2a 源音频，
 // POST /gradio_api/call/__call__ 受理并记录 data 数组，GET 同路径/{event_id}
 // 输出 SSE 事件流，GET /gradio_api/file= 返回音频字节；可注入提交失败/
-// 上传失败/任务执行失败。
+// 上传失败/任务执行失败。payload 非空时按下载调用序返回自定义音频字节
+// （音频初筛 #84：需要可解码、内容可控的变体）。
 type fakeACEStep struct {
 	mu         sync.Mutex
 	server     *httptest.Server
@@ -42,6 +42,8 @@ type fakeACEStep struct {
 	// 导致故障未生效的竞态）
 	gate       chan struct{}
 	sseStarted int
+	payload    func(call int) []byte // 第 n 次音频下载返回的字节（nil 用默认夹具；音频初筛 #84：需要可解码、内容可控的变体）
+	downloads  int                   // 音频下载调用计数
 }
 
 func newFakeACEStep(t *testing.T) *fakeACEStep {
@@ -119,8 +121,17 @@ func newFakeACEStep(t *testing.T) *fakeACEStep {
 			http.NotFound(w, r)
 			return
 		}
+		f.mu.Lock()
+		f.downloads++
+		call := f.downloads
+		payloadFn := f.payload
+		f.mu.Unlock()
+		body := fakeAudioClip
+		if payloadFn != nil {
+			body = payloadFn(call)
+		}
 		w.Header().Set("Content-Type", "audio/wav")
-		_, _ = w.Write(fakeAudioClip)
+		_, _ = w.Write(body)
 	})
 
 	f.server = httptest.NewServer(mux)

@@ -59,9 +59,9 @@ type AudioTransformer interface {
 	SupportAudio2Audio() bool
 }
 
-// maxCaptionAudioB64 音频型 caption 请求的 base64 载荷上限：云端 omni 模型
-// 对 input_audio 的 base64 编码串要求 < 10MB（本地文件形态），超限在客户端
-// 即报错，不让含糊的 provider 4xx 出现在异步任务里。
+// maxCaptionAudioB64 音频型多模态请求（caption 与初筛评分，#84）的 base64
+// 载荷上限：云端 omni 模型对 input_audio 的 base64 编码串要求 < 10MB（本地
+// 文件形态），超限在客户端即报错，不让含糊的 provider 4xx 出现在异步任务里。
 const maxCaptionAudioB64 = 10 << 20
 
 // CaptionRequest 特征描述请求。图像型（ImageURL）与音频型（AudioData）
@@ -209,22 +209,34 @@ func (c *Client) captionContent(req *CaptionRequest) ([]map[string]interface{}, 
 			{"type": "image_url", "image_url": map[string]string{"url": req.ImageURL}},
 		}, nil
 	case len(req.AudioData) > 0:
-		b64 := base64.StdEncoding.EncodeToString(req.AudioData)
-		if len(b64) >= maxCaptionAudioB64 {
-			return nil, fmt.Errorf("audio payload exceeds provider limit (base64 %d bytes, limit %d)",
-				len(b64), maxCaptionAudioB64)
-		}
-		audio := map[string]interface{}{"data": "data:;base64," + b64}
-		if req.AudioFormat != "" {
-			audio["format"] = req.AudioFormat
+		audio, err := audioContentBlock(req.AudioData, req.AudioFormat)
+		if err != nil {
+			return nil, err
 		}
 		return []map[string]interface{}{
 			{"type": "text", "text": req.Prompt},
-			{"type": "input_audio", "input_audio": audio},
+			audio,
 		}, nil
 	default:
 		return nil, fmt.Errorf("caption request requires ImageURL or AudioData")
 	}
+}
+
+// audioContentBlock 构造 input_audio 内容块（OpenAI 兼容多模态消息形态，
+// 云端 omni 模型同构接受）：base64 data URI + 容器格式标记。载荷上限
+// maxCaptionAudioB64 对 caption 与评分（#84）同样适用——超限在客户端即
+// 报错，不让含糊的 provider 4xx 出现在异步任务里。
+func audioContentBlock(data []byte, format string) (map[string]interface{}, error) {
+	b64 := base64.StdEncoding.EncodeToString(data)
+	if len(b64) >= maxCaptionAudioB64 {
+		return nil, fmt.Errorf("audio payload exceeds provider limit (base64 %d bytes, limit %d)",
+			len(b64), maxCaptionAudioB64)
+	}
+	audio := map[string]interface{}{"data": "data:;base64," + b64}
+	if format != "" {
+		audio["format"] = format
+	}
+	return map[string]interface{}{"type": "input_audio", "input_audio": audio}, nil
 }
 
 // imageRequest 仅覆盖 OpenAI Images API 的最小子集；seed 为大量 OpenAI 兼容
