@@ -19,12 +19,22 @@ ACE-Step 没有 OpenAI 兼容端点，官方服务形态是 Gradio（`acestep --
 | 下标 | 参数 | 注入值 |
 |---|---|---|
 | 0 | format | 请求容器格式（缺省 `wav`） |
-| 1 | audio_duration | 请求时长；≤0 下发 -1（官方随机 30~240s） |
-| 2 | prompt | Caption 驱动的生成提示词（ADR-0003） |
-| 3 | lyrics | 恒空串（器乐/音效，无歌词条件；t2a 再生成不产歌词） |
+| 1 | audio_duration | 请求时长；≤0 下发 -1（官方随机 30~240s）；a2a 变换由编排层下发源素材时长（毫秒→秒，保留源结构） |
+| 2 | prompt | Caption 驱动的生成提示词（ADR-0003；a2a 时驱动变换方向） |
+| 3 | lyrics | 恒空串（器乐/音效，无歌词条件；不产歌词） |
 | 9 | manual_seeds | 请求 seed（整型，变体可复现，ADR-0003） |
-| 19~21 | audio2audio 组 | 恒关（a2a 变换归 #82，本 Adapter 只做 t2a） |
+| 19~21 | audio2audio 组 | t2a 恒关（false / 0.5 / nil）；a2a 见下节 |
 | 其余 | infer_step/guidance_scale/scheduler 等 | 官方默认（60 / 15.0 / euler / apg / …） |
+
+## a2a 变换（mode=transform，#82）
+
+`mediaType=audio` + `mode=transform` 的改造任务以源音频为底（remix 语义：保留源结构 + caption 驱动变换方向）：
+
+1. 编排层按 storage_key 从 MinIO 取源音频字节（与 caption 腿同一取流链路，一次取流贯穿两条腿），变体时长取源素材时长（`duration` 毫秒 → 秒；时长未知时回落 -1 随机时长）；
+2. Adapter 先 `POST {baseURL}/gradio_api/upload`（multipart `files` 表单）把源音频上传为服务端临时文件，取响应路径数组首项；
+3. 提交时 `data[19]`（audio2audio_enable）= `true`、`data[20]`（ref_audio_strength）= `0.5` 官方默认（强度越高越保留源结构，本票不做强度配置）、`data[21]`（ref_audio_input）= `{"path": <上传路径>, "meta": {"_type": "gradio.FileData"}}`。
+
+能力接缝：transform 任务的生成端在触发时断言 `generation.AudioTransformer`（ACE-Step 实现），仅 t2a 的音频生成 profile 触发即拒（400），不静默把 a2a 降级为 t2a（#81 同一纪律）。v1 Edit Tab 的 repaint（局部重绘，需时间掩码参数）与 retake（同 prompt 变体）不在此实现；上传端点为离线推导（与 gradio_client 的本地文件预处理同构），真机联调（#66）核对。
 
 ## Provider Profile 配置
 
@@ -38,7 +48,7 @@ generation:
       adapter: "ace-step"
 ```
 
-音频任务（`mediaType=audio` + `mode=regeneration`）的 caption 腿另配 `audio-caption` 型 profile（云端 omni，#80）；配生图型 generate profile 触发即拒（400）。`mediaType=audio` + `mode=transform`（a2a 变换）属 #82 范围，触发即拒「未支持」，不静默降级走 t2a。
+音频任务的 caption 腿另配 `audio-caption` 型 profile（云端 omni，#80）；regeneration 与 transform 共用同一条 ace-step profile。配生图型 generate profile 触发即拒（400，regeneration/transform 一致）。agent 工具 `trigger_audio_refinement` 不向模型暴露 profile 名，服务端按「第一个 audio-caption 型 + 第一个 ace-step 型 generate profile」解析（#82）。
 
 ## 编排语义（与图像链路同构）
 
@@ -54,5 +64,7 @@ generation:
 ## 实测待办（落地时回填）
 
 - 单曲耗时 @8GB（cpu_offload，60 步，预期分钟级）实测，回填等待上限评估；
-- ACE-Step 1.5（MIT，官方标 <4GB）升级评估（#67）：实测其 Cover/Repaint 能否覆盖 v1 的 Audio2Audio 语义——影响 #82 的 a2a Adapter 选型；
+- a2a 变换实听（#82 验收一「变体与源结构听感可辨同源」）：ref_audio_strength=0.5 的结构保留度实测，必要时再暴露强度配置；
+- ACE-Step 1.5（MIT，官方标 <4GB）升级评估：#82 已完成离线补测（结论见票评论），真机实测其 Cover/Repaint 归 #66；
+- `/gradio_api/upload` 端点与 FileData 引用形状（离线推导）随真机联调核对；
 - caption 驱动的提示词对 ACE-Step tags 语义的适配（官方样例是逗号分隔 tags，omni 产出的是自然语言描述）留真模型联调时观察。

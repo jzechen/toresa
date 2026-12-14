@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ import (
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	managergin "github.com/jzechen/toresa/pkg/manager/server/engine/gin"
 	"github.com/jzechen/toresa/pkg/manager/services"
+	"github.com/jzechen/toresa/pkg/manager/storage"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	miniocontainer "github.com/testcontainers/testcontainers-go/modules/minio"
@@ -334,12 +336,30 @@ func startMinIOStorage(t *testing.T) config.StorageConfig {
 
 // newToolEngine 装配工具链完整引擎：agent（脚本假 LLM）+ material
 // （fakeOpenverse/fakeGeneration/MinIO）。maxRounds/maxRefine ≤0 取默认。
+// extraProfiles 追加生成配置（音频链路用例注入 audio-caption/ace-step 型
+// profile，#82），缺省只有图像链路两件套——音频改造在解析 profile 时拒绝。
 func newToolEngine(
 	t *testing.T,
 	llm *toolLLM,
 	fakeOV *fakeOpenverse,
 	fakeGen *fakeGeneration,
 	maxRounds, maxRefine int,
+	extraProfiles ...config.ProviderProfile,
+) (http.Handler, mdb.Interface) {
+	t.Helper()
+	return newToolEngineWithStorage(t, llm, fakeOV, fakeGen, maxRounds, maxRefine, startMinIOStorage(t), extraProfiles...)
+}
+
+// newToolEngineWithStorage newToolEngine 的显式存储版本：音频链路用例需要
+// 向同一桶预置音频源素材夹具（#82）。
+func newToolEngineWithStorage(
+	t *testing.T,
+	llm *toolLLM,
+	fakeOV *fakeOpenverse,
+	fakeGen *fakeGeneration,
+	maxRounds, maxRefine int,
+	storageCfg config.StorageConfig,
+	extraProfiles ...config.ProviderProfile,
 ) (http.Handler, mdb.Interface) {
 	t.Helper()
 	mgo := startMongo(t)
@@ -349,13 +369,12 @@ func newToolEngine(
 		BaseURL: fakeOV.baseURL(), PageSize: 2, RequestInterval: time.Millisecond,
 		Licenses: []string{"by", "cc0"},
 	}
-	cfg.Generation = config.GenerationConfig{
-		Profiles: []config.ProviderProfile{
-			{Name: "vlm-caption", Type: "caption", BaseURL: fakeGen.server.URL, APIKey: "sk-cap", Model: "qwen-vl"},
-			{Name: "image-gen", Type: "generate", BaseURL: fakeGen.server.URL, APIKey: "sk-gen", Model: "wanx-v1"},
-		},
+	profiles := []config.ProviderProfile{
+		{Name: "vlm-caption", Type: "caption", BaseURL: fakeGen.server.URL, APIKey: "sk-cap", Model: "qwen-vl"},
+		{Name: "image-gen", Type: "generate", BaseURL: fakeGen.server.URL, APIKey: "sk-gen", Model: "wanx-v1"},
 	}
-	cfg.Storage = startMinIOStorage(t)
+	cfg.Generation = config.GenerationConfig{Profiles: append(profiles, extraProfiles...)}
+	cfg.Storage = storageCfg
 	cfg.Agent = config.AgentConfig{
 		Primary:          config.AgentEndpoint{BaseURL: llm.server.URL, APIKey: "sk-test", Model: "fake-model"},
 		Fallback:         config.AgentEndpoint{BaseURL: llm.server.URL, APIKey: "sk-test", Model: "fake-model"},
@@ -940,4 +959,173 @@ func TestAgentAudioRefineRefusalKeepsRefineQuota(t *testing.T) {
 	_, hasDone := frameOf(t, frames, "done")
 	require.True(t, hasDone)
 	require.EqualValues(t, 1, countDocs(t, mgo, mdb.RefineTaskCollection))
+}
+
+// ---- A-T13：音频改造链路已就绪（#82）：agent 工具按 GenerationSnapshot 真实
+// 解析 caption/generate profile，确认后端到端执行（a2a 变换），任务按 mode 落库 ----
+
+// agentAudioClip 音频源素材夹具字节（与 fake 产物同字节即可，链路断言不比音质）。
+var agentAudioClip = []byte("RIFF0000WAVEfmt fake-agent-audio-clip")
+
+// agentACEStep ACE-Step Gradio simple API 协议的最小假服务端（agent 链路用）：
+// POST /gradio_api/upload 接收 a2a 源音频，POST /gradio_api/call/__call__ 记录
+// data 数组，GET 同路径/{event_id} 输出 SSE complete，GET /gradio_api/file=
+// 返回音频字节。
+type agentACEStep struct {
+	mu       sync.Mutex
+	server   *httptest.Server
+	requests [][]interface{}
+	uploads  int
+}
+
+func newAgentACEStep(t *testing.T) *agentACEStep {
+	t.Helper()
+	f := &agentACEStep{}
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("POST /gradio_api/upload", func(w http.ResponseWriter, r *http.Request) {
+		if _, _, err := r.FormFile("files"); err != nil {
+			http.Error(w, "missing files field", http.StatusBadRequest)
+			return
+		}
+		f.mu.Lock()
+		f.uploads++
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`["/tmp/gradio/upload/source.wav"]`))
+	})
+
+	mux.HandleFunc("POST /gradio_api/call/__call__", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Data []interface{} `json:"data"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		f.mu.Lock()
+		f.requests = append(f.requests, body.Data)
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"event_id": "ev-1"}`))
+	})
+
+	mux.HandleFunc("GET /gradio_api/call/__call__/ev-1", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		data, _ := json.Marshal([]interface{}{map[string]interface{}{
+			"path": "/tmp/gradio/abc/output.wav",
+			"url":  fmt.Sprintf("http://%s/gradio_api/file=/tmp/gradio/abc/output.wav", r.Host),
+			"meta": map[string]string{"_type": "gradio.FileData"},
+		}})
+		_, _ = fmt.Fprintf(w, "event: complete\ndata: %s\n\n", data)
+	})
+
+	mux.HandleFunc("/gradio_api/", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/gradio_api/file=") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "audio/wav")
+		_, _ = w.Write(agentAudioClip)
+	})
+
+	f.server = httptest.NewServer(mux)
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+// (f *agentACEStep) submitted 提交的 data 数组快照。
+func (f *agentACEStep) submitted() [][]interface{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([][]interface{}(nil), f.requests...)
+}
+
+// insertAgentAudioSource 音频源素材夹具：对象落 MinIO（与引擎同一存储配置），
+// 记录入 Mongo，返回源素材 ID。
+func insertAgentAudioSource(t *testing.T, mgo mdb.Interface, storageCfg config.StorageConfig, keyword string) string {
+	t.Helper()
+	store, err := storage.NewClient(&storageCfg)
+	require.NoError(t, err)
+	require.NoError(t, store.EnsureBucket(context.Background()))
+	key := "sources/agent-audio-" + keyword + ".wav"
+	require.NoError(t, store.Put(context.Background(), key, agentAudioClip, "audio/wav"))
+
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	now := time.Now()
+	sm := mdb.SourceMaterial{
+		Id_:         "agent-audio-" + keyword,
+		MediaType:   mdb.MediaTypeAudio,
+		Keyword:     keyword,
+		Title:       "Agent tone " + keyword,
+		SourceURL:   "https://example.org/" + keyword + ".wav",
+		License:     "cc0",
+		Attribution: "Agent tone",
+		Duration:    30000,
+		Filetype:    "wav",
+		StorageKey:  key,
+		Status:      mdb.SourceMaterialCollected,
+		CollectedAt: now,
+		UpdatedAt:   now,
+	}
+	_, err = coll.InsertOne(context.Background(), sm)
+	require.NoError(t, err)
+	return sm.Id_
+}
+
+// TestAgentAudioRefineConfirmedExecutesTransform 链路就绪后（#82）：模型调
+// trigger_audio_refinement（mode=transform）→ 出确认卡 → 确认后按服务端解析
+// 的 profile 端到端执行，ACE-Step 收到 a2a 提交，任务落库 mode=transform。
+func TestAgentAudioRefineConfirmedExecutesTransform(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	ace := newAgentACEStep(t)
+	llm := newToolLLM(t, func(seq int, req toolLLMRequest) toolLLMStep {
+		if seq == 0 {
+			return toolLLMStep{ToolCalls: []toolLLMCall{{
+				ID: "call-a", Name: "trigger_audio_refinement",
+				Args: `{"sourceIDs":["agent-audio-cover"],"mode":"transform","variantCount":4}`,
+			}}}
+		}
+		return toolLLMStep{Content: "音频变换任务已发起。"}
+	})
+	storageCfg := startMinIOStorage(t)
+	h, mgo := newToolEngineWithStorage(t, llm, fakeOV, fakeGen, 0, 0, storageCfg,
+		config.ProviderProfile{Name: "omni-caption", Type: "audio-caption", BaseURL: fakeGen.server.URL, APIKey: "sk-omni", Model: "qwen3.8-omni-flash"},
+		config.ProviderProfile{Name: "ace-step-local", Type: "generate", BaseURL: ace.server.URL, Model: "ACE-Step-v1-3.5B", Adapter: "ace-step"},
+	)
+	// 夹具源素材 ID = agent-audio-cover，与 LLM 脚本参数中的 sourceIDs 对齐
+	insertAgentAudioSource(t, mgo, storageCfg, "cover")
+
+	d := doJSON(t, h, http.MethodPost, agentBase+"/chats", nil)
+	chatID, _ := d["chatID"].(string)
+	frames, _ := postMessage(t, h, chatID, map[string]string{"content": "把这段音频变换成 4 个变体"})
+
+	// 链路就绪：profile 解析通过，出示确认卡（不再被「未就绪」拒绝）
+	cf, ok := frameOf(t, frames, "pending_confirm")
+	require.True(t, ok, "链路就绪应出确认卡，实际帧: %+v", frames)
+	cid, tool, _, _ := confirmPayload(t, cf)
+	require.Equal(t, "trigger_audio_refinement", tool)
+	require.EqualValues(t, 0, countDocs(t, mgo, mdb.RefineTaskCollection), "确认前不落任务")
+
+	// 确认后真实执行：改造任务落库，mode=transform、profile 为服务端解析值
+	frames, _ = postConfirm(t, h, chatID, fmt.Sprintf(`{"confirmID":%q,"action":"confirm"}`, cid))
+	_, hasDone := frameOf(t, frames, "done")
+	require.True(t, hasDone)
+
+	coll, err := mgo.GetCollection("toresa_test", mdb.RefineTaskCollection)
+	require.NoError(t, err)
+	var task mdb.RefineTask
+	require.NoError(t, coll.FindOne(context.Background(), bson.D{}).Decode(&task))
+	require.Equal(t, mdb.MediaTypeAudio, task.MediaType)
+	require.Equal(t, mdb.ModeTransform, task.Mode)
+	require.Equal(t, "omni-caption", task.CaptionProfile, "caption profile 由服务端解析")
+	require.Equal(t, "ace-step-local", task.GenerateProfile, "generate profile 由服务端解析")
+
+	// ACE-Step 收到 a2a 提交（源音频上传 + audio2audio 打开）
+	deadline := time.Now().Add(30 * time.Second)
+	for len(ace.submitted()) < 4 {
+		require.True(t, time.Now().Before(deadline), "ace-step not called in time")
+		time.Sleep(20 * time.Millisecond)
+	}
+	require.GreaterOrEqual(t, ace.uploads, 4, "每变体先上传源音频")
+	require.Equal(t, true, ace.submitted()[0][19], "a2a 提交 audio2audio_enable 打开")
 }

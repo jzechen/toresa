@@ -104,9 +104,9 @@ func TestTriggerRefinementMediaTypeDefaults(t *testing.T) {
 	require.Len(t, assets, 4)
 }
 
-// TestTriggerRefinementAudioTaskModeScope 覆盖：audio 任务的改造方式边界
-// （票 #78 任务创建 + #81 生成编排）——transform（a2a 变换）属 #82 范围，
-// 触发即拒「未支持」且不静默走 t2a；regeneration 贯通到 ace-step 生成。
+// TestTriggerRefinementAudioTaskModeScope 覆盖：audio 任务的两种改造方式
+// （票 #78 任务创建 + #81/#82 生成编排）——regeneration 走 t2a、transform
+// 走 a2a（#82），均贯通到 ace-step 生成并在任务记录按 mode 区分；
 // caption 走 audio-caption 型 profile（#80），描述文本落源素材 Caption。
 func TestTriggerRefinementAudioTaskModeScope(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
@@ -114,29 +114,16 @@ func TestTriggerRefinementAudioTaskModeScope(t *testing.T) {
 	store, storageCfg := startMinIOStorage(t)
 	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
 
-	audioID := insertAudioSource(t, mgo, store, "tone")
+	// 两条源素材分别走 transform（a2a，#82）与 regeneration（t2a，#81）：
+	// 任务后源素材进待审不可重复触发，两 mode 各用一条
+	transformID := insertAudioSource(t, mgo, store, "tone")
+	regenID := insertAudioSource(t, mgo, store, "tone-regen")
 
-	// transform：a2a 未实现（#82），触发即拒（400），无任务残留
-	require.Equal(t, http.StatusBadRequest,
-		doJSONStatus(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
-			"sourceIDs":       []string{audioID},
-			"mediaType":       mdb.MediaTypeAudio,
-			"mode":            mdb.ModeTransform,
-			"captionProfile":  "omni-caption",
-			"generateProfile": "ace-step-local",
-			"variantCount":    4,
-		}))
-	refineColl, err := mgo.GetCollection("toresa_test", mdb.RefineTaskCollection)
-	require.NoError(t, err)
-	count, err := refineColl.CountDocuments(context.Background(), bson.D{})
-	require.NoError(t, err)
-	require.Equal(t, int64(0), count, "transform 拒绝不应残留任务")
-
-	// regeneration：audio 任务创建成功并跑到终态（生成腿走 ace-step，#81）
+	// transform：a2a 变换任务创建成功并跑到终态（生成腿走 ace-step a2a，#82）
 	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
-		"sourceIDs":       []string{audioID},
+		"sourceIDs":       []string{transformID},
 		"mediaType":       mdb.MediaTypeAudio,
-		"mode":            mdb.ModeRegeneration,
+		"mode":            mdb.ModeTransform,
 		"captionProfile":  "omni-caption",
 		"generateProfile": "ace-step-local",
 		"variantCount":    4,
@@ -146,11 +133,27 @@ func TestTriggerRefinementAudioTaskModeScope(t *testing.T) {
 	terminal := waitRefinementTerminal(t, h, taskID)
 	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "task data: %v", terminal)
 	require.Equal(t, mdb.MediaTypeAudio, terminal["mediaType"], "task data: %v", terminal)
+	require.Equal(t, mdb.ModeTransform, terminal["mode"], "task data: %v", terminal)
+
+	// regeneration：t2a 再生成任务同样贯通（#81），任务记录 mode 可区分
+	data = doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
+		"sourceIDs":       []string{regenID},
+		"mediaType":       mdb.MediaTypeAudio,
+		"mode":            mdb.ModeRegeneration,
+		"captionProfile":  "omni-caption",
+		"generateProfile": "ace-step-local",
+		"variantCount":    4,
+	})
+	taskID, _ = data["taskID"].(string)
+	require.NotEmpty(t, taskID)
+	terminal = waitRefinementTerminal(t, h, taskID)
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "task data: %v", terminal)
 	require.Equal(t, mdb.ModeRegeneration, terminal["mode"], "task data: %v", terminal)
 
 	// caption 请求形状（#80）：音频按 storage_key 从 MinIO 取流，以 input_audio
 	// 内容块（base64 data URI + 格式）喂模型，不是把 minio:// 或源站 URL 当图片传
-	require.Len(t, fakeGen.captionReqs, 1)
+	//（transform 与 regeneration 两次任务各跑一次 caption）
+	require.Len(t, fakeGen.captionReqs, 2)
 	msg := fakeGen.captionReqs[0]["messages"].([]interface{})[0].(map[string]interface{})
 	content := msg["content"].([]interface{})
 	require.Len(t, content, 2)
@@ -162,13 +165,13 @@ func TestTriggerRefinementAudioTaskModeScope(t *testing.T) {
 	require.Equal(t, "mp3", inputAudio["format"])
 
 	// 描述文本落源素材 Caption，业务端详情可见（#80 验收一）
-	detail := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/"+audioID, nil)
+	detail := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/"+transformID, nil)
 	require.Equal(t, "A watercolor painting of a golden retriever running in a sunny meadow.", detail["caption"])
 
 	// 变体落库继承 audio 类型
 	coll, err := mgo.GetCollection("toresa_test", mdb.AssetCollection)
 	require.NoError(t, err)
-	cur, err := coll.Find(context.Background(), bson.D{{Key: "source_id", Value: audioID}})
+	cur, err := coll.Find(context.Background(), bson.D{{Key: "source_id", Value: transformID}})
 	require.NoError(t, err)
 	var assets []mdb.Asset
 	require.NoError(t, cur.All(context.Background(), &assets))
@@ -177,23 +180,34 @@ func TestTriggerRefinementAudioTaskModeScope(t *testing.T) {
 		require.Equal(t, mdb.MediaTypeAudio, a.MediaType, "asset %s", a.Id_)
 	}
 
-	// trace 列表可区分音频任务与图像任务
-	trace := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/trace/"+audioID, nil)
-	refinements := trace["refinements"].([]interface{})
-	require.Len(t, refinements, 1)
-	refine := refinements[0].(map[string]interface{})
-	require.Equal(t, mdb.MediaTypeAudio, refine["mediaType"])
-	require.Equal(t, mdb.ModeRegeneration, refine["mode"])
+	// trace 列表可区分音频任务与图像任务：单源单任务，各自携带自己的 mode
+	for _, id := range []string{transformID, regenID} {
+		trace := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/trace/"+id, nil)
+		refinements := trace["refinements"].([]interface{})
+		require.Len(t, refinements, 1)
+		refine := refinements[0].(map[string]interface{})
+		require.Equal(t, mdb.MediaTypeAudio, refine["mediaType"])
+	}
+	traceTransform := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/trace/"+transformID, nil)
+	require.Equal(t, mdb.ModeTransform,
+		traceTransform["refinements"].([]interface{})[0].(map[string]interface{})["mode"])
+	traceRegen := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/trace/"+regenID, nil)
+	require.Equal(t, mdb.ModeRegeneration,
+		traceRegen["refinements"].([]interface{})[0].(map[string]interface{})["mode"])
 
 	// 源素材列表 mediaType=audio 过滤生效：只命中音频源素材
 	sources := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources?mediaType=audio", nil)
-	require.Equal(t, float64(1), sources["total"])
+	require.Equal(t, float64(2), sources["total"])
 	items := sources["sources"].([]interface{})
-	require.Equal(t, audioID, items[0].(map[string]interface{})["sourceID"])
+	ids := make([]string, 0, 2)
+	for _, it := range items {
+		ids = append(ids, it.(map[string]interface{})["sourceID"].(string))
+	}
+	require.ElementsMatch(t, []string{transformID, regenID}, ids)
 
 	sources = doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources?mediaType=image", nil)
 	for _, it := range sources["sources"].([]interface{}) {
-		require.NotEqual(t, audioID, it.(map[string]interface{})["sourceID"])
+		require.NotEqual(t, transformID, it.(map[string]interface{})["sourceID"])
 	}
 }
 

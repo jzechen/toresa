@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,14 +25,17 @@ import (
 )
 
 // fakeACEStep ACE-Step 官方 Gradio（7865）simple API 异步队列协议的最小假
-// 服务端（material 链路测试用）：POST /gradio_api/call/__call__ 受理并记录
-// data 数组，GET 同路径/{event_id} 输出 SSE 事件流，GET /gradio_api/file=
-// 返回音频字节；可注入提交失败/任务执行失败。
+// 服务端（material 链路测试用）：POST /gradio_api/upload 接收 a2a 源音频，
+// POST /gradio_api/call/__call__ 受理并记录 data 数组，GET 同路径/{event_id}
+// 输出 SSE 事件流，GET /gradio_api/file= 返回音频字节；可注入提交失败/
+// 上传失败/任务执行失败。
 type fakeACEStep struct {
 	mu         sync.Mutex
 	server     *httptest.Server
 	requests   [][]interface{} // 提交的 data 数组
+	uploads    [][]byte        // a2a 上传的源音频字节
 	failSubmit int             // >0 时提交返回该状态码（服务不可用/故障）
+	failUpload int             // >0 时上传返回该状态码
 	sseError   bool            // 事件流返回 event: error（任务执行失败）
 }
 
@@ -39,6 +43,26 @@ func newFakeACEStep(t *testing.T) *fakeACEStep {
 	t.Helper()
 	f := &fakeACEStep{}
 	mux := http.NewServeMux()
+
+	mux.HandleFunc("POST /gradio_api/upload", func(w http.ResponseWriter, r *http.Request) {
+		if f.failUpload > 0 {
+			http.Error(w, "injected upload failure", f.failUpload)
+			return
+		}
+		file, _, err := r.FormFile("files")
+		if err != nil {
+			http.Error(w, "missing files field", http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+		audio, err := io.ReadAll(file)
+		require.NoError(t, err)
+		f.mu.Lock()
+		f.uploads = append(f.uploads, audio)
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`["/tmp/gradio/upload/source.wav"]`))
+	})
 
 	mux.HandleFunc("POST /gradio_api/call/__call__", func(w http.ResponseWriter, r *http.Request) {
 		if f.failSubmit > 0 {
@@ -94,6 +118,12 @@ func (f *fakeACEStep) submitted() [][]interface{} {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([][]interface{}(nil), f.requests...)
+}
+
+func (f *fakeACEStep) uploaded() [][]byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([][]byte(nil), f.uploads...)
 }
 
 // TestRefinementAudioRegenerationWithACEStep t2a 再生成端到端（票 #81 验收一/
@@ -258,10 +288,95 @@ func TestRefinementAudioRegenerationIdempotentRetry(t *testing.T) {
 	}
 }
 
-// TestRefinementAudioGenerateProfileRejected 触发即拒（#81）：
-//   - audio + transform：a2a 变换属 #82 范围，明确报「未支持」，不静默走 t2a；
-//   - audio + 生图型 generate profile：每个变体都会失败，触发时即拒绝；
-//   - 被拒触发不残留任务、不置源素材"改造中"、不占本地 GPU 互斥。
+// TestRefinementAudioTransformWithACEStep a2a 变换端到端（票 #82 验收一/二）：
+// audio 源素材 → 云端 audio caption（fake omni）→ ACE-Step a2a（源音频上传 +
+// audio2audio 入参，Caption 驱动变换方向）→ 变体音频落 MinIO → (source_id,
+// variant_no) 入库 → 任务记录 mode=transform 与 t2a 再生成可区分。
+func TestRefinementAudioTransformWithACEStep(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	ace := newFakeACEStep(t)
+	store, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg, ace)
+	token := reviewQueueLogin(t, h)
+
+	audioID := insertAudioSource(t, mgo, store, "transform")
+	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
+		"sourceIDs":       []string{audioID},
+		"mediaType":       mdb.MediaTypeAudio,
+		"mode":            mdb.ModeTransform,
+		"captionProfile":  "omni-caption",
+		"generateProfile": "ace-step-local",
+		"variantCount":    4,
+	})
+	taskID, _ := data["taskID"].(string)
+	require.NotEmpty(t, taskID)
+	terminal := waitRefinementTerminal(t, h, taskID)
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "task data: %v", terminal)
+	require.Equal(t, mdb.MediaTypeAudio, terminal["mediaType"], "task data: %v", terminal)
+	require.Equal(t, mdb.ModeTransform, terminal["mode"], "任务记录按 mode 与再生成区分（验收二）")
+
+	// a2a 提交形状：每变体先上传源音频（MinIO 原字节），data[19] 打开
+	// audio2audio、[21] FileData 引用服务端路径、时长取源音频时长（毫秒→秒）
+	require.Len(t, ace.submitted(), 4, "每变体一次 a2a 提交")
+	require.Len(t, ace.uploaded(), 4, "每变体一次源音频上传")
+	for i, submitted := range ace.submitted() {
+		require.Len(t, submitted, 24)
+		require.Equal(t, true, submitted[19], "第 %d 次提交 audio2audio_enable 应打开", i+1)
+		require.Equal(t, 0.5, submitted[20], "ref_audio_strength 官方默认")
+		ref, ok := submitted[21].(map[string]interface{})
+		require.True(t, ok, "ref_audio_input 应为 FileData，got %T", submitted[21])
+		require.Equal(t, "/tmp/gradio/upload/source.wav", ref["path"])
+		require.EqualValues(t, 1.5, submitted[1], "audio_duration 取源素材时长（1500ms→1.5s，保留源结构）")
+		require.Equal(t, "A watercolor painting of a golden retriever running in a sunny meadow.", submitted[2],
+			"caption 驱动变换方向")
+		seed, ok := submitted[9].(float64)
+		require.True(t, ok, "manual_seeds 必须是数字（可复现），got %T", submitted[9])
+		require.Greater(t, seed, float64(0))
+	}
+	for _, uploaded := range ace.uploaded() {
+		require.Equal(t, fakeAudioClip, uploaded, "源音频按 storage_key 从 MinIO 取流上传")
+	}
+
+	// 变体入库：4 个音频变体，key/继承类型与 t2a 同构（同 #81 幂等形状）
+	variants := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/"+audioID+"/variants", nil)
+	assets := variants["assets"].([]interface{})
+	require.Len(t, assets, 4)
+	var assetIDs []string
+	for i, a := range assets {
+		asset := a.(map[string]interface{})
+		require.Equal(t, mdb.AssetPendingReview, asset["status"])
+		require.Equal(t, "ace-step-local", asset["profile"])
+		require.Equal(t, fmt.Sprintf("assets/%s/v%d.wav", audioID, i+1), asset["storageKey"])
+		stored, err := store.Get(context.Background(), asset["storageKey"].(string))
+		require.NoError(t, err)
+		require.Equal(t, fakeAudioClip, stored)
+		assetIDs = append(assetIDs, asset["assetID"].(string))
+	}
+
+	// 终审队列与试听（同 t2a 语义）：4 条 audio 待审项
+	queue := authedQueueGET(t, h, token, "")
+	require.EqualValues(t, 4, queue["total"])
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/assets/"+assetIDs[0]+"/file", nil)
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "audio/wav", rec.Header().Get("Content-Type"))
+
+	// trace 可按 mode 区分 transform 与 regeneration 任务（验收二）
+	trace := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/trace/"+audioID, nil)
+	refinements := trace["refinements"].([]interface{})
+	require.Len(t, refinements, 1)
+	require.Equal(t, mdb.ModeTransform, refinements[0].(map[string]interface{})["mode"])
+	require.Equal(t, mdb.MediaTypeAudio, refinements[0].(map[string]interface{})["mediaType"])
+}
+
+// TestRefinementAudioGenerateProfileRejected 触发即拒（#81/#82）：
+//   - audio + 生图型 generate profile（OpenAI 主干）：regeneration 与 transform
+//     都在每个变体上报错，触发时即拒绝；
+//   - 被拒触发不残留任务、不置源素材"改造中"、不占本地 GPU 互斥；
+//   - 对照组：audio + ace-step + transform（a2a，#82）可正常触发（guard 不误伤）。
 func TestRefinementAudioGenerateProfileRejected(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
@@ -280,15 +395,15 @@ func TestRefinementAudioGenerateProfileRejected(t *testing.T) {
 		}
 	}
 
-	// transform（即使配 ace-step）：未支持，触发即拒
-	require.Equal(t, http.StatusBadRequest,
-		doJSONStatus(t, h, http.MethodPost, "/v1/collector/manager/material/refinements",
-			trigger(mdb.ModeTransform, "ace-step-local")))
-
-	// regeneration + 生图型 profile（OpenAI 主干）：触发即拒
+	// 生图型 profile（OpenAI 主干，无音频能力）：regeneration 触发即拒
 	require.Equal(t, http.StatusBadRequest,
 		doJSONStatus(t, h, http.MethodPost, "/v1/collector/manager/material/refinements",
 			trigger(mdb.ModeRegeneration, "image-gen")))
+
+	// 生图型 profile：transform 同样触发即拒
+	require.Equal(t, http.StatusBadRequest,
+		doJSONStatus(t, h, http.MethodPost, "/v1/collector/manager/material/refinements",
+			trigger(mdb.ModeTransform, "image-gen")))
 
 	// 无任务残留、源素材保持"已采集"、生成端未被调用
 	refineColl, err := mgo.GetCollection("toresa_test", mdb.RefineTaskCollection)
@@ -303,10 +418,10 @@ func TestRefinementAudioGenerateProfileRejected(t *testing.T) {
 	require.NoError(t, sourceColl.FindOne(context.Background(), bson.D{{Key: "_id", Value: audioID}}).Decode(&sm))
 	require.Equal(t, mdb.SourceMaterialCollected, sm.Status, "被拒绝的触发不应改动源素材状态")
 
-	// 对照组：audio + ace-step + regeneration 可正常触发（guard 不误伤）
+	// 对照组：audio + ace-step + transform（a2a）可正常触发（guard 不误伤）
 	require.Equal(t, http.StatusOK,
 		doJSONStatus(t, h, http.MethodPost, "/v1/collector/manager/material/refinements",
-			trigger(mdb.ModeRegeneration, "ace-step-local")))
+			trigger(mdb.ModeTransform, "ace-step-local")))
 }
 
 // TestRefinementACEStepUnavailable ACE-Step 服务不可用（验收四）：任务失败并
