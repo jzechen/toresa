@@ -35,6 +35,9 @@ const ADMIN_NAV = [
 ]
 
 export function AppShell({ loggedIn, onLoggedOut }: AppShellProps) {
+  // AI 助手抽屉开关：首次打开才挂载（懒加载），之后隐藏仅平移出屏、不卸载——
+  // 关闭再打开保留会话选择、消息流与发送中的请求
+  const [agentMounted, setAgentMounted] = useState(false)
   const [agentOpen, setAgentOpen] = useState(false)
   const navigate = useNavigate()
   const { t } = useTranslation()
@@ -94,13 +97,17 @@ export function AppShell({ loggedIn, onLoggedOut }: AppShellProps) {
         <Outlet />
       </main>
 
-      {/* AI 助手右抽屉：全局可唤起（spec §3 story 10） */}
-      {agentOpen ? (
-        <AgentDrawer onClose={() => setAgentOpen(false)} />
-      ) : (
+      {/* AI 助手右抽屉：全局可唤起（spec §3 story 10）；开关按钮 + 抽屉内 ✕ 均可切换 */}
+      {agentMounted && (
+        <AgentDrawer open={agentOpen} onClose={() => setAgentOpen(false)} />
+      )}
+      {!agentOpen && (
         <Button
           className="fixed right-5 bottom-5 z-20 shadow-lg"
-          onClick={() => setAgentOpen(true)}
+          onClick={() => {
+            setAgentMounted(true)
+            setAgentOpen(true)
+          }}
           aria-label={t('nav.openAgent')}
         >
           {t('nav.agent')}

@@ -55,11 +55,13 @@ const TOOL_KEYS: Record<string, string> = {
 }
 
 interface AgentDrawerProps {
-  /** 关闭抽屉（票 #50：抽屉由 AppShell 全局唤起，头部提供关闭按钮）。可选以兼容旧挂载点。 */
-  onClose?: () => void
+  /** 抽屉开合状态：由 AppShell 持有；关闭=平移出屏隐藏，组件不卸载（会话状态保留） */
+  open: boolean
+  /** 关闭抽屉（票 #50：抽屉由 AppShell 全局唤起，头部提供关闭按钮）。 */
+  onClose: () => void
 }
 
-export default function AgentDrawer({ onClose }: AgentDrawerProps) {
+export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
   const { t } = useTranslation()
   const [chats, setChats] = useState<AgentChatSummary[]>([])
   const [chatID, setChatID] = useState<string>('')
@@ -212,7 +214,13 @@ export default function AgentDrawer({ onClose }: AgentDrawerProps) {
   )
 
   return (
-    <aside className="fixed inset-y-0 right-0 z-20 flex w-[600px] max-w-[92vw] flex-col border-l bg-card shadow-lg">
+    <aside
+      className={cn(
+        'fixed inset-y-0 right-0 z-20 flex w-[600px] max-w-[92vw] flex-col border-l bg-card shadow-lg transition-transform duration-200',
+        open ? 'translate-x-0' : 'translate-x-full',
+      )}
+      aria-hidden={!open}
+    >
       <div className="flex items-center justify-between border-b px-3.5 py-3">
         <span className="font-semibold">{t('agent.title')}</span>
         <div className="flex items-center gap-2">
