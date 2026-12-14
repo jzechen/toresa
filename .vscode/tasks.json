@@ -21,6 +21,7 @@
       "label": "deps: down",
       "type": "shell",
       "command": "docker compose down",
+      "windows": {"command": "podman compose down"},
       "options": {"cwd": "${workspaceFolder}"},
       "problemMatcher": []
     },
