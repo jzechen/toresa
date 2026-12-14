@@ -145,13 +145,13 @@ func TestUploadAudioSourceFlow(t *testing.T) {
 	require.Equal(t, voice, got)
 
 	// 可被改造任务选中：audio 任务触发贯通（与采集素材同构，验收四）；
-	// caption 走 audio-caption 型 profile（#80）
+	// caption 走 audio-caption 型 profile（#80），生成走 ace-step（#81）
 	trigger := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
 		"sourceIDs":       []string{sourceID},
 		"mediaType":       mdb.MediaTypeAudio,
-		"mode":            mdb.ModeTransform,
+		"mode":            mdb.ModeRegeneration,
 		"captionProfile":  "omni-caption",
-		"generateProfile": "image-gen",
+		"generateProfile": "ace-step-local",
 		"variantCount":    4,
 	})
 	taskID, _ := trigger["taskID"].(string)

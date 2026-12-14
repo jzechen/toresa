@@ -31,11 +31,21 @@ const (
 
 // Interface 生成客户端接缝（缝隙 B，ADR-0002：OpenAI 兼容协议主干）。
 // 实现按 Provider Profile 构造请求，可被假服务端（httptest）替换。
+// 各实现只支持自己的产出形态：不支持的方法返回明确错误（与 Caption 在
+// 生图 Adapter 上不可用的既有语义一致），调用方按任务媒体类型选方法。
 type Interface interface {
 	// Caption 调用视觉理解模型生成源素材的特征描述（Caption）
 	Caption(ctx context.Context, req *CaptionRequest) (string, error)
 	// GenerateImage 以固定 seed 调用图片生成服务，产出一张变体图片
 	GenerateImage(ctx context.Context, req *GenerateRequest) (*GeneratedImage, error)
+}
+
+// AudioGenerator 文生音频能力接口（#81）：音频改造任务在触发时按此断言
+// generate profile 是否具备产出音频的能力，配生图型 profile 触发即拒。
+type AudioGenerator interface {
+	// GenerateAudio 以固定 seed 调用音频生成服务，产出一个变体音频
+	//（t2a 再生成：Caption 驱动文生音乐/音效）
+	GenerateAudio(ctx context.Context, req *GenerateAudioRequest) (*GeneratedAudio, error)
 }
 
 // maxCaptionAudioB64 音频型 caption 请求的 base64 载荷上限：云端 omni 模型
@@ -75,6 +85,29 @@ type GeneratedImage struct {
 	Seed int64
 	// URL 生成服务的临时 URL（b64 响应时为空）
 	URL string
+}
+
+// GenerateAudioRequest 文生音频请求（#81 t2a 再生成）。
+type GenerateAudioRequest struct {
+	// Prompt 由 Caption 驱动的生成提示词（音频特征描述）
+	Prompt string
+	// Seed 随机种子，保证产物可追溯可复现（ADR-0003）
+	Seed int64
+	// Duration 音频时长（秒）；<=0 用服务端默认/随机
+	Duration float64
+	// Format 产物容器格式（wav/mp3/ogg/flac）；空用服务端默认。
+	// 变体 MinIO key 由请求的 format 决定（确定性，重试覆盖同一对象）
+	Format string
+}
+
+// GeneratedAudio 生成的音频。
+type GeneratedAudio struct {
+	// Data 音频字节
+	Data []byte
+	// Seed 本次生成实际使用的种子（响应未回传时等于请求值）
+	Seed int64
+	// Format 实际容器格式（扩展名，无点）：Content-Type 与入库存档推导用
+	Format string
 }
 
 // Client OpenAI 兼容协议生成客户端。

@@ -358,7 +358,8 @@ func (h *Handler) readAssetFile(ctx context.Context, asset *mdb.Asset) (*dto.Ass
 	return &dto.AssetFileRsp{Data: data, ContentType: fileContentType(asset.StorageKey)}, nil
 }
 
-// fileContentType 按对象 key 扩展名给出 Content-Type。
+// fileContentType 按对象 key 扩展名给出 Content-Type。音频扩展名（#81）：
+// 音频变体（wav/mp3/ogg/flac）须带 audio/* 才能在终审界面内联试听。
 func fileContentType(key string) string {
 	switch {
 	case strings.HasSuffix(key, ".png"):
@@ -367,6 +368,14 @@ func fileContentType(key string) string {
 		return "image/jpeg"
 	case strings.HasSuffix(key, ".webp"):
 		return "image/webp"
+	case strings.HasSuffix(key, ".wav"):
+		return "audio/wav"
+	case strings.HasSuffix(key, ".mp3"):
+		return "audio/mpeg"
+	case strings.HasSuffix(key, ".ogg"):
+		return "audio/ogg"
+	case strings.HasSuffix(key, ".flac"):
+		return "audio/flac"
 	default:
 		return "application/octet-stream"
 	}

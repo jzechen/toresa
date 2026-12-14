@@ -104,11 +104,11 @@ func TestTriggerRefinementMediaTypeDefaults(t *testing.T) {
 	require.Len(t, assets, 4)
 }
 
-// TestTriggerRefinementAudioTask 覆盖：audio 任务创建贯通（票 #78）——
-// 同类型 sourceIDs 可建任务、任务详情/trace 可区分音频任务、变体继承
-// audio 类型、源素材 mediaType=audio 过滤生效；caption 走 audio-caption 型
-// profile（#80），描述文本落源素材 Caption。
-func TestTriggerRefinementAudioTask(t *testing.T) {
+// TestTriggerRefinementAudioTaskModeScope 覆盖：audio 任务的改造方式边界
+// （票 #78 任务创建 + #81 生成编排）——transform（a2a 变换）属 #82 范围，
+// 触发即拒「未支持」且不静默走 t2a；regeneration 贯通到 ace-step 生成。
+// caption 走 audio-caption 型 profile（#80），描述文本落源素材 Caption。
+func TestTriggerRefinementAudioTaskModeScope(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	store, storageCfg := startMinIOStorage(t)
@@ -116,13 +116,29 @@ func TestTriggerRefinementAudioTask(t *testing.T) {
 
 	audioID := insertAudioSource(t, mgo, store, "tone")
 
-	// audio 任务（transform 方式）创建成功并跑到终态
+	// transform：a2a 未实现（#82），触发即拒（400），无任务残留
+	require.Equal(t, http.StatusBadRequest,
+		doJSONStatus(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
+			"sourceIDs":       []string{audioID},
+			"mediaType":       mdb.MediaTypeAudio,
+			"mode":            mdb.ModeTransform,
+			"captionProfile":  "omni-caption",
+			"generateProfile": "ace-step-local",
+			"variantCount":    4,
+		}))
+	refineColl, err := mgo.GetCollection("toresa_test", mdb.RefineTaskCollection)
+	require.NoError(t, err)
+	count, err := refineColl.CountDocuments(context.Background(), bson.D{})
+	require.NoError(t, err)
+	require.Equal(t, int64(0), count, "transform 拒绝不应残留任务")
+
+	// regeneration：audio 任务创建成功并跑到终态（生成腿走 ace-step，#81）
 	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
 		"sourceIDs":       []string{audioID},
 		"mediaType":       mdb.MediaTypeAudio,
-		"mode":            mdb.ModeTransform,
+		"mode":            mdb.ModeRegeneration,
 		"captionProfile":  "omni-caption",
-		"generateProfile": "image-gen",
+		"generateProfile": "ace-step-local",
 		"variantCount":    4,
 	})
 	taskID, _ := data["taskID"].(string)
@@ -130,7 +146,7 @@ func TestTriggerRefinementAudioTask(t *testing.T) {
 	terminal := waitRefinementTerminal(t, h, taskID)
 	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "task data: %v", terminal)
 	require.Equal(t, mdb.MediaTypeAudio, terminal["mediaType"], "task data: %v", terminal)
-	require.Equal(t, mdb.ModeTransform, terminal["mode"], "task data: %v", terminal)
+	require.Equal(t, mdb.ModeRegeneration, terminal["mode"], "task data: %v", terminal)
 
 	// caption 请求形状（#80）：音频按 storage_key 从 MinIO 取流，以 input_audio
 	// 内容块（base64 data URI + 格式）喂模型，不是把 minio:// 或源站 URL 当图片传
@@ -167,7 +183,7 @@ func TestTriggerRefinementAudioTask(t *testing.T) {
 	require.Len(t, refinements, 1)
 	refine := refinements[0].(map[string]interface{})
 	require.Equal(t, mdb.MediaTypeAudio, refine["mediaType"])
-	require.Equal(t, mdb.ModeTransform, refine["mode"])
+	require.Equal(t, mdb.ModeRegeneration, refine["mode"])
 
 	// 源素材列表 mediaType=audio 过滤生效：只命中音频源素材
 	sources := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources?mediaType=audio", nil)

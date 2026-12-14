@@ -12,11 +12,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -232,6 +234,43 @@ func newSettingsFakeGen(t *testing.T) *fakeSettingsGen {
 	return f
 }
 
+// fakeSettingsACEStep ACE-Step Gradio simple API 的最小假服务端（audio 改造
+// 生成腿用）：POST 受理返回 event_id，GET 事件流回 complete（FileData url），
+// /gradio_api/file= 返回音频字节。
+type fakeSettingsACEStep struct {
+	server *httptest.Server
+}
+
+func newSettingsACEStep(t *testing.T) *fakeSettingsACEStep {
+	t.Helper()
+	f := &fakeSettingsACEStep{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /gradio_api/call/__call__", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"event_id": "ev-1"}`))
+	})
+	mux.HandleFunc("GET /gradio_api/call/__call__/ev-1", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		data, _ := json.Marshal([]interface{}{map[string]interface{}{
+			"path": "/tmp/gradio/abc/output.wav",
+			"url":  fmt.Sprintf("http://%s/gradio_api/file=/tmp/gradio/abc/output.wav", r.Host),
+			"meta": map[string]string{"_type": "gradio.FileData"},
+		}})
+		_, _ = fmt.Fprintf(w, "event: complete\ndata: %s\n\n", data)
+	})
+	mux.HandleFunc("/gradio_api/", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/gradio_api/file=") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "audio/wav")
+		_, _ = w.Write([]byte("RIFF0000WAVEfmt fake-ace-step-output"))
+	})
+	f.server = httptest.NewServer(mux)
+	t.Cleanup(f.server.Close)
+	return f
+}
+
 func (f *fakeSettingsGen) captionAuths() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -361,6 +400,7 @@ func TestPutGenerationSettingsHotReload(t *testing.T) {
 func TestPutGenerationSettingsAudioCaptionHotReload(t *testing.T) {
 	mgo := startMongo(t)
 	fake := newSettingsFakeGen(t)
+	ace := newSettingsACEStep(t)
 	store, storageCfg := startSettingsMinIO(t)
 
 	cfg := newAdminTestConfig("admin", "settings-pass-1", "test-jwt-secret")
@@ -368,6 +408,7 @@ func TestPutGenerationSettingsAudioCaptionHotReload(t *testing.T) {
 		Profiles: []config.ProviderProfile{
 			{Name: "omni-caption", Type: config.ProviderTypeAudioCaption, BaseURL: fake.server.URL, APIKey: "sk-omni-secret-1111", Model: "omni-old"},
 			{Name: "image-gen", Type: config.ProviderTypeGenerate, BaseURL: fake.server.URL, APIKey: "sk-gen-secret-4321", Model: "image-old"},
+			{Name: "ace-step-local", Type: config.ProviderTypeGenerate, BaseURL: ace.server.URL, Model: "ACE-Step-v1-3.5B", Adapter: "ace-step"},
 		},
 	}
 	cfg.Storage = storageCfg
@@ -384,9 +425,9 @@ func TestPutGenerationSettingsAudioCaptionHotReload(t *testing.T) {
 		data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
 			"sourceIDs":       []string{"src-omni-hot"},
 			"mediaType":       "audio",
-			"mode":            "transform",
+			"mode":            "regeneration",
 			"captionProfile":  "omni-caption",
-			"generateProfile": "image-gen",
+			"generateProfile": "ace-step-local",
 			"variantCount":    4,
 		})
 		taskID, _ := data["taskID"].(string)
@@ -409,7 +450,7 @@ func TestPutGenerationSettingsAudioCaptionHotReload(t *testing.T) {
 	put := map[string]interface{}{
 		"profiles": []map[string]interface{}{
 			{"name": "omni-caption", "type": config.ProviderTypeAudioCaption, "baseURL": fake.server.URL, "apiKey": "", "model": "omni-new"},
-			{"name": "image-gen", "type": config.ProviderTypeGenerate, "baseURL": fake.server.URL, "apiKey": "sk-gen-secret-4321", "model": "image-old"},
+			{"name": "ace-step-local", "type": config.ProviderTypeGenerate, "baseURL": ace.server.URL, "model": "ACE-Step-v1-3.5B", "adapter": "ace-step"},
 		},
 		"screening": map[string]interface{}{},
 	}

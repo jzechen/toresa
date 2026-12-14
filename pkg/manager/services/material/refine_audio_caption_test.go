@@ -35,9 +35,9 @@ func TestTriggerRefinementAudioCaptionProfileRequired(t *testing.T) {
 		return map[string]interface{}{
 			"sourceIDs":       []string{audioID},
 			"mediaType":       mdb.MediaTypeAudio,
-			"mode":            mdb.ModeTransform,
+			"mode":            mdb.ModeRegeneration,
 			"captionProfile":  captionProfile,
-			"generateProfile": "image-gen",
+			"generateProfile": "ace-step-local",
 			"variantCount":    4,
 		}
 	}
@@ -107,9 +107,9 @@ func TestRefineAudioSourceWithoutStorageObject(t *testing.T) {
 	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
 		"sourceIDs":       []string{"audio-src-noobj"},
 		"mediaType":       mdb.MediaTypeAudio,
-		"mode":            mdb.ModeTransform,
+		"mode":            mdb.ModeRegeneration,
 		"captionProfile":  "omni-caption",
-		"generateProfile": "image-gen",
+		"generateProfile": "ace-step-local",
 		"variantCount":    4,
 	})
 	taskID, _ := data["taskID"].(string)

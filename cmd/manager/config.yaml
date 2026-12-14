@@ -77,6 +77,22 @@ generation:
     #   model: "flux2_klein_4b_fp8.safetensors"   # 仅入库存档用；实际模型由 workflow 固定
     #   adapter: "comfyui"
     #   workflow: '{"4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "${model}"}}, "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "${prompt}", "clip": ["4", 1]}}, "5": {"class_type": "EmptyLatentImage", "inputs": {"width": "${width}", "height": "${height}", "batch_size": 1}}, "3": {"class_type": "KSampler", "inputs": {"seed": "${seed}", "steps": 4, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1, "model": ["4", 0], "positive": ["6", 0], "negative": ["6", 0], "latent_image": ["5", 0]}}, "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}}, "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "toresa", "images": ["8", 0]}}}'
+    # 本地文生音频（#81，选型依据 #60）：ACE-Step 官方 Gradio 跑 Windows 原生
+    # 127.0.0.1:7865（--cpu_offload true --overlapped_decode true），manager
+    # 容器内经 host.containers.internal 访问宿主机。音频任务走
+    # 「audio caption（omni）→ ACE-Step t2a」链路；与 ComfyUI 显存互斥换班，
+    # 样例与协议说明见 docs/integrations/ace-step-adapter.md。
+    # - name: "ace-step-local"
+    #   type: "generate"
+    #   baseURL: "http://host.containers.internal:7865"
+    #   model: "ACE-Step-v1-3.5B"   # 仅入库存档用（Asset.model）
+    #   adapter: "ace-step"
+    # 云端音频 caption（#80，t2a 链路的描述腿）：qwen3.8-omni-flash 兼容模式
+    # 直连，音频按 input_audio（base64 <10MB）下发
+    # - name: "qwen-omni-audio-caption"
+    #   type: "audio-caption"
+    #   baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    #   model: "qwen3.8-omni-flash"
     - name: "aesthetic"
       type: "score"
       baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"

@@ -39,6 +39,8 @@ func NewGenerator(profile ProviderProfile) (Interface, error) {
 		return NewDashscopeImageAdapter(profile), nil
 	case AdapterNameComfyUI:
 		return NewComfyUIAdapter(profile), nil
+	case AdapterNameACEStep:
+		return NewACEStepAdapter(profile), nil
 	default:
 		return nil, fmt.Errorf("unknown generation adapter %q (profile %q)", profile.Adapter, profile.Name)
 	}

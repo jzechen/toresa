@@ -53,6 +53,12 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 		mode = mdb.ModeRegeneration
 	}
 
+	// 音频变换（a2a remix/retake）属 #82 范围，本票只做 t2a 再生成（#81）：
+	// 触发即拒，绝不静默降级走 t2a（把源音频描述当提示词重生成不是变换）
+	if mediaType == mdb.MediaTypeAudio && mode == mdb.ModeTransform {
+		klog.InfoS("audio transform mode not supported yet", "profile", req.GenerateProfile)
+		return nil, errcode.InvalidArgument
+	}
 	// profile 在触发时校验：名字不存在或类型不匹配立即报错，不进异步流程。
 	// 读快照：settings 热更新（ADR-0006）会在运行中整段替换配置
 	gen := h.conf.GenerationSnapshot()
@@ -71,9 +77,18 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 	}
 	// 生成客户端按 adapter 配置构造（ADR-0002）：adapter 名未注册同样属于
 	// 配置错误，触发时即拒绝，不让任务进异步流程后才失败
-	if _, err := generation.NewGenerator(*generateProfile); err != nil {
+	generateClient, err := generation.NewGenerator(*generateProfile)
+	if err != nil {
 		klog.ErrorS(err, "generate client not available", "profile", req.GenerateProfile)
 		return nil, errcode.InvalidArgument
+	}
+	// 音频任务的生成端必须支持文生音频（#81）：配了生图型 profile 会在每个
+	// 变体上报错，触发时即拒绝
+	if mediaType == mdb.MediaTypeAudio {
+		if _, ok := generateClient.(generation.AudioGenerator); !ok {
+			klog.InfoS("generate profile does not support audio generation", "profile", req.GenerateProfile, "adapter", generateProfile.Adapter)
+			return nil, errcode.InvalidArgument
+		}
 	}
 	// comfyui Adapter 的 workflow 模板缺失同样触发即拒（否则任务进异步流程后
 	// 才在每个变体上报错，白占本地 GPU 互斥）
@@ -325,23 +340,39 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 	}
 	captionClient := generation.NewClient(*captionProfile)
 	// 生成走 NewGenerator 分发（ADR-0002）：profile 配了 adapter（如百炼生图
-	// 的 dashscope-image）走 Adapter，否则走 OpenAI 兼容主干
+	// 的 dashscope-image、本地 ace-step）走 Adapter，否则走 OpenAI 兼容主干
 	generateClient, err := generation.NewGenerator(*generateProfile)
 	if err != nil {
 		h.failRefinement(task, err)
 		return
 	}
+	// 音频任务需要文生音频能力（#81）：触发侧已按同一缝隙校验，但热更新
+	//（ADR-0006）可能中途换 profile，快照不一致时整批兜底失败
+	var audioGenerator generation.AudioGenerator
+	if task.MediaType == mdb.MediaTypeAudio {
+		ag, ok := generateClient.(generation.AudioGenerator)
+		if !ok {
+			h.failRefinement(task, fmt.Errorf("generate profile %q does not support audio generation", task.GenerateProfile))
+			return
+		}
+		audioGenerator = ag
+	}
 
-	// 初筛策略：未配置 score 类 profile 时为 nil（变体直接进入待审）
-	policy, err := h.buildScreeningPolicy()
-	if err != nil {
-		h.failRefinement(task, err)
-		return
+	// 初筛策略：未配置 score 类 profile 时为 nil（变体直接进入待审）。
+	// 音频变体不走图像初筛（美学评分/感知指纹只对图像有意义；音频初筛
+	// 三件套见 #61 第 8 条，独立范围）
+	var policy *screeningPolicy
+	if task.MediaType != mdb.MediaTypeAudio {
+		policy, err = h.buildScreeningPolicy()
+		if err != nil {
+			h.failRefinement(task, err)
+			return
+		}
 	}
 
 	done, succeeded, failed := int32(0), int32(0), int32(0)
 	for _, sourceID := range task.SourceIDs {
-		if err := h.refineOneSource(ctx, task, sourceID, captionClient, generateClient, generateProfile.Model, policy); err != nil {
+		if err := h.refineOneSource(ctx, task, sourceID, captionClient, generateClient, audioGenerator, generateProfile.Model, policy); err != nil {
 			klog.ErrorS(err, "refine source material failed", "taskID", task.Id_, "sourceID", sourceID)
 			failed++
 		} else {
@@ -369,7 +400,9 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 		"succeeded", succeeded, "failed", failed)
 }
 
-// refineOneSource 改造单条源素材：Caption → N 个变体 → MinIO → 初筛 → 变体入库。
+// refineOneSource 改造单条源素材：Caption → N 个变体 → MinIO → 初筛（图像）→
+// 变体入库。生成端按任务媒体类型走：图像 GenerateImage、音频 GenerateAudio
+// （#81 t2a，Caption 驱动文生音乐/音效，变体 key assets/{id}/v{n}.{ext}）。
 // 返回 error 时源素材停留"改造中"并已记录 refine_error。
 func (h *Handler) refineOneSource(
 	ctx context.Context,
@@ -377,6 +410,7 @@ func (h *Handler) refineOneSource(
 	sourceID string,
 	captionClient generation.Interface,
 	generateClient generation.Interface,
+	audioGenerator generation.AudioGenerator,
 	generateModel string,
 	policy *screeningPolicy,
 ) error {
@@ -408,32 +442,53 @@ func (h *Handler) refineOneSource(
 	}
 
 	// 2. 再生成：按变体数批量产出，每个变体独立 seed（可追溯可复现，ADR-0003）；
-	// Caption 即生成提示词，保证参数可追溯
+	// Caption 即生成提示词，保证参数可追溯。生成端按任务媒体类型分流（#81）：
+	// 音频走 GenerateAudio（t2a 文生，transform 变换在触发侧已拒，#82），
+	// 变体文件按产物容器格式落 key（确定性，重试覆盖同一对象）
 	for i := int32(1); i <= task.VariantCount; i++ {
 		seed := rand.Int63()
-		img, err := generateClient.GenerateImage(ctx, &generation.GenerateRequest{
-			Prompt: caption,
-			Seed:   seed,
-		})
-		if err != nil {
-			return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
+
+		var key, contentType string
+		var imageData []byte
+		if task.MediaType == mdb.MediaTypeAudio {
+			audio, err := audioGenerator.GenerateAudio(ctx, &generation.GenerateAudioRequest{
+				Prompt: caption,
+				Seed:   seed,
+			})
+			if err != nil {
+				return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
+			}
+			key = fmt.Sprintf("assets/%s/v%d.%s", sourceID, i, audio.Format)
+			contentType = audioContentType(audio.Format)
+			imageData = audio.Data
+		} else {
+			img, err := generateClient.GenerateImage(ctx, &generation.GenerateRequest{
+				Prompt: caption,
+				Seed:   seed,
+			})
+			if err != nil {
+				return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
+			}
+			key = fmt.Sprintf("assets/%s/v%d.png", sourceID, i)
+			contentType = "image/png"
+			imageData = img.Data
 		}
 
 		// 3. 变体文件入 MinIO；key 只由 source_id + variant_no 决定（与任务无关），
 		//    重试覆盖同一对象，不产生孤儿对象（ADR-0004）
-		key := fmt.Sprintf("assets/%s/v%d.png", sourceID, i)
-		if err := h.store.Put(ctx, key, img.Data, "image/png"); err != nil {
+		if err := h.store.Put(ctx, key, imageData, contentType); err != nil {
 			return h.failSource(sourceID, fmt.Errorf("store variant %d: %w", i, err))
 		}
 
-		// 4. 初筛：美学评分 + 感知指纹判重（未配置初筛时直接进入待审）
+		// 4. 初筛：美学评分 + 感知指纹判重（未配置初筛时直接进入待审；
+		//    音频任务不建初筛策略，见 runRefinement）
 		status := mdb.AssetPendingReview
 		var score float64
 		var phash int64
 		var rejectReason string
 		if policy != nil {
 			var screenErr error
-			status, score, phash, rejectReason, screenErr = h.screenVariant(ctx, policy, img.Data)
+			status, score, phash, rejectReason, screenErr = h.screenVariant(ctx, policy, imageData)
 			if screenErr != nil {
 				return h.failSource(sourceID, fmt.Errorf("screen variant %d: %w", i, screenErr))
 			}
