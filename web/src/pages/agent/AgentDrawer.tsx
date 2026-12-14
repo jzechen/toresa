@@ -26,6 +26,7 @@ import { ApiError } from '../../api/client'
 import { useAgentSelection } from '../../state/agentSelection'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 /** 输入框统一观感（原生 textarea + token 化边框/圆角，shadcn 暂未引入 Textarea 组件） */
@@ -68,6 +69,8 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
   const [bubbles, setBubbles] = useState<Bubble[]>([])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
+  /** 历史会话栏展开/收起（收起后对话区占满抽屉） */
+  const [historyOpen, setHistoryOpen] = useState(true)
   const [listError, setListError] = useState('')
   const [selection, clearSelection] = useAgentSelection()
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -243,36 +246,55 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
       </div>
 
       <div className="flex min-h-0 flex-1">
-        {/* 历史会话侧栏：与对话区分栏渲染，避免列表项（摘要+时间）被误读为对话消息 */}
-        <div className="flex w-36 shrink-0 flex-col border-r">
-          <div className="border-b px-2.5 py-2 text-xs font-medium text-muted-foreground">
-            {t('agent.history')}
-          </div>
-          <div className="flex flex-1 flex-col gap-1 overflow-auto p-2">
-            {listError && <p className="text-xs text-muted-foreground">{listError}</p>}
-            {chats.length === 0 && !listError && (
-              <p className="text-xs text-muted-foreground">{t('agent.noChats')}</p>
+        {/* 历史会话侧栏：与对话区分栏渲染，避免列表项（摘要+时间）被误读为对话消息；可收起 */}
+        <div
+          className={cn(
+            'flex shrink-0 flex-col border-r',
+            historyOpen ? 'w-36' : 'w-10',
+          )}
+        >
+          <div className="flex items-center justify-between border-b py-2 pl-2.5 pr-1">
+            {historyOpen && (
+              <span className="text-xs font-medium text-muted-foreground">{t('agent.history')}</span>
             )}
-            {chats.map((c) => (
-              <button
-                key={c.chatID}
-                className={cn(
-                  'flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-accent disabled:cursor-default',
-                  c.chatID === chatID && 'bg-accent font-semibold text-primary',
-                )}
-                onClick={() => void switchChat(c.chatID)}
-                disabled={sending}
-                title={c.summary || t('agent.emptyChat')}
-              >
-                <span className="max-w-full overflow-hidden text-ellipsis whitespace-nowrap text-[13px]">
-                  {c.summary || t('agent.emptyChat')}
-                </span>
-                <span className="text-[11px] text-muted-foreground">
-                  {new Date(c.updatedAt).toLocaleString()}
-                </span>
-              </button>
-            ))}
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-7 shrink-0"
+              onClick={() => setHistoryOpen((v) => !v)}
+              aria-label={historyOpen ? t('agent.hideHistory') : t('agent.showHistory')}
+              title={historyOpen ? t('agent.hideHistory') : t('agent.showHistory')}
+            >
+              {historyOpen ? <ChevronRight className="size-4" /> : <ChevronLeft className="size-4" />}
+            </Button>
           </div>
+          {historyOpen && (
+            <div className="flex flex-1 flex-col gap-1 overflow-auto p-2">
+              {listError && <p className="text-xs text-muted-foreground">{listError}</p>}
+              {chats.length === 0 && !listError && (
+                <p className="text-xs text-muted-foreground">{t('agent.noChats')}</p>
+              )}
+              {chats.map((c) => (
+                <button
+                  key={c.chatID}
+                  className={cn(
+                    'flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-accent disabled:cursor-default',
+                    c.chatID === chatID && 'bg-accent font-semibold text-primary',
+                  )}
+                  onClick={() => void switchChat(c.chatID)}
+                  disabled={sending}
+                  title={c.summary || t('agent.emptyChat')}
+                >
+                  <span className="max-w-full overflow-hidden text-ellipsis whitespace-nowrap text-[13px]">
+                    {c.summary || t('agent.emptyChat')}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    {new Date(c.updatedAt).toLocaleString()}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* 对话区：仅当前会话的消息流 + 输入 */}
