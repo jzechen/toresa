@@ -83,6 +83,16 @@ func (c *Client) Get(ctx context.Context, key string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// Stat 返回对象大小（字节）；导出打包的体积上限校验用（真实对象大小，
+// 不按源素材尺寸估算）。
+func (c *Client) Stat(ctx context.Context, key string) (int64, error) {
+	info, err := c.mc.StatObject(ctx, c.bucket, key, minio.StatObjectOptions{})
+	if err != nil {
+		return 0, fmt.Errorf("stat object %s failed with %w", key, err)
+	}
+	return info.Size, nil
+}
+
 // Delete 删除一个对象；对象本不存在时同样视为成功（S3 语义，删除幂等）。
 func (c *Client) Delete(ctx context.Context, key string) error {
 	if err := c.mc.RemoveObject(ctx, c.bucket, key, minio.RemoveObjectOptions{}); err != nil {

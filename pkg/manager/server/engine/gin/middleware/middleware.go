@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-var Middlewares = []gin.HandlerFunc{gin.Recovery(), RateLimiter(), ErrorHandler()}
+var Middlewares = []gin.HandlerFunc{gin.Recovery(), CORS(), RateLimiter(), ErrorHandler()}
 
 func LoggerHandler() gin.HandlerFunc {
 	return gin.LoggerWithFormatter(func(param gin.LogFormatterParams) string {
@@ -43,7 +43,11 @@ func RateLimiter() gin.HandlerFunc {
 		if limiter.Allow() {
 			ctx.Next()
 		} else {
-			ctx.Abort()
+			// 限流统一返回 429 JSON 响应体，不再裸 Abort（空响应）
+			ctx.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
+				"code": errcode.TooManyRequests,
+				"msg":  errcode.TooManyRequests.Error(),
+			})
 		}
 	}
 }
@@ -64,6 +68,21 @@ func ErrorHandler() gin.HandlerFunc {
 				}
 				if ec == errcode.Conflict {
 					ctx.JSON(http.StatusConflict, gin.H{"code": ec, "msg": ec.Error()})
+					return
+				}
+				// 未登录/登录过期
+				if ec == errcode.Unauthorized {
+					ctx.JSON(http.StatusUnauthorized, gin.H{"code": ec, "msg": ec.Error()})
+					return
+				}
+				// 已登录但无权限
+				if ec == errcode.Forbidden {
+					ctx.JSON(http.StatusForbidden, gin.H{"code": ec, "msg": ec.Error()})
+					return
+				}
+				// 触发限流
+				if ec == errcode.TooManyRequests {
+					ctx.JSON(http.StatusTooManyRequests, gin.H{"code": ec, "msg": ec.Error()})
 					return
 				}
 				// 服务端内部错误（服务器/数据库故障）不属于 400 语义

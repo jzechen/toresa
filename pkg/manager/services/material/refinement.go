@@ -33,13 +33,22 @@ const captionPrompt = "请描述这张图片的主体、构图、风格与色调
 // TriggerRefinement 对一批源素材触发改造：创建改造任务、把源素材置为"改造中"，
 // 异步执行 Caption → 再生成；变体全部进入"待审"（本票不做初筛）。
 func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinementReq) (*dto.TriggerRefinementRsp, error) {
-	// profile 在触发时校验：名字不存在或类型不匹配立即报错，不进异步流程
-	if _, err := h.conf.Generation.Profile(req.CaptionProfile, config.ProviderTypeCaption); err != nil {
+	// profile 在触发时校验：名字不存在或类型不匹配立即报错，不进异步流程。
+	// 读快照：settings 热更新（ADR-0006）会在运行中整段替换配置
+	gen := h.conf.GenerationSnapshot()
+	if _, err := gen.Profile(req.CaptionProfile, config.ProviderTypeCaption); err != nil {
 		klog.ErrorS(err, "caption profile not configured", "profile", req.CaptionProfile)
 		return nil, errcode.InvalidArgument
 	}
-	if _, err := h.conf.Generation.Profile(req.GenerateProfile, config.ProviderTypeGenerate); err != nil {
+	generateProfile, err := gen.Profile(req.GenerateProfile, config.ProviderTypeGenerate)
+	if err != nil {
 		klog.ErrorS(err, "generate profile not configured", "profile", req.GenerateProfile)
+		return nil, errcode.InvalidArgument
+	}
+	// 生成客户端按 adapter 配置构造（ADR-0002）：adapter 名未注册同样属于
+	// 配置错误，触发时即拒绝，不让任务进异步流程后才失败
+	if _, err := generation.NewGenerator(*generateProfile); err != nil {
+		klog.ErrorS(err, "generate client not available", "profile", req.GenerateProfile)
 		return nil, errcode.InvalidArgument
 	}
 	if h.store == nil {
@@ -171,22 +180,8 @@ func (h *Handler) ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*
 	}
 
 	rsp := &dto.ListVariantsRsp{Assets: make([]dto.AssetRsp, 0, len(assets))}
-	for _, a := range assets {
-		rsp.Assets = append(rsp.Assets, dto.AssetRsp{
-			AssetID:      a.Id_,
-			SourceID:     a.SourceID,
-			TaskID:       a.TaskID,
-			VariantNo:    a.VariantNo,
-			Status:       a.Status,
-			StorageKey:   a.StorageKey,
-			Profile:      a.Profile,
-			Model:        a.Model,
-			Prompt:       a.Prompt,
-			Seed:         a.Seed,
-			Score:        a.Score,
-			RejectReason: a.RejectReason,
-			CreatedAt:    a.CreatedAt,
-		})
+	for i := range assets {
+		rsp.Assets = append(rsp.Assets, assetToRsp(&assets[i]))
 	}
 	return rsp, nil
 }
@@ -207,18 +202,27 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 		return
 	}
 
-	captionProfile, err := h.conf.Generation.Profile(task.CaptionProfile, config.ProviderTypeCaption)
+	// 取一次快照贯穿整批素材：settings 热更新后新任务用新值，
+	// 进行中的任务整批保持同一份配置（ADR-0006 热生效语义）
+	gen := h.conf.GenerationSnapshot()
+	captionProfile, err := gen.Profile(task.CaptionProfile, config.ProviderTypeCaption)
 	if err != nil {
 		h.failRefinement(task, err)
 		return
 	}
-	generateProfile, err := h.conf.Generation.Profile(task.GenerateProfile, config.ProviderTypeGenerate)
+	generateProfile, err := gen.Profile(task.GenerateProfile, config.ProviderTypeGenerate)
 	if err != nil {
 		h.failRefinement(task, err)
 		return
 	}
 	captionClient := generation.NewClient(*captionProfile)
-	generateClient := generation.NewClient(*generateProfile)
+	// 生成走 NewGenerator 分发（ADR-0002）：profile 配了 adapter（如百炼生图
+	// 的 dashscope-image）走 Adapter，否则走 OpenAI 兼容主干
+	generateClient, err := generation.NewGenerator(*generateProfile)
+	if err != nil {
+		h.failRefinement(task, err)
+		return
+	}
 
 	// 初筛策略：未配置 score 类 profile 时为 nil（变体直接进入待审）
 	policy, err := h.buildScreeningPolicy()

@@ -14,6 +14,7 @@ import (
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	"github.com/jzechen/toresa/pkg/manager/server/engine"
 	"github.com/jzechen/toresa/pkg/manager/server/engine/gin"
+	"github.com/jzechen/toresa/pkg/manager/server/engine/gin/middleware"
 	"github.com/jzechen/toresa/pkg/manager/server/rate"
 	"github.com/jzechen/toresa/pkg/manager/services"
 	"k8s.io/klog/v2"
@@ -35,6 +36,12 @@ type ManagerServer struct {
 func NewCollectorManagerServer(ctx context.Context, cfg *config.CollectorManager) (*ManagerServer, error) {
 	klog.V(4).Info("initialize rate limiter")
 	rate.InitRateLimiter(&cfg.Server)
+
+	klog.V(4).Info("initialize cors filter")
+	middleware.InitCORS(cfg.Server.CORSOrigins)
+
+	klog.V(4).Info("initialize admin jwt secret")
+	middleware.InitJWT([]byte(cfg.Admin.JWTSecret))
 
 	klog.V(4).Info("initialize server listener")
 	addr := net.JoinHostPort(cfg.Server.Addr, strconv.Itoa(cfg.Server.Port))

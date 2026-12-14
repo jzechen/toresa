@@ -27,8 +27,14 @@ type Interface interface {
 	GetRefinement(ctx context.Context, req *dto.GetRefinementReq) (*dto.RefinementRsp, error)
 	// GetSourceMaterial 查询单条源素材（含 Caption 与改造状态）
 	GetSourceMaterial(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceMaterialRsp, error)
+	// ListSourceMaterials 源素材分页列表（素材库页数据源，按任务/状态/关键词/媒体类型筛选）
+	ListSourceMaterials(ctx context.Context, req *dto.ListSourceMaterialsReq) (*dto.ListSourceMaterialsRsp, error)
+	// GetSourceMaterialFile 读取源素材文件（缩略图/原图代理）
+	GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceFileRsp, error)
 	// ListVariants 查询某源素材产出的全部变体（含完整生成参数）
 	ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*dto.ListVariantsRsp, error)
+	// GetMaterialTrace 源素材全过程详情聚合（源素材/采集任务/改造任务/全部变体）
+	GetMaterialTrace(ctx context.Context, req *dto.GetMaterialTraceReq) (*dto.MaterialTraceRsp, error)
 
 	// ListReviewQueue 审核队列：待审素材与其源素材、Caption、生成参数对照
 	ListReviewQueue(ctx context.Context, req *dto.GetReviewQueueReq) (*dto.ReviewQueueRsp, error)
@@ -40,4 +46,11 @@ type Interface interface {
 	GetAssetFile(ctx context.Context, req *dto.GetAssetFileReq) (*dto.AssetFileRsp, error)
 	// DownloadAsset 下载已上架素材文件，附许可证与署名元数据
 	DownloadAsset(ctx context.Context, req *dto.GetAssetFileReq) (*dto.DownloadAssetRsp, error)
+
+	// CreateExport 发起批量导出：创建导出包并异步打包（spec §7.4）
+	CreateExport(ctx context.Context, req *dto.CreateExportReq) (*dto.CreateExportRsp, error)
+	// GetExport 查询导出包打包状态（pending|packing|ready|failed）
+	GetExport(ctx context.Context, req *dto.GetExportReq) (*dto.ExportRsp, error)
+	// GetExportFile 读取导出包 zip（素材文件 + metadata.json 清单）
+	GetExportFile(ctx context.Context, req *dto.GetExportReq) (*dto.ExportFileRsp, error)
 }

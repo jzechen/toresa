@@ -37,7 +37,7 @@ func main() {
 		{
 			name: "容器 CLI（podman/docker）与守护端可达",
 			hint: "Windows: podman machine start；macOS: colima start",
-			run: func(string) error { return cliErr },
+			run:  func(string) error { return cliErr },
 		},
 		{
 			name: "compose provider（<cli> compose version）",

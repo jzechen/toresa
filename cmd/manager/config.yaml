@@ -4,6 +4,10 @@ server:
   limit: 50
   burst: 100
   requestTimeout: 60s
+  # CORS 跨域白名单：开发期放行 vite dev（http://localhost:5173）；
+  # 为空表示不启用 CORS（生产同源托管）
+  corsOrigins:
+    - "http://localhost:5173"
 mongo:
   addr: "mongodb://root:root@127.0.0.1:27017"
   database: "test"
@@ -41,7 +45,8 @@ openverse:
     - "pdm"
 # 生成配置（Provider Profile）：OpenAI 兼容协议，任务按 profile 名引用（ADR-0002）
 # type: caption 视觉理解（源素材特征描述）/ generate 图片生成（变体产出）/ score 美学评分（初筛）
-# 非标协议评分服务加 adapter 字段走 Adapter 接入，其余参数仍从本 profile 读取
+# 非标协议服务加 adapter 字段走 Adapter 接入，其余参数仍从本 profile 读取
+# （带 adapter 的 profile 的 baseURL 须为对应原生协议根地址）
 generation:
   profiles:
     # 2026-12-11 选型（ADR-0007）：百炼为 caption/score/generate 主力；
@@ -53,11 +58,11 @@ generation:
       model: "qwen3-vl-plus"
     - name: "wanx-generate"
       type: "generate"
-      baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+      baseURL: "https://dashscope.aliyuncs.com"   # 原生协议根地址（非 compatible-mode）
       apiKey: ""
       model: "z-image-turbo"      # ADR-0007：实测量优且无水印；百炼生图无 /images/generations
-                                  # 端点，接入需实现 dashscope 原生 messages 协议 Adapter
-      adapter: "dashscope-image"  # 待实现（ADR-0002 Adapter 机制）
+                                  # 端点，走 dashscope 原生 multimodal-generation 协议
+      adapter: "dashscope-image"  # 百炼生图原生协议 Adapter（ADR-0002/ADR-0007）
     - name: "aesthetic"
       type: "score"
       baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
@@ -76,3 +81,12 @@ storage:
   secretKey: "minioadmin"
   bucket: "toresa"
   useSSL: false
+# 管理端管理员（ADR-0006）：单管理员账号密码登录，首启无账号时以此引导初始化
+# （密码 bcrypt 存 MongoDB settings 集合 admin 文档，之后以库内为准，改此字段不回写）。
+# password 留空表示不引导（管理端登录关闭）；凭据建议放 config.local.yaml（不进 git）。
+# jwtSecret 留空则启动期随机生成（重启后全部会话失效，生产建议固定值）。
+admin:
+  username: "admin"
+  password: ""
+  jwtSecret: ""
+  tokenTTL: 24h

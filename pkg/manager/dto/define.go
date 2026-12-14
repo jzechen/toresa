@@ -17,6 +17,18 @@ type LoginReq struct {
 	Password string `json:"password" binding:"required,max=32"`
 }
 
+// AdminLoginReq 管理端登录（ADR-0006）：单管理员账号密码。
+type AdminLoginReq struct {
+	Username string `json:"username" binding:"required,max=64"`
+	Password string `json:"password" binding:"required,max=128"`
+}
+
+// AdminLoginRsp 管理端登录成功：HS256 JWT（Bearer）与过期时间。
+type AdminLoginRsp struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
 /// TODO: add common data struct here, like the protobuf files, json struct definition...
 
 // CreateCollectTaskReq 创建采集任务：关键词、页数、许可范围。
@@ -108,9 +120,66 @@ type SourceMaterialRsp struct {
 	CollectedAt       time.Time `json:"collectedAt"`
 }
 
+// ListSourceMaterialsReq 源素材分页列表查询（素材库页数据源）。
+// 按采集任务/状态/关键词/媒体类型筛选；offset/limit 分页（limit 缺省 50）；
+// order 控制按采集时间升/降序（缺省 desc）。
+type ListSourceMaterialsReq struct {
+	TaskID    string `form:"taskID" binding:"omitempty,max=64"`
+	Status    string `form:"status" binding:"omitempty,oneof=collected refining pending_review"`
+	Keyword   string `form:"keyword" binding:"omitempty,max=200"`
+	MediaType string `form:"mediaType" binding:"omitempty,max=16"`
+	Offset    int64  `form:"offset" binding:"omitempty,min=0"`
+	Limit     int    `form:"limit" binding:"omitempty,min=1,max=200"`
+	Order     string `form:"order" binding:"omitempty,oneof=asc desc"`
+}
+
+// SourceMaterialListRsp 源素材列表条目：裁剪长文本字段（Caption/来源 URL 等
+// 详情字段不进列表），ThumbnailURL 由路由层补全，指向源素材 file 端点。
+type SourceMaterialListRsp struct {
+	SourceID     string    `json:"sourceID"`
+	MediaType    string    `json:"mediaType"`
+	TaskID       string    `json:"taskID"`
+	Keyword      string    `json:"keyword"`
+	Title        string    `json:"title"`
+	License      string    `json:"license"`
+	Creator      string    `json:"creator"`
+	Status       string    `json:"status"`
+	RefineError  string    `json:"refineError,omitempty"`
+	ThumbnailURL string    `json:"thumbnailURL"`
+	CollectedAt  time.Time `json:"collectedAt"`
+}
+
+// ListSourceMaterialsRsp 源素材分页列表。
+type ListSourceMaterialsRsp struct {
+	Total   int64                   `json:"total"`
+	Sources []SourceMaterialListRsp `json:"sources"`
+}
+
+// SourceFileRsp 源素材文件内容（缩略图/原图代理，由 HTTP 层直接写响应体）。
+type SourceFileRsp struct {
+	Data        []byte
+	ContentType string
+}
+
 // ListVariantsReq 查询某源素材产出的全部变体（含完整生成参数）。
 type ListVariantsReq struct {
 	SourceID string `uri:"sourceID" binding:"required,max=64"`
+}
+
+// GetMaterialTraceReq 查询源素材全过程详情（聚合端点，spec §7.4）。
+type GetMaterialTraceReq struct {
+	SourceID string `uri:"sourceID" binding:"required,max=64"`
+}
+
+// MaterialTraceRsp 源素材全过程详情：单请求覆盖 源素材 → 采集任务 →
+// 改造任务 → 全部变体（含被拒）的完整链路。
+// collect 由 source.task_id 反查，任务缺失时为 null；
+// refinements 为涉及该源素材的全部改造任务（含失败与重试，按创建时间升序）。
+type MaterialTraceRsp struct {
+	Source      *SourceMaterialRsp `json:"source"`
+	Collect     *CollectTaskRsp    `json:"collect"`
+	Refinements []RefinementRsp    `json:"refinements"`
+	Assets      []AssetRsp         `json:"assets"`
 }
 
 // ListVariantsRsp 源素材的变体列表。
@@ -185,25 +254,37 @@ type DecideAssetReq struct {
 }
 
 // BrowseAssetsReq 浏览已上架素材。
+// keyword 对 prompt（变体）与 title（源素材）做模糊匹配；license 为多值逗号分隔；
+// sortBy/order 控制排序（默认 createdAt 降序）。
 type BrowseAssetsReq struct {
-	Limit  int `form:"limit" binding:"omitempty,min=1,max=200"`
-	Offset int64 `form:"offset" binding:"omitempty,min=0"`
+	Limit     int    `form:"limit" binding:"omitempty,min=1,max=200"`
+	Offset    int64  `form:"offset" binding:"omitempty,min=0"`
+	Keyword   string `form:"keyword" binding:"omitempty,max=200"`
+	MediaType string `form:"mediaType" binding:"omitempty,max=32"`
+	Licenses  string `form:"license" binding:"omitempty,max=200"`
+	SortBy    string `form:"sortBy" binding:"omitempty,oneof=createdAt score"`
+	Order     string `form:"order" binding:"omitempty,oneof=asc desc"`
 }
 
 // PublishedAssetRsp 已上架素材：含来自源素材的许可证与署名信息
 // （来源 URL、作者、license，履行署名义务，ADR-0001）。
 type PublishedAssetRsp struct {
-	AssetID    string    `json:"assetID"`
-	SourceID   string    `json:"sourceID"`
-	MediaType  string    `json:"mediaType"`
-	VariantNo  int32     `json:"variantNo"`
-	Status     string    `json:"status"`
-	Profile    string    `json:"profile"`
-	Model      string    `json:"model"`
-	Prompt     string    `json:"prompt"`
-	Seed       int64     `json:"seed"`
-	DownloadURL string   `json:"downloadURL"`
-	CreatedAt  time.Time `json:"createdAt"`
+	AssetID     string    `json:"assetID"`
+	SourceID    string    `json:"sourceID"`
+	MediaType   string    `json:"mediaType"`
+	VariantNo   int32     `json:"variantNo"`
+	Status      string    `json:"status"`
+	Profile     string    `json:"profile"`
+	Model       string    `json:"model"`
+	Prompt      string    `json:"prompt"`
+	Seed        int64     `json:"seed"`
+	Score       *float64  `json:"score,omitempty"`
+	DownloadURL string    `json:"downloadURL"`
+	FileURL     string    `json:"fileURL"`
+	CreatedAt   time.Time `json:"createdAt"`
+
+	// Caption 来自源素材（改造阶段生成，ADR-0003），详情页与署名信息一并展示
+	Caption string `json:"caption"`
 
 	// 许可证与署名（来自源素材）
 	License           string `json:"license"`
@@ -232,7 +313,7 @@ type AssetFileRsp struct {
 }
 
 // DownloadAssetRsp 下载已上架素材：文件内容 + 许可证与署名元数据
-//（由 HTTP 层写入响应头）。
+// （由 HTTP 层写入响应头）。
 type DownloadAssetRsp struct {
 	AssetFileRsp
 	FileName       string
@@ -243,4 +324,35 @@ type DownloadAssetRsp struct {
 	LicenseVersion string
 	LicenseURL     string
 	Attribution    string
+}
+
+// CreateExportReq 发起批量导出（spec §7.4，票 #36）：勾选的已上架素材。
+// 单包上限 500 条且 1 GiB（条数绑定层校验；体积由服务层对素材对象 Head 真实大小求和校验）。
+type CreateExportReq struct {
+	AssetIDs []string `json:"assetIDs" binding:"required,min=1,max=500"`
+}
+
+// CreateExportRsp 发起导出的返回：导出包 ID，状态经轮询端点查询。
+type CreateExportRsp struct {
+	ExportID string `json:"exportID"`
+}
+
+// GetExportReq 查询导出包状态。
+type GetExportReq struct {
+	ExportID string `uri:"exportID" binding:"required,max=64"`
+}
+
+// ExportRsp 导出包状态（打包异步进行，轮询直到 ready/failed）。
+// DownloadURL 由路由层补全，指向 zip 流端点。
+type ExportRsp struct {
+	ExportID    string `json:"exportID"`
+	Status      string `json:"status"`
+	DownloadURL string `json:"downloadURL"`
+}
+
+// ExportFileRsp 导出包 zip 内容（HTTP 层直接写响应体）。
+type ExportFileRsp struct {
+	Data        []byte
+	ContentType string
+	FileName    string
 }

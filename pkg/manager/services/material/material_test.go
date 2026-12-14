@@ -685,6 +685,8 @@ func newRefineTestEngine(t *testing.T, fakeOV *fakeOpenverse, fakeGen *fakeGener
 		Profiles: []config.ProviderProfile{
 			{Name: "vlm-caption", Type: "caption", BaseURL: fakeGen.server.URL, APIKey: "sk-cap", Model: "qwen-vl"},
 			{Name: "image-gen", Type: "generate", BaseURL: fakeGen.server.URL, APIKey: "sk-gen", Model: "wanx-v1"},
+			// 未注册的 adapter 名：触发改造时应立即拒绝，不进异步流程
+			{Name: "image-gen-bad-adapter", Type: "generate", BaseURL: fakeGen.server.URL, APIKey: "sk-gen", Model: "wanx-v1", Adapter: "no-such-adapter"},
 		},
 	}
 	cfg.Storage = storageCfg
@@ -963,6 +965,15 @@ func TestRefinementValidation(t *testing.T) {
 		"variantCount":    4,
 	})
 	require.Equal(t, http.StatusNotFound, code, "pending_review sources are not eligible for refinement")
+
+	// generate profile 配了未注册的 adapter 名（ADR-0002）：触发时立即拒绝
+	code = trigger(map[string]interface{}{
+		"sourceIDs":       sourceIDs,
+		"captionProfile":  "vlm-caption",
+		"generateProfile": "image-gen-bad-adapter",
+		"variantCount":    4,
+	})
+	require.Equal(t, http.StatusBadRequest, code, "unknown generation adapter should be rejected at trigger")
 }
 
 // TestListVariantsUnknownSource 查询不存在源素材的变体返回空列表；

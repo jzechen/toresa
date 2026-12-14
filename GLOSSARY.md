@@ -84,3 +84,11 @@ _Avoid_: 下载
 **AI 助手（Agent）**:
 toresa-shop 业务端中的对话式功能：按自然语言指令调度采集、特征提取与素材改造。
 _Avoid_: 聊天机器人、Copilot
+
+**Agent 会话（Agent Chat）**:
+AI 助手的一次多轮对话单元，含完整历史消息；可中断后回看续聊。
+_Avoid_: 聊天记录、Thread
+
+**确认卡（Pending Confirm）**:
+AI 助手要触发采集或改造等有成本的动作时，先向用户展示参数摘要、经二次确认才真正执行的机制。
+_Avoid_: 二次确认弹窗、Confirm

@@ -16,7 +16,7 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// decideAsset 终审裁决：审核页表单与 API 共用（JSON 或表单编码均可）。
+// decideAsset 终审裁决（管理端 JWT 端点，shop 终审页调用）：JSON 或表单编码均可。
 func (g *Engine) decideAsset(ctx *gin.Context) {
 	uri := dto.AssetURIReq{}
 	err := ctx.ShouldBindUri(&uri)
@@ -81,9 +81,10 @@ func (g *Engine) browseAssets(ctx *gin.Context) {
 	klog.V(4).InfoS("material/browseAssets", "req", req)
 	rsp, err := g.services.BrowseAssets(ctx.Request.Context(), &req)
 	if err == nil {
-		// 下载路径由路由层补全，保持服务层与 URL 布局解耦
+		// 下载与文件路径由路由层补全，保持服务层与 URL 布局解耦
 		for i := range rsp.Assets {
 			rsp.Assets[i].DownloadURL = "/v1/collector/manager/material/assets/" + rsp.Assets[i].AssetID + "/download"
+			rsp.Assets[i].FileURL = "/v1/collector/manager/material/assets/" + rsp.Assets[i].AssetID + "/file"
 		}
 	}
 	response.JsonResponse(ctx, "material/browseAssets", rsp, err)

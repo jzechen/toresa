@@ -51,6 +51,15 @@ const (
 	CollectTaskTypeOpenverse = "openverse"
 )
 
+// 导出包状态（状态机：pending → packing → ready；失败 failed 并记录错误。
+// 打包异步进行：素材文件在 MinIO，同步打包会撞请求超时，进度落库供轮询）
+const (
+	ExportPending = "pending" // 已创建待打包
+	ExportPacking = "packing" // 打包中
+	ExportReady   = "ready"   // 打包完成，zip 可下载
+	ExportFailed  = "failed"  // 打包失败，错误已记录
+)
+
 // SourceMaterial 源素材：从开放许可聚合 API（Openverse）采集的原始素材元数据。
 // 来源 URL 全局唯一约束保证重复采集不产生重复源素材；
 // license/attribution/creator 字段满足 CC 署名义务。
@@ -61,6 +70,7 @@ type SourceMaterial struct {
 	Keyword           string    `bson:"keyword"`    // 采集关键词
 	Title             string    `bson:"title"`
 	SourceURL         string    `bson:"source_url"`          // 原图 URL（源站 CDN），唯一
+	Thumbnail         string    `bson:"thumbnail"`           // 缩略图 URL（源站/聚合 API 提供，可空）
 	ForeignLandingURL string    `bson:"foreign_landing_url"` // 源站落地页，署名指向
 	License           string    `bson:"license"`
 	LicenseVersion    string    `bson:"license_version"`
@@ -134,6 +144,29 @@ type CollectTask struct {
 	UpdatedAt  time.Time `bson:"updated_at"`
 }
 
+// Export 导出包：一次批量导出（勾选的已上架素材）的异步打包任务。
+// 素材文件与 zip 产物都在 MinIO，这里只存任务状态与产物指针（ADR-0004）。
+type Export struct {
+	Id_       string    `bson:"_id"`
+	AssetIDs  []string  `bson:"asset_ids"` // 本次导出的素材（已上架）
+	Status    string    `bson:"status"`
+	ObjectKey string    `bson:"object_key,omitempty"` // zip 产物的 MinIO key（ready 后有效）
+	SizeBytes int64     `bson:"size_bytes"`           // zip 字节数（ready 后有效）
+	Error     string    `bson:"error,omitempty"`      // 失败原因（failed 时有效）
+	CreatedAt time.Time `bson:"created_at"`
+	UpdatedAt time.Time `bson:"updated_at"`
+}
+
+// AdminAccount 管理端管理员账号（ADR-0006）：settings 集合中 `_id` 固定为
+// "admin" 的单文档；密码只存 bcrypt 哈希，首启无账号时从 yaml/env 引导初始化。
+type AdminAccount struct {
+	Id_          string    `bson:"_id"` // 恒为 "admin"
+	Username     string    `bson:"username"`
+	PasswordHash string    `bson:"password_hash"`
+	CreatedAt    time.Time `bson:"created_at"`
+	UpdatedAt    time.Time `bson:"updated_at"`
+}
+
 type Account struct {
 	Id_      string `bson:"_id"`
 	Password string `bson:"password"`
@@ -192,4 +225,68 @@ type Comment struct {
 	CreatedAt     string `bson:"created_at"`
 	LikeNum       int32  `bson:"like_num"`
 	CrawlTime     int32  `bson:"crawl_time"`
+}
+
+// agent 消息角色（OpenAI 兼容 chat message role）
+const (
+	AgentRoleSystem    = "system"
+	AgentRoleUser      = "user"
+	AgentRoleAssistant = "assistant"
+	AgentRoleTool      = "tool"
+)
+
+// AgentToolCall 内嵌在 assistant 消息里的工具调用请求（OpenAI 兼容协议子集）。
+type AgentToolCall struct {
+	ID        string `bson:"id"`
+	Name      string `bson:"name"`
+	Arguments string `bson:"arguments"` // JSON 字符串（协议如此）
+}
+
+// AgentChatMessage agent 会话内嵌消息（spec §8：单会话单文档内嵌，不单独成集合）。
+// 工具协议消息（role=tool / 携带 tool_calls 的 assistant）同样入库保全过程，
+// 对外历史（GET /messages）过滤后只呈现 user/assistant 可读文本。
+type AgentChatMessage struct {
+	Id_        string          `bson:"_id"` // 消息级 ID（SSE done 帧 messageID 取此值）
+	Role       string          `bson:"role"`
+	Content    string          `bson:"content"`
+	ToolCalls  []AgentToolCall `bson:"tool_calls,omitempty"`
+	ToolCallID string          `bson:"tool_call_id,omitempty"`
+	CreatedAt  time.Time       `bson:"created_at"`
+}
+
+// AgentChat agent 会话：会话元信息 + 内嵌全部消息。库内保留全量，
+// 发送给模型的上下文取最近 AgentContextWindow 条滚动窗口（spec §8）。
+type AgentChat struct {
+	Id_       string             `bson:"_id"`     // chatID（ObjectID hex）
+	Summary   string             `bson:"summary"` // 会话列表摘要：首条用户消息截断
+	Messages  []AgentChatMessage `bson:"messages"`
+	CreatedAt time.Time          `bson:"created_at"`
+	UpdatedAt time.Time          `bson:"updated_at"`
+}
+
+// agent 确认卡状态
+const (
+	AgentConfirmPending = "pending" // 待确认（唯一可被 confirm/cancel 的状态）
+	AgentConfirmDone    = "done"    // 已终态（确认执行或取消）
+)
+
+// AgentConfirm 待确认的写工具调用（确认卡，spec §8）：暂停时的对话快照
+// 一并入库，确认后续跑不依赖内存状态；expires_at 到期未处理即作废
+// （Mongo TTL 兜底清理 + 解析时显式校验双保险）。
+type AgentConfirm struct {
+	Id_       string             `bson:"_id"` // confirmID
+	ChatID    string             `bson:"chat_id"`
+	Tool      string             `bson:"tool"`
+	Args      string             `bson:"args"`       // 原始 JSON 参数
+	Summary   string             `bson:"summary"`    // 确认卡参数摘要
+	CallID    string             `bson:"call_id"`    // 暂停处 tool_call 的协议 ID
+	Messages  []AgentChatMessage `bson:"messages"`   // 暂停时完整对话（含系统提示词）
+	ToolNames []string           `bson:"tool_names"` // 暂停时工具集名（续跑需同一声明）
+	// 护栏计数（本轮已确认发起的采集任务数 / 改造批数）
+	CollectsUsed int       `bson:"collects_used"`
+	RefinesUsed  int       `bson:"refines_used"`
+	RoundsUsed   int       `bson:"rounds_used"` // 暂停前已用 tool-call 轮数
+	Status       string    `bson:"status"`
+	CreatedAt    time.Time `bson:"created_at"`
+	ExpiresAt    time.Time `bson:"expires_at"`
 }

@@ -23,3 +23,7 @@ Review 阶段执行的规则（实现阶段不加载）。来源：spec-1 code-r
 ## 仓库任务配置
 
 6. **tasks.json 的 shell 命令 flag 一律空格传值（`-c x`），不得用 `-c=x` 形式，也不得依赖引号存活**。PowerShell（5.x 与 7 实测一致）把裸 `-c=x` 在 `=` 处拆开，程序收到空 flag 值 + 裸位置参数；且 VSCode 经 `pwsh -Command` 裸 token 传输任务文本时会剥掉引号，引号包裹救不了（实抓 bug：`run: manager` 在 Windows 必然起不来）。CI 对此有 grep 检查；审查 .vscode 改动时同样核对（launch.json 的 args 是 dlv 直传数组、不经 shell，不受此限）。
+
+## 外部 IO
+
+7. **外部 HTTP 响应体的读取必须限界并探测超限，不得静默截断**。所有对外的响应体（模型服务返回、图片/文件下载、第三方代理）用 `io.LimitReader` 等机制设上限，且读 `limit+1` 字节判定超限——超限按 5xx 语义报错，不得把截断内容当正常数据返回（实抓 bug：源文件代理截断 20 MiB 后仍返回 200 + 图片 Content-Type，网格渲染坏图无任何错误迹象；生图适配器无界 `ReadAll` 可被异常端点打爆内存）。审查涉及响应体读取的改动时核对此规则；无 linter 覆盖，属人工评审点。

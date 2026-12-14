@@ -37,6 +37,7 @@ type Handler struct {
 	task   *mongo.Collection // 采集任务集合
 	refine *mongo.Collection // 改造任务集合
 	asset  *mongo.Collection // 素材（变体）集合
+	expo   *mongo.Collection // 导出包集合
 }
 
 // NewMaterialHandler 构造素材域服务，集合与索引在构造期初始化
@@ -55,6 +56,10 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 		klog.Fatal(err)
 	}
 	asset, err := mongo.GetCollection(cfg.Mongo.Database, mdb.AssetCollection)
+	if err != nil {
+		klog.Fatal(err)
+	}
+	expo, err := mongo.GetCollection(cfg.Mongo.Database, mdb.ExportCollection)
 	if err != nil {
 		klog.Fatal(err)
 	}
@@ -80,6 +85,7 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 		task:   task,
 		refine: refine,
 		asset:  asset,
+		expo:   expo,
 	}
 	h.ensureIndexes()
 	return h
@@ -108,6 +114,48 @@ func (h *Handler) ensureIndexes() {
 	})
 	if err != nil {
 		klog.Fatalf("create asset unique index failed with %v", err)
+	}
+
+	// 上架网格查询（票 #35）：keyword 过滤 prompt/title（大小写不敏感），
+	// license 过滤 license；浏览端点恒以 status + 排序键查询
+	for _, idx := range []mongo.IndexModel{
+		{Keys: bson.D{{Key: "title", Value: 1}}},
+		{Keys: bson.D{{Key: "license", Value: 1}}},
+	} {
+		if _, err := h.source.Indexes().CreateOne(ctx, idx); err != nil {
+			klog.Fatalf("create source_material browse index failed with %v", err)
+		}
+	}
+	for _, idx := range []mongo.IndexModel{
+		{Keys: bson.D{{Key: "prompt", Value: 1}}},
+		{Keys: bson.D{{Key: "status", Value: 1}, {Key: "created_at", Value: -1}}},
+		{Keys: bson.D{{Key: "status", Value: 1}, {Key: "score", Value: -1}}},
+	} {
+		if _, err := h.asset.Indexes().CreateOne(ctx, idx); err != nil {
+			klog.Fatalf("create asset browse index failed with %v", err)
+		}
+	}
+
+	// 源素材列表（素材库页）：按采集任务筛选、按采集时间排序
+	_, err = h.source.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "task_id", Value: 1}},
+	})
+	if err != nil {
+		klog.Fatalf("create source_material task_id index failed with %v", err)
+	}
+	_, err = h.source.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "collected_at", Value: -1}},
+	})
+	if err != nil {
+		klog.Fatalf("create source_material collected_at index failed with %v", err)
+	}
+
+	// 全过程详情聚合：反查涉及某源素材的改造任务（source_ids 多键索引）
+	_, err = h.refine.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "source_ids", Value: 1}},
+	})
+	if err != nil {
+		klog.Fatalf("create refine_task source_ids index failed with %v", err)
 	}
 }
 
@@ -211,6 +259,7 @@ func (h *Handler) saveSourceMaterial(ctx context.Context, task mdb.CollectTask, 
 		Keyword:           task.Keyword,
 		Title:             item.Title,
 		SourceURL:         item.URL,
+		Thumbnail:         item.Thumbnail,
 		ForeignLandingURL: item.ForeignLandingURL,
 		License:           item.License,
 		LicenseVersion:    item.LicenseVersion,

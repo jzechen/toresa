@@ -52,6 +52,27 @@
           "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": "/var/run/docker.sock"
         }
       }
+    },
+    {
+      "name": "Debug: agent 域全部测试（集成）",
+      "type": "go",
+      "request": "launch",
+      "mode": "test",
+      "program": "${workspaceFolder}/pkg/manager/services/agent",
+      "windows": {
+        "env": {
+          "DOCKER_HOST": "npipe:////./pipe/podman-machine-default",
+          "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": "/var/run/docker.sock",
+          "TESTCONTAINERS_PROVIDER": "podman",
+          "TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED": "true"
+        }
+      },
+      "osx": {
+        "env": {
+          "DOCKER_HOST": "unix:///Users/jzechen/.colima/default/docker.sock",
+          "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": "/var/run/docker.sock"
+        }
+      }
     }
   ]
 }

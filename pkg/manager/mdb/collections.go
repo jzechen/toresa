@@ -17,4 +17,15 @@ const (
 	RefineTaskCollection = "refine_task"
 	// AssetCollection 素材（变体）集合
 	AssetCollection = "asset"
+	// SettingsCollection 运行时配置集合（ADR-0006）：一配置节一文档，
+	// `_id` 为节名（"admin" / "generation" / "agent" / "openverse"）
+	SettingsCollection = "settings"
+	// AgentChatCollection agent 会话集合（spec §8）：单会话单文档内嵌消息
+	AgentChatCollection = "agent_chats"
+	// AgentConfirmCollection agent 确认卡集合（spec §8）：待确认写工具调用
+	// 与暂停时对话快照；过期满 10 分钟（TTL 索引兜底清理）
+	AgentConfirmCollection = "agent_confirms"
+	// ExportCollection 导出包集合（spec §7.4，票 #36）：异步打包任务的状态记录，
+	// zip 产物在 MinIO（ADR-0004），这里只存元数据
+	ExportCollection = "exports"
 )

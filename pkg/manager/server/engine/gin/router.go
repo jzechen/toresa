@@ -10,6 +10,7 @@ package gin
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/jzechen/toresa/pkg/manager/dto"
+	"github.com/jzechen/toresa/pkg/manager/server/engine/gin/middleware"
 	"github.com/jzechen/toresa/pkg/manager/server/engine/gin/response"
 	"k8s.io/klog/v2"
 	"net/http"
@@ -28,16 +29,53 @@ func (g *Engine) CreateHandler() http.Handler {
 	material.POST("/refinements", g.triggerRefinement)
 	material.GET("/refinements/:taskID", g.getRefinement)
 	material.GET("/sources/:sourceID", g.getSourceMaterial)
+	material.GET("/sources", g.listSourceMaterials)
+	material.GET("/sources/:sourceID/file", g.getSourceFile)
 	material.GET("/sources/:sourceID/variants", g.listVariants)
 
-	// 素材域：审核页（内网，不设登录）与终审裁决
-	material.GET("/review", g.reviewPage)
-	material.POST("/assets/:assetID/decision", g.decideAsset)
+	// 素材域：源素材全过程详情聚合（素材库详情页数据源，spec §7.4）
+	material.GET("/trace/:sourceID", g.getMaterialTrace)
+
+	// 素材域：终审（管理端能力，ADR-0006 挂 JWT；HTML 审核页已下线，票 #39）
+	materialAuthed := material.Group("")
+	materialAuthed.Use(middleware.JWTAuth())
+	materialAuthed.GET("/review-queue", g.listReviewQueue)
+	materialAuthed.POST("/assets/:assetID/decision", g.decideAsset)
 
 	// 素材域：上架浏览与下载
 	material.GET("/assets", g.browseAssets)
 	material.GET("/assets/:assetID/file", g.getAssetFile)
 	material.GET("/assets/:assetID/download", g.downloadAsset)
+
+	// 素材域：批量导出（业务端匿名，spec §7.4，票 #36）：
+	// 发起导出（异步打包）→ 轮询状态 → 拉取 zip
+	material.POST("/exports", g.createExport)
+	material.GET("/exports/:exportID", g.getExport)
+	material.GET("/exports/:exportID/file", g.getExportFile)
+
+	// 管理端（ADR-0006）：登录公开，其余端点挂 JWT 鉴权中间件；
+	// T3（settings）/ T4 的管理端端点挂在 authed 组上
+	adminGroup := g.Group("/v1/collector/manager/admin")
+	adminGroup.POST("/auth/login", g.adminLogin)
+
+	authed := adminGroup.Group("")
+	authed.Use(middleware.JWTAuth())
+	authed.GET("/ping", g.adminPing)
+
+	// 密钥/Profile 配置（ADR-0006）：settings 集合读写 + 热生效
+	authed.GET("/settings/generation", g.adminGetGenerationSettings)
+	authed.PUT("/settings/generation", g.adminPutGenerationSettings)
+	authed.GET("/settings/agent", g.adminGetAgentSettings)
+	authed.PUT("/settings/agent", g.adminPutAgentSettings)
+
+	// agent 域（spec §7.5，票 #37/#38）：业务端匿名（ADR-0006），无 JWT；
+	// 发送消息与确认卡为 POST SSE 流。写工具一律经确认卡（pending_confirm → confirms）。
+	agentGroup := g.Group("/v1/collector/manager/agent")
+	agentGroup.POST("/chats", g.createAgentChat)
+	agentGroup.GET("/chats", g.listAgentChats)
+	agentGroup.POST("/chats/:chatID/messages", g.sendAgentMessage)
+	agentGroup.GET("/chats/:chatID/messages", g.getAgentMessages)
+	agentGroup.POST("/chats/:chatID/confirms", g.confirmAgentMessage)
 
 	// TODO: add router handle here
 
@@ -58,6 +96,55 @@ func (g *Engine) login(ctx *gin.Context) {
 	klog.V(4).InfoS("sina/login", "req", req)
 	rsp, err := g.services.Login(ctx.Request.Context(), &req)
 	response.JsonResponse(ctx, "sina/login", rsp, err)
+}
+
+// adminLogin 管理端登录：账号密码校验后签发 JWT（ADR-0006）。
+func (g *Engine) adminLogin(ctx *gin.Context) {
+	req := dto.AdminLoginReq{}
+	err := ctx.ShouldBind(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "admin/auth/login", "validate", err)
+
+	klog.V(4).InfoS("admin/auth/login", "username", req.Username)
+	rsp, err := g.services.AdminLogin(ctx.Request.Context(), &req)
+	response.JsonResponse(ctx, "admin/auth/login", rsp, err)
+}
+
+// adminPing 受保护路由占位：验证 JWT 门禁链路，T3/T4 挂同一组。
+func (g *Engine) adminPing(ctx *gin.Context) {
+	rsp, err := g.services.Ping(ctx.Request.Context(), &dto.NullRsp{})
+	response.JsonResponse(ctx, "admin/ping", rsp, err)
+}
+
+// adminGetGenerationSettings 查看生成配置（密钥掩码）。
+func (g *Engine) adminGetGenerationSettings(ctx *gin.Context) {
+	rsp, err := g.services.GetGenerationSettings(ctx.Request.Context(), &dto.NullRsp{})
+	response.JsonResponse(ctx, "admin/settings/generation", rsp, err)
+}
+
+// adminPutGenerationSettings 保存生成配置并热生效；apiKey 传 "" 表示保留旧值。
+func (g *Engine) adminPutGenerationSettings(ctx *gin.Context) {
+	req := dto.GenerationSettings{}
+	err := ctx.ShouldBind(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "admin/settings/generation", "validate", err)
+
+	rsp, err := g.services.PutGenerationSettings(ctx.Request.Context(), &req)
+	response.JsonResponse(ctx, "admin/settings/generation", rsp, err)
+}
+
+// adminGetAgentSettings 查看 agent 配置（密钥掩码）。
+func (g *Engine) adminGetAgentSettings(ctx *gin.Context) {
+	rsp, err := g.services.GetAgentSettings(ctx.Request.Context(), &dto.NullRsp{})
+	response.JsonResponse(ctx, "admin/settings/agent", rsp, err)
+}
+
+// adminPutAgentSettings 保存 agent 配置并热生效；apiKey 传 "" 表示保留旧值。
+func (g *Engine) adminPutAgentSettings(ctx *gin.Context) {
+	req := dto.AgentSettings{}
+	err := ctx.ShouldBind(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "admin/settings/agent", "validate", err)
+
+	rsp, err := g.services.PutAgentSettings(ctx.Request.Context(), &req)
+	response.JsonResponse(ctx, "admin/settings/agent", rsp, err)
 }
 
 func (g *Engine) createCollectTask(ctx *gin.Context) {
@@ -118,4 +205,14 @@ func (g *Engine) listVariants(ctx *gin.Context) {
 	klog.V(4).InfoS("material/listVariants", "req", req)
 	rsp, err := g.services.ListVariants(ctx.Request.Context(), &req)
 	response.JsonResponse(ctx, "material/listVariants", rsp, err)
+}
+
+func (g *Engine) getMaterialTrace(ctx *gin.Context) {
+	req := dto.GetMaterialTraceReq{}
+	err := ctx.ShouldBindUri(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "material/getMaterialTrace", "validate", err)
+
+	klog.V(4).InfoS("material/getMaterialTrace", "req", req)
+	rsp, err := g.services.GetMaterialTrace(ctx.Request.Context(), &req)
+	response.JsonResponse(ctx, "material/getMaterialTrace", rsp, err)
 }

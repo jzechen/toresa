@@ -1,0 +1,162 @@
+/**
+ * 素材库端点（票 #33、#34）：
+ *   GET  /material/sources                源素材分页列表（筛选/分页）
+ *   GET  /material/sources/:sourceID/file 源素材文件（缩略图代理，<img> 直引）
+ *   POST /material/refinements            批量触发改造（复用端点）
+ *   GET  /material/refinements/:taskID    改造进度轮询（复用端点）
+ *   GET  /material/trace/:sourceID        全过程详情聚合（票 #34）
+ * DTO 与 pkg/manager/dto/define.go 保持一致。
+ */
+import { MATERIAL_BASE, getJSON, postJSON } from './client'
+import { CollectTaskRsp } from './collect'
+
+/** 源素材状态（mdb/items.go）：改造失败停留 refining 并带 refineError */
+export type SourceStatus = 'collected' | 'refining' | 'pending_review'
+
+export interface ListSourcesReq {
+  taskID?: string
+  status?: string
+  keyword?: string
+  mediaType?: string
+  offset?: number
+  limit?: number
+  /** asc | desc（按采集时间，缺省 desc） */
+  order?: string
+}
+
+/** 列表版 DTO：长文本（Caption/来源 URL）已裁剪，thumbnailURL 指向 file 端点 */
+export interface SourceMaterialListRsp {
+  sourceID: string
+  mediaType: string
+  taskID: string
+  keyword: string
+  title: string
+  license: string
+  creator: string
+  status: string
+  refineError?: string
+  thumbnailURL: string
+  collectedAt: string
+}
+
+export interface ListSourcesRsp {
+  total: number
+  sources: SourceMaterialListRsp[]
+}
+
+export interface TriggerRefinementReq {
+  sourceIDs: string[]
+  captionProfile: string
+  generateProfile: string
+  /** 4~8 */
+  variantCount: number
+}
+
+export interface TriggerRefinementRsp {
+  taskID: string
+}
+
+export interface RefinementRsp {
+  taskID: string
+  status: string
+  captionProfile: string
+  generateProfile: string
+  variantCount: number
+  total: number
+  doneCount: number
+  succeededCount: number
+  failedCount: number
+  error?: string
+  sourceIDs: string[]
+}
+
+/** 改造任务终态：succeeded / failed 之后进度不再变化 */
+export function isRefineTerminal(status: string): boolean {
+  return status === 'succeeded' || status === 'failed'
+}
+
+/** 改造失败的源素材（停留 refining 且带错误）可同参重发 */
+export function isRefineFailed(source: SourceMaterialListRsp): boolean {
+  return source.status === 'refining' && !!source.refineError
+}
+
+export function listSources(req: ListSourcesReq): Promise<ListSourcesRsp> {
+  const q = new URLSearchParams()
+  if (req.taskID) q.set('taskID', req.taskID)
+  if (req.status) q.set('status', req.status)
+  if (req.keyword) q.set('keyword', req.keyword)
+  if (req.mediaType) q.set('mediaType', req.mediaType)
+  if (req.offset) q.set('offset', String(req.offset))
+  if (req.limit) q.set('limit', String(req.limit))
+  if (req.order) q.set('order', req.order)
+  return getJSON<ListSourcesRsp>(`${MATERIAL_BASE}/sources?${q.toString()}`)
+}
+
+/** 源素材缩略图地址（同源代理端点，<img src> 直引） */
+export function sourceThumbnailURL(sourceID: string): string {
+  return `${MATERIAL_BASE}/sources/${encodeURIComponent(sourceID)}/file`
+}
+
+export function triggerRefinement(req: TriggerRefinementReq): Promise<TriggerRefinementRsp> {
+  return postJSON<TriggerRefinementRsp>(`${MATERIAL_BASE}/refinements`, req)
+}
+
+export function getRefinement(taskID: string): Promise<RefinementRsp> {
+  return getJSON<RefinementRsp>(`${MATERIAL_BASE}/refinements/${encodeURIComponent(taskID)}`)
+}
+
+/* ---- 全过程详情聚合（票 #34，spec §7.4）---- */
+
+/** 源素材详情版 DTO（含 Caption 与署名义务字段，区别于列表版） */
+export interface SourceMaterialRsp {
+  sourceID: string
+  mediaType: string
+  title: string
+  sourceURL: string
+  foreignLandingURL: string
+  license: string
+  licenseVersion: string
+  licenseURL: string
+  creator: string
+  creatorURL: string
+  attribution: string
+  caption?: string
+  status: SourceStatus
+  refineError?: string
+  collectedAt: string
+}
+
+/** 变体详情：生成参数可追溯（ADR-0003），不含感知指纹字段 */
+export interface AssetRsp {
+  assetID: string
+  sourceID: string
+  taskID: string
+  variantNo: number
+  status: 'pending_review' | 'published' | 'rejected'
+  storageKey: string
+  profile: string
+  model: string
+  prompt: string
+  seed: number
+  score: number
+  rejectReason?: string
+  createdAt: string
+}
+
+/** 全过程详情：源素材 → 采集任务（可 null）→ 改造任务 → 全部变体（含被拒） */
+export interface MaterialTraceRsp {
+  source: SourceMaterialRsp
+  collect: CollectTaskRsp | null
+  refinements: RefinementRsp[]
+  assets: AssetRsp[]
+}
+
+/** 全过程详情：单请求返回该源素材的完整链路（采集→改造→变体→裁决） */
+export function getMaterialTrace(sourceID: string): Promise<MaterialTraceRsp> {
+  return getJSON<MaterialTraceRsp>(`${MATERIAL_BASE}/trace/${encodeURIComponent(sourceID)}`)
+}
+
+/** 变体文件地址（同源代理端点，<img> 直引；被拒变体不可访问该端点） */
+export function assetFileURL(assetID: string): string {
+  return `${MATERIAL_BASE}/assets/${encodeURIComponent(assetID)}/file`
+}
