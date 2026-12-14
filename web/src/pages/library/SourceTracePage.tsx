@@ -7,6 +7,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { MaterialTraceRsp, assetFileURL, getMaterialTrace, sourceThumbnailURL } from '../../api/library'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
 
 const SOURCE_STATUS_LABELS: Record<string, string> = {
   collected: '已采集',
@@ -39,6 +42,16 @@ function fmtTime(iso: string): string {
   return Number.isNaN(t) ? '-' : new Date(t).toLocaleString()
 }
 
+/** 键值对（dl 两列网格）：标签列灰、内容列可断行 */
+function KV({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <>
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="m-0 break-words">{children}</dd>
+    </>
+  )
+}
+
 export default function SourceTracePage() {
   const { sourceID = '' } = useParams()
   const [trace, setTrace] = useState<MaterialTraceRsp | null>(null)
@@ -63,27 +76,39 @@ export default function SourceTracePage() {
   }, [load])
 
   return (
-    <div className="page page-wide">
-      <div className="row">
-        <Link to="/lib">← 返回素材库</Link>
+    <div className="mx-auto w-full max-w-5xl">
+      <div className="mb-2">
+        <Link to="/" className="text-sm text-muted-foreground hover:text-foreground hover:underline">
+          ← 返回素材库
+        </Link>
       </div>
-      <h2>素材全过程</h2>
+      <h2 className="mb-4 text-xl font-semibold">素材全过程</h2>
 
-      {loading && <div className="card dim">加载中…</div>}
+      {loading && (
+        <Card>
+          <CardContent className="text-muted-foreground">加载中…</CardContent>
+        </Card>
+      )}
       {error && (
-        <div className="card">
-          <div className="error-text">{error}</div>
-          <button className="small-btn" style={{ marginTop: 8 }} onClick={() => void load()}>
-            重试
-          </button>
-        </div>
+        <Card>
+          <CardContent className="flex flex-col items-start gap-2">
+            <p className="text-sm text-destructive" role="alert">
+              {error}
+            </p>
+            <Button variant="outline" size="sm" onClick={() => void load()}>
+              重试
+            </Button>
+          </CardContent>
+        </Card>
       )}
       {!loading && !error && !trace && (
-        <div className="card dim">
-          {sourceID
-            ? '未找到该源素材。'
-            : '从素材库点开源素材，查看它的采集 → 改造 → 上架全过程。'}
-        </div>
+        <Card>
+          <CardContent className="text-muted-foreground">
+            {sourceID
+              ? '未找到该源素材。'
+              : '从素材库点开源素材，查看它的采集 → 改造 → 上架全过程。'}
+          </CardContent>
+        </Card>
       )}
       {trace && <TraceView trace={trace} />}
     </div>
@@ -98,7 +123,7 @@ function TraceView({ trace }: { trace: MaterialTraceRsp }) {
       <CollectCard trace={trace} />
       <RefinementsCard refinements={refinements} />
       <AssetsCard assets={assets} />
-      <p className="dim small page-hint">
+      <p className="mt-3 text-xs text-muted-foreground">
         全过程共 {refinements.length} 个改造任务 · {assets.length} 个变体
         {collect ? ` · 采集任务 ${collect.taskID}` : ''}
       </p>
@@ -110,58 +135,63 @@ function TraceView({ trace }: { trace: MaterialTraceRsp }) {
 function SourceCard({ trace }: { trace: MaterialTraceRsp }) {
   const s = trace.source
   const label = SOURCE_STATUS_LABELS[s.status] ?? s.status
-  const cls = s.status === 'pending_review' ? 'tag ok' : 'tag'
   return (
-    <div className="card trace-card" data-testid="trace-source">
-      <div className="trace-media">
-        <img className="trace-thumb" src={sourceThumbnailURL(s.sourceID)} alt={s.title} />
-      </div>
-      <div className="trace-body">
-        <div className="row">
-          <h3>{s.title || '（无标题）'}</h3>
-          <span className={cls}>{label}</span>
+    <Card className="mb-4" data-testid="trace-source">
+      <CardContent className="flex gap-4">
+        <div className="flex shrink-0">
+          <img
+            className="h-30 w-40 rounded-md bg-muted object-cover"
+            src={sourceThumbnailURL(s.sourceID)}
+            alt={s.title}
+          />
         </div>
-        <div className="dim small">
-          {s.mediaType} · 采集于 {fmtTime(s.collectedAt)}
-        </div>
-        <dl className="trace-fields">
-          <dt>作者</dt>
-          <dd>
-            {s.creatorURL ? (
-              <a href={s.creatorURL} target="_blank" rel="noreferrer">
-                {s.creator}
-              </a>
-            ) : (
-              s.creator || '—'
-            )}
-          </dd>
-          <dt>许可</dt>
-          <dd>
-            {s.license}
-            {s.licenseVersion ? ` ${s.licenseVersion}` : ''}
-            {s.licenseURL && (
-              <>
-                {' '}
-                <a href={s.licenseURL} target="_blank" rel="noreferrer">
-                  许可声明
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <h3 className="text-base font-semibold">{s.title || '（无标题）'}</h3>
+            <Badge variant={s.status === 'pending_review' ? 'default' : 'outline'}>{label}</Badge>
+          </div>
+          <div className="text-xs text-muted-foreground">
+            {s.mediaType} · 采集于 {fmtTime(s.collectedAt)}
+          </div>
+          <dl className="mt-2.5 grid grid-cols-[72px_1fr] gap-x-3 gap-y-1 text-[13px]">
+            <KV label="作者">
+              {s.creatorURL ? (
+                <a href={s.creatorURL} target="_blank" rel="noreferrer" className="break-all text-primary hover:underline">
+                  {s.creator}
                 </a>
-              </>
-            )}
-          </dd>
-          <dt>署名</dt>
-          <dd>{s.attribution || '—'}</dd>
-          <dt>来源</dt>
-          <dd>
-            <a href={s.foreignLandingURL || s.sourceURL} target="_blank" rel="noreferrer">
-              {s.foreignLandingURL || s.sourceURL}
-            </a>
-          </dd>
-          <dt>Caption</dt>
-          <dd>{s.caption || <span className="dim">尚未生成</span>}</dd>
-        </dl>
-        {s.refineError && <div className="error-text">改造失败：{s.refineError}</div>}
-      </div>
-    </div>
+              ) : (
+                s.creator || '—'
+              )}
+            </KV>
+            <KV label="许可">
+              {s.license}
+              {s.licenseVersion ? ` ${s.licenseVersion}` : ''}
+              {s.licenseURL && (
+                <>
+                  {' '}
+                  <a href={s.licenseURL} target="_blank" rel="noreferrer" className="break-all text-primary hover:underline">
+                    许可声明
+                  </a>
+                </>
+              )}
+            </KV>
+            <KV label="署名">{s.attribution || '—'}</KV>
+            <KV label="来源">
+              <a
+                href={s.foreignLandingURL || s.sourceURL}
+                target="_blank"
+                rel="noreferrer"
+                className="break-all text-primary hover:underline"
+              >
+                {s.foreignLandingURL || s.sourceURL}
+              </a>
+            </KV>
+            <KV label="Caption">{s.caption || <span className="text-muted-foreground">尚未生成</span>}</KV>
+          </dl>
+          {s.refineError && <p className="text-sm text-destructive">改造失败：{s.refineError}</p>}
+        </div>
+      </CardContent>
+    </Card>
   )
 }
 
@@ -170,111 +200,141 @@ function CollectCard({ trace }: { trace: MaterialTraceRsp }) {
   const c = trace.collect
   if (!c) {
     return (
-      <div className="card trace-card" data-testid="trace-collect">
-        <h3>采集任务</h3>
-        <div className="dim small">采集任务记录缺失。</div>
-      </div>
+      <Card className="mb-4" data-testid="trace-collect">
+        <CardContent>
+          <h3 className="mb-2 text-base font-semibold">采集任务</h3>
+          <div className="text-xs text-muted-foreground">采集任务记录缺失。</div>
+        </CardContent>
+      </Card>
     )
   }
   const label = COLLECT_STATUS_LABELS[c.status] ?? c.status
-  const cls = c.status === 'succeeded' ? 'tag ok' : c.status === 'failed' ? 'tag bad' : 'tag'
   return (
-    <div className="card trace-card" data-testid="trace-collect">
-      <h3>采集任务</h3>
-      <dl className="trace-fields">
-        <dt>任务</dt>
-        <dd>
-          {c.taskID} <span className={cls}>{label}</span>
-        </dd>
-        <dt>关键词</dt>
-        <dd>{c.keyword}</dd>
-        <dt>许可范围</dt>
-        <dd>{c.licenses.join(', ')}</dd>
-        <dt>进度</dt>
-        <dd>
-          第 {c.donePages} / {c.pages} 页 · 命中 {c.foundCount} · 入库 {c.savedCount}
-        </dd>
-      </dl>
-      {c.error && <div className="error-text">{c.error}</div>}
-    </div>
+    <Card className="mb-4" data-testid="trace-collect">
+      <CardContent>
+        <h3 className="mb-2 text-base font-semibold">采集任务</h3>
+        <dl className="grid grid-cols-[72px_1fr] gap-x-3 gap-y-1 text-[13px]">
+          <KV label="任务">
+            {c.taskID}{' '}
+            <Badge
+              variant={c.status === 'succeeded' ? 'default' : c.status === 'failed' ? 'destructive' : 'outline'}
+            >
+              {label}
+            </Badge>
+          </KV>
+          <KV label="关键词">{c.keyword}</KV>
+          <KV label="许可范围">{c.licenses.join(', ')}</KV>
+          <KV label="进度">
+            第 {c.donePages} / {c.pages} 页 · 命中 {c.foundCount} · 入库 {c.savedCount}
+          </KV>
+        </dl>
+        {c.error && <p className="text-sm text-destructive">{c.error}</p>}
+      </CardContent>
+    </Card>
   )
 }
 
 /** 改造任务列表：涉及该源素材的全部任务（含失败与重试，按创建时间升序） */
 function RefinementsCard({ refinements }: { refinements: MaterialTraceRsp['refinements'] }) {
   return (
-    <div className="card trace-card" data-testid="trace-refinements">
-      <h3>改造任务</h3>
-      {refinements.length === 0 && <div className="dim small">尚未改造。</div>}
-      {refinements.map((r) => {
-        const label = REFINE_STATUS_LABELS[r.status] ?? r.status
-        const cls = r.status === 'succeeded' ? 'tag ok' : r.status === 'failed' ? 'tag bad' : 'tag'
-        return (
-          <div key={r.taskID} className="refine-item">
-            <div className="row">
-              <b>{r.taskID}</b>
-              <span className={cls}>{label}</span>
-              <span className="spacer" />
-              <span className="dim small">
-                Caption: {r.captionProfile} · 生成: {r.generateProfile} · 变体数 {r.variantCount}
-              </span>
+    <Card className="mb-4" data-testid="trace-refinements">
+      <CardContent>
+        <h3 className="mb-2 text-base font-semibold">改造任务</h3>
+        {refinements.length === 0 && <div className="text-xs text-muted-foreground">尚未改造。</div>}
+        {refinements.map((r, i) => {
+          const label = REFINE_STATUS_LABELS[r.status] ?? r.status
+          return (
+            <div
+              key={r.taskID}
+              className={`flex flex-col gap-1 py-2.5 ${i > 0 ? 'border-t' : ''} ${i === 0 ? 'pt-0' : ''}`}
+            >
+              <div className="flex items-center gap-2">
+                <b>{r.taskID}</b>
+                <Badge
+                  variant={r.status === 'succeeded' ? 'default' : r.status === 'failed' ? 'destructive' : 'outline'}
+                >
+                  {label}
+                </Badge>
+                <span className="flex-1" />
+                <span className="text-xs text-muted-foreground">
+                  Caption: {r.captionProfile} · 生成: {r.generateProfile} · 变体数 {r.variantCount}
+                </span>
+              </div>
+              <div className="flex items-center gap-3 text-xs">
+                <span>
+                  进度 {r.doneCount} / {r.total}
+                </span>
+                <span className="text-emerald-600 dark:text-emerald-400">成功 {r.succeededCount}</span>
+                <span className={r.failedCount > 0 ? 'text-destructive' : 'text-muted-foreground'}>
+                  失败 {r.failedCount}
+                </span>
+              </div>
+              {r.error && <div className="text-xs text-destructive">{r.error}</div>}
             </div>
-            <div className="row small">
-              <span>
-                进度 {r.doneCount} / {r.total}
-              </span>
-              <span className="ok-text">成功 {r.succeededCount}</span>
-              <span className={r.failedCount > 0 ? 'error-text' : 'dim'}>失败 {r.failedCount}</span>
-            </div>
-            {r.error && <div className="error-text small">{r.error}</div>}
-          </div>
-        )
-      })}
-    </div>
+          )
+        })}
+      </CardContent>
+    </Card>
   )
 }
 
 /** 全部变体（含被拒）：终审裁决状态与生成参数；被拒变体无预览图 */
 function AssetsCard({ assets }: { assets: MaterialTraceRsp['assets'] }) {
   return (
-    <div className="card trace-card" data-testid="trace-assets">
-      <h3>变体（{assets.length}）</h3>
-      {assets.length === 0 && <div className="dim small">尚无变体。</div>}
-      <div className="asset-grid">
-        {assets.map((a) => (
-          <AssetCard key={a.assetID} asset={a} />
-        ))}
-      </div>
-    </div>
+    <Card className="mb-4" data-testid="trace-assets">
+      <CardContent>
+        <h3 className="mb-2 text-base font-semibold">变体（{assets.length}）</h3>
+        {assets.length === 0 && <div className="text-xs text-muted-foreground">尚无变体。</div>}
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
+          {assets.map((a) => (
+            <AssetCard key={a.assetID} asset={a} />
+          ))}
+        </div>
+      </CardContent>
+    </Card>
   )
 }
 
 function AssetCard({ asset }: { asset: MaterialTraceRsp['assets'][number] }) {
   const label = ASSET_STATUS_LABELS[asset.status] ?? asset.status
-  const cls = asset.status === 'published' ? 'tag ok' : asset.status === 'rejected' ? 'tag bad' : 'tag'
   const previewable = asset.status !== 'rejected'
   return (
-    <div className="asset-cell" data-testid="trace-asset">
+    <div
+      className="flex flex-col gap-1 rounded-md border p-2"
+      data-testid="trace-asset"
+    >
       {previewable ? (
-        <img className="asset-thumb" src={assetFileURL(asset.assetID)} alt={`变体 ${asset.variantNo}`} loading="lazy" />
+        <img
+          className="block h-[120px] w-full rounded bg-muted object-cover"
+          src={assetFileURL(asset.assetID)}
+          alt={`变体 ${asset.variantNo}`}
+          loading="lazy"
+        />
       ) : (
-        <div className="asset-thumb asset-thumb-missing" title="已淘汰变体不提供文件访问">
+        <div
+          className="flex h-[120px] w-full items-center justify-center rounded bg-muted text-xs text-muted-foreground"
+          title="已淘汰变体不提供文件访问"
+        >
           不可见
         </div>
       )}
-      <div className="row">
-        <span className={cls}>{label}</span>
-        <span className="dim small">#{asset.variantNo}</span>
-        {asset.score > 0 && <span className="dim small">美学分 {asset.score.toFixed(2)}</span>}
+      <div className="flex items-center gap-2">
+        <Badge
+          variant={asset.status === 'published' ? 'default' : asset.status === 'rejected' ? 'destructive' : 'outline'}
+        >
+          {label}
+        </Badge>
+        <span className="text-xs text-muted-foreground">#{asset.variantNo}</span>
+        {asset.score > 0 && <span className="text-xs text-muted-foreground">美学分 {asset.score.toFixed(2)}</span>}
       </div>
-      {asset.rejectReason && <div className="error-text small">淘汰原因：{asset.rejectReason}</div>}
-      <div className="dim small">
+      {asset.rejectReason && <div className="text-xs text-destructive">淘汰原因：{asset.rejectReason}</div>}
+      <div className="truncate text-xs text-muted-foreground">
         {asset.profile} · {asset.model} · seed {asset.seed}
       </div>
-      <div className="dim small" title={asset.prompt}>
+      <div className="line-clamp-2 text-xs text-muted-foreground" title={asset.prompt}>
         {asset.prompt}
       </div>
-      <div className="dim small">
+      <div className="truncate text-xs text-muted-foreground">
         任务 {asset.taskID} · {fmtTime(asset.createdAt)}
       </div>
     </div>
