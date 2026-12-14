@@ -17,6 +17,7 @@ import ReviewQueuePage from './pages/admin/ReviewQueuePage'
 import SettingsPage from './pages/settings/SettingsPage'
 import { AppShell } from './components/layout/AppShell'
 import { LoginPage } from './pages/LoginPage'
+import { Card, CardContent } from '@/components/ui/card'
 import { SESSION_EXPIRED_EVENT, getToken, sessionExpired } from './api/client'
 
 export default function App() {
@@ -86,13 +87,18 @@ export default function App() {
 /** 404：显式告知未匹配，侧栏仍可导航（替代旧的兜底跳转）。 */
 function NotFound() {
   return (
-    <div className="page">
-      <h2>页面不存在</h2>
-      <div className="card">
-        <p className="dim">
-          访问的路径不存在。<Link to="/">返回素材库</Link>
-        </p>
-      </div>
+    <div>
+      <h2 className="text-xl font-semibold">页面不存在</h2>
+      <Card className="mt-4">
+        <CardContent>
+          <p className="text-sm text-muted-foreground">
+            访问的路径不存在。
+            <Link to="/" className="text-primary hover:underline">
+              返回素材库
+            </Link>
+          </p>
+        </CardContent>
+      </Card>
     </div>
   )
 }

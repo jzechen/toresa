@@ -5,14 +5,14 @@
  *
  * 门控分工：管理区路由的 JWT 登录门控在 App.tsx 路由层（ADR-0006），
  * 本组件只根据 loggedIn 决定侧栏「退出登录」的显隐。
- * 侧栏沿用旧版手写样式（.sidebar 系列，styles.css 旧页面段），
- * 页面逐张迁移（T4a/T4b）时再整体换肤。
  */
 import { useState } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import AgentDrawer from '@/pages/agent/AgentDrawer'
 import { ThemeToggle } from '@/components/theme-toggle'
+import { Button } from '@/components/ui/button'
 import { clearSession } from '@/api/client'
+import { cn } from '@/lib/utils'
 
 interface AppShellProps {
   loggedIn: boolean
@@ -43,45 +43,50 @@ export function AppShell({ loggedIn, onLoggedOut }: AppShellProps) {
   }
 
   return (
-    <div className="shell">
-      <aside className="sidebar">
-        <div className="brand">Toresa</div>
-        <div className="zone">业务区</div>
-        <nav>
+    <div className="flex h-screen bg-background text-foreground">
+      <aside className="flex w-[200px] shrink-0 flex-col gap-0.5 border-r bg-card px-2.5 py-3.5">
+        <div className="px-2.5 pb-1.5 font-bold">Toresa</div>
+        <div className="mt-2 mb-1 px-1.5 text-[11px] tracking-wider text-muted-foreground">业务区</div>
+        <nav className="flex flex-col gap-0.5">
           {BUSINESS_NAV.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
               end={item.end}
-              className={({ isActive }) => (isActive ? 'on' : undefined)}
+              className={({ isActive }) => navLinkCls(isActive)}
             >
               {item.label}
             </NavLink>
           ))}
         </nav>
-        <div className="zone">管理区</div>
-        <nav>
+        <div className="mt-2 mb-1 px-1.5 text-[11px] tracking-wider text-muted-foreground">管理区</div>
+        <nav className="flex flex-col gap-0.5">
           {ADMIN_NAV.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
-              className={({ isActive }) => (isActive ? 'on' : undefined)}
+              className={({ isActive }) => navLinkCls(isActive)}
             >
               {item.label}
             </NavLink>
           ))}
         </nav>
-        <div className="spacer" />
-        <div className="foot">
+        <div className="flex-1" />
+        <div className="flex flex-wrap items-center gap-1.5 p-1.5">
           <ThemeToggle />
           {loggedIn && (
-            <button className="nav-item logout" onClick={handleLogout}>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground"
+              onClick={handleLogout}
+            >
               退出登录
-            </button>
+            </Button>
           )}
         </div>
       </aside>
-      <main className="main">
+      <main className="flex-1 overflow-auto px-6 py-5">
         <Outlet />
       </main>
 
@@ -89,14 +94,22 @@ export function AppShell({ loggedIn, onLoggedOut }: AppShellProps) {
       {agentOpen ? (
         <AgentDrawer onClose={() => setAgentOpen(false)} />
       ) : (
-        <button
-          className="agent-fab"
+        <Button
+          className="fixed right-5 bottom-5 z-20 shadow-lg"
           onClick={() => setAgentOpen(true)}
           aria-label="打开 AI 助手"
         >
           AI 助手
-        </button>
+        </Button>
       )}
     </div>
+  )
+}
+
+/** 侧栏链接统一观感：hover 提亮，激活态品牌色 + 加粗 */
+function navLinkCls(isActive: boolean) {
+  return cn(
+    'block rounded-md px-2.5 py-1.5 hover:bg-accent',
+    isActive && 'bg-accent font-semibold text-primary',
   )
 }
