@@ -8,6 +8,7 @@
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useTheme } from '@/components/theme-provider'
+import { MANAGER_BASE } from '@/api/client'
 
 export default function ApiCataloguePage() {
   const { t } = useTranslation()
@@ -26,14 +27,14 @@ export default function ApiCataloguePage() {
         <p className="text-sm text-muted-foreground">
           {t('apiCatalogue.desc')}
           <code className="ml-1.5 rounded bg-muted px-1.5 py-0.5 text-[12px]">
-            /v1/collector/manager/openapi.json
+            {`${MANAGER_BASE}/openapi.json`}
           </code>
         </p>
       </div>
       <div className="min-h-0 flex-1 overflow-hidden rounded-md border">
         <rapi-doc
           style={{ height: '100%', width: '100%' }}
-          spec-url="/v1/collector/manager/openapi.json"
+          spec-url={`${MANAGER_BASE}/openapi.json`}
           render-style="view"
           show-header="false"
           allow-try="false"
