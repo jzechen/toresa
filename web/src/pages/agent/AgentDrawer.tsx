@@ -45,7 +45,12 @@ const TOOL_LABELS: Record<string, string> = {
   trigger_refinement: '触发改造',
 }
 
-export default function AgentDrawer() {
+interface AgentDrawerProps {
+  /** 关闭抽屉（票 #50：抽屉由 AppShell 全局唤起，头部提供关闭按钮）。可选以兼容旧挂载点。 */
+  onClose?: () => void
+}
+
+export default function AgentDrawer({ onClose }: AgentDrawerProps) {
   const [chats, setChats] = useState<AgentChatSummary[]>([])
   const [chatID, setChatID] = useState<string>('')
   const [bubbles, setBubbles] = useState<Bubble[]>([])
@@ -198,9 +203,16 @@ export default function AgentDrawer() {
     <aside className="agent-drawer">
       <div className="agent-head">
         <strong>AI agent</strong>
-        <button onClick={() => void newChat()} disabled={sending}>
-          ＋ 新建会话
-        </button>
+        <div className="row">
+          <button onClick={() => void newChat()} disabled={sending}>
+            ＋ 新建会话
+          </button>
+          {onClose && (
+            <button onClick={onClose} aria-label="关闭 AI 助手" title="关闭">
+              ✕
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="agent-chats">

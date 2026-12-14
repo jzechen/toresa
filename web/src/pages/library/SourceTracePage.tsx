@@ -78,7 +78,13 @@ export default function SourceTracePage() {
           </button>
         </div>
       )}
-      {!loading && !error && !trace && <div className="card dim">未找到该源素材。</div>}
+      {!loading && !error && !trace && (
+        <div className="card dim">
+          {sourceID
+            ? '未找到该源素材。'
+            : '从素材库点开源素材，查看它的采集 → 改造 → 上架全过程。'}
+        </div>
+      )}
       {trace && <TraceView trace={trace} />}
     </div>
   )
