@@ -194,6 +194,10 @@ func (l *Loop) roundWithTools(ctx context.Context, ep config.AgentEndpoint, msgs
 // （重跑会重复输出），错误以 errDeltaEmitted 哨兵包裹上报。
 func roundStream(ctx context.Context, client openai.Client, params openai.ChatCompletionNewParams, onDelta func(string)) (string, []ToolCall, error) {
 	stream := client.Chat.Completions.NewStreaming(ctx, params)
+	// 必须关闭：openai-go 把请求级超时（WithRequestTimeout）的 cancel func
+	// 挂在响应 body 内，仅由 Close 释放；不关则每次流式请求泄漏一个定时器
+	// 直至超时到期（见 ADR-0008 SDK 迁移实测）
+	defer stream.Close()
 	var acc openai.ChatCompletionAccumulator
 	emitted := false
 	streamErr := func(err error) error {
@@ -307,13 +311,22 @@ func toParamTools(tools []ToolDef) []openai.ChatCompletionToolUnionParam {
 	return out
 }
 
-// jsonToFunctionParameters JSON Schema 原始文本 → SDK 参数 map（非法输入按空参数）。
+// jsonToFunctionParameters JSON Schema 原始文本 → SDK 参数 map。
+// SDK 的 shared.FunctionParameters 为 map[string]any，仅承载 JSON object 形态；
+// 非 object 的合法 JSON（布尔 true、数组等，旧客户端原样透传）与非法 JSON
+// 都无法经 SDK 转发，只能降级为空参数——必须 klog 告警，保证行为回归可观测
+// （静默丢弃会让模型拿不到参数说明，tool 调用静默失真）。
 func jsonToFunctionParameters(raw json.RawMessage) shared.FunctionParameters {
 	if len(raw) == 0 {
 		return nil
 	}
 	m := map[string]any{}
 	if err := json.Unmarshal(raw, &m); err != nil {
+		if json.Valid(raw) {
+			klog.Warningf("tool parameter schema is valid JSON but not an object, dropped (SDK FunctionParameters only accepts objects): %s", raw)
+		} else {
+			klog.Warningf("tool parameter schema is not valid JSON, dropped: %s", raw)
+		}
 		return nil
 	}
 	return m
