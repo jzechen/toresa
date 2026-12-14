@@ -31,6 +31,8 @@ type Interface interface {
 	ListSourceMaterials(ctx context.Context, req *dto.ListSourceMaterialsReq) (*dto.ListSourceMaterialsRsp, error)
 	// GetSourceMaterialFile 读取源素材文件（缩略图/原图代理）
 	GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceFileRsp, error)
+	// UploadAudioSource 业务端语音上传（#79）：落 MinIO，挂虚拟来源「自有素材」
+	UploadAudioSource(ctx context.Context, req *dto.UploadAudioSourceReq) (*dto.UploadAudioSourceRsp, error)
 	// ListVariants 查询某源素材产出的全部变体（含完整生成参数）
 	ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*dto.ListVariantsRsp, error)
 	// GetMaterialTrace 源素材全过程详情聚合（源素材/采集任务/改造任务/全部变体）

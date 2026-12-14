@@ -42,6 +42,9 @@ func (g *Engine) CreateHandler() http.Handler {
 	materialAuthed.GET("/review-queue", g.listReviewQueue)
 	materialAuthed.POST("/assets/:assetID/decision", g.decideAsset)
 
+	// 素材域：自有素材上传（#79，写操作消耗存储，挂管理端 JWT 门禁）
+	materialAuthed.POST("/sources/upload", g.uploadAudioSource)
+
 	// 素材域：上架浏览与下载
 	material.GET("/assets", g.browseAssets)
 	material.GET("/assets/:assetID/file", g.getAssetFile)

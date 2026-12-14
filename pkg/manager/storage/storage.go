@@ -101,6 +101,12 @@ func (c *Client) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
+// ObjectURI 返回对象的内部地址（minio://bucket/key）：自有素材等落本地
+// 存储的源素材用它作 source_url 记录（#61，不依赖外部 URL），不对外可解引。
+func (c *Client) ObjectURI(key string) string {
+	return "minio://" + c.bucket + "/" + key
+}
+
 // IsNoSuchKey 判断错误是否为对象不存在（MinIO NoSuchKey），
 // 供调用方把缺失对象映射为 NotFound 而非服务器错误。
 func IsNoSuchKey(err error) bool {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/jzechen/toresa/pkg/manager/dto"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
+	"github.com/jzechen/toresa/pkg/manager/storage"
 	"github.com/jzechen/toresa/pkg/manager/utils/errcode"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -104,8 +105,9 @@ func (h *Handler) ListSourceMaterials(ctx context.Context, req *dto.ListSourceMa
 	return rsp, nil
 }
 
-// GetSourceMaterialFile 读取源素材文件（缩略图优先，无缩略图回退原图）：
-// 文件在源站，服务端按已落库的 URL 拉取后转发。URL 只取自库内记录，
+// GetSourceMaterialFile 读取源素材文件：自有素材（storage_key 非空，#79）
+// 从本地对象存储取流；采集素材文件在源站，服务端按已落库的 URL 拉取后
+// 转发（缩略图优先，无缩略图回退原图）。URL 只取自库内记录，
 // 不接受外部传入地址。
 func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceFileRsp, error) {
 	var sm mdb.SourceMaterial
@@ -115,6 +117,26 @@ func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceM
 	}
 	if err != nil {
 		return nil, fmt.Errorf("find source material failed with %w", err)
+	}
+
+	// 自有素材落本地存储（ADR-0004）：直接取对象流，不走源站代理；
+	// 未配置对象存储属服务端故障，5xx（评审规则 2）
+	if sm.StorageKey != "" {
+		if h.store == nil {
+			return nil, errcode.ServerErr
+		}
+		data, err := h.store.Get(ctx, sm.StorageKey)
+		if storage.IsNoSuchKey(err) {
+			return nil, errcode.NotFound
+		}
+		if err != nil {
+			return nil, fmt.Errorf("get source object %s failed with %w", sm.StorageKey, err)
+		}
+		contentType := sm.FileType
+		if contentType == "" {
+			contentType = http.DetectContentType(data)
+		}
+		return &dto.SourceFileRsp{Data: data, ContentType: contentType}, nil
 	}
 
 	url := sm.Thumbnail

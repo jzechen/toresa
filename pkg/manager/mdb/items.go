@@ -2,6 +2,14 @@ package mdb
 
 import "time"
 
+// 自有素材（Own Upload，#61/#79）：内置虚拟来源，不经来源站点、由用户
+// 直接上传进平台。来源（creator）记上传人，许可证记自有（own），
+// 地址为平台内部存储（minio:// URI），不依赖外部 URL。
+const (
+	SourceOwnUpload = "own-upload" // 内置虚拟来源标识（SourceMaterial.source）
+	LicenseOwn      = "own"        // 自有许可证（SourceMaterial.license）
+)
+
 // 源素材状态（状态机：已采集 → 改造中 → 待审 → 上架/淘汰；
 // 改造失败停留"改造中"并记录错误，可重试）
 const (
@@ -79,9 +87,11 @@ type SourceMaterial struct {
 	TaskID            string    `bson:"task_id"`    // 采集自哪个任务
 	Keyword           string    `bson:"keyword"`    // 采集关键词
 	Title             string    `bson:"title"`
-	SourceURL         string    `bson:"source_url"`          // 原图 URL（源站 CDN），唯一
-	Thumbnail         string    `bson:"thumbnail"`           // 缩略图 URL（源站/聚合 API 提供，可空）
-	ForeignLandingURL string    `bson:"foreign_landing_url"` // 源站落地页，署名指向
+	SourceURL         string    `bson:"source_url"`            // 原图 URL（源站 CDN），唯一
+	Thumbnail         string    `bson:"thumbnail"`             // 缩略图 URL（源站/聚合 API 提供，可空）
+	StorageKey        string    `bson:"storage_key,omitempty"` // 本地存储对象 key（自有素材，ADR-0004）；采集素材为空
+	FileType          string    `bson:"file_type,omitempty"`   // 本地存储对象 Content-Type（取流回传用）；采集素材为空
+	ForeignLandingURL string    `bson:"foreign_landing_url"`   // 源站落地页，署名指向
 	License           string    `bson:"license"`
 	LicenseVersion    string    `bson:"license_version"`
 	LicenseURL        string    `bson:"license_url"`
