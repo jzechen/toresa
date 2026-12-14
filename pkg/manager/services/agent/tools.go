@@ -22,8 +22,10 @@ import (
 	"time"
 
 	"github.com/jzechen/toresa/pkg/manager/agent"
+	"github.com/jzechen/toresa/pkg/manager/config"
 	"github.com/jzechen/toresa/pkg/manager/contants"
 	"github.com/jzechen/toresa/pkg/manager/dto"
+	"github.com/jzechen/toresa/pkg/manager/generation"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	"github.com/jzechen/toresa/pkg/manager/utils/errcode"
 	"go.mongodb.org/mongo-driver/bson"
@@ -475,11 +477,42 @@ func audioRefineSummary(args audioRefineArgs) string {
 // resolveAudioProfiles 按配置解析音频改造使用的 caption/generate profile
 // （#77 设计定稿：不向 LLM 暴露 profile，服务端解析）。第三个返回值非空
 // 表示链路未就绪/配置缺失，调用方以明确错误即时拒绝，不静默（#62/#64）。
-// 音频 profile 形态依赖 #80（音频 caption）/ #81（ACE-Step 生成 Adapter）落地，
-// 当前无解析依据，恒返回未就绪错误；两张票落地后在此按 GenerationSnapshot
-// 解析真实 profile 名并校验。
+//
+// 解析规则（#80/#82）：caption 取第一个 audio-caption 型 profile（云端 omni）；
+// generate 取第一个 ace-step 型 generate profile——当前唯一具备音频生成能力
+// 的 Adapter，t2a 再生成与 a2a 变换（transform）都由它承担，两模式同选；
+// 未来出现仅 t2a 的音频 Adapter 时再按 mode 区分（transform 场景下生成端
+// 必须支持 a2a，TriggerRefinement 触发时还有能力断言兜底，#82）。
+// 生成端能力缺失（配了生图型 profile 等）不在本层重复校验：触发侧
+// TriggerRefinement 按同一缝隙校验并拒绝，本层只负责选名。
 func (h *Handler) resolveAudioProfiles() (captionProfile, generateProfile, reject string) {
-	return "", "", "音频改造链路未就绪：音频 caption/生成 profile 尚未接入（能力建设中），暂时无法触发音频改造"
+	snap := h.conf.GenerationSnapshot()
+	caption := audioProfileOf(snap.Profiles, config.ProviderTypeAudioCaption)
+	if caption == "" {
+		return "", "", "音频改造链路未就绪：未配置 audio-caption 型 profile（请先在服务端设置中配置），暂时无法触发音频改造"
+	}
+	generate := ""
+	for i := range snap.Profiles {
+		p := &snap.Profiles[i]
+		if p.Type == config.ProviderTypeGenerate && p.Adapter == generation.AdapterNameACEStep {
+			generate = p.Name
+			break
+		}
+	}
+	if generate == "" {
+		return "", "", "音频改造链路未就绪：未配置 ace-step 型生成 profile（请先在服务端设置中配置），暂时无法触发音频改造"
+	}
+	return caption, generate, ""
+}
+
+// audioProfileOf 取第一个指定类型的 profile 名。
+func audioProfileOf(profiles []config.ProviderProfile, typ string) string {
+	for i := range profiles {
+		if profiles[i].Type == typ {
+			return profiles[i].Name
+		}
+	}
+	return ""
 }
 
 // strictUnmarshal 解析工具参数（必须是 JSON 对象）。

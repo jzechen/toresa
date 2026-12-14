@@ -14,6 +14,7 @@ package agent
 import (
 	"testing"
 
+	"github.com/jzechen/toresa/pkg/manager/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -74,4 +75,38 @@ func TestAudioRefineSummaryContract(t *testing.T) {
 	require.Contains(t, summary, "3 条源素材")
 	require.Contains(t, summary, "4 个变体")
 	require.NotContains(t, summary, "profile")
+}
+
+// resolveAudioProfiles 真实解析（#82）：caption 取 audio-caption 型、generate
+// 取 ace-step 型 generate profile；缺任一型即「未就绪」拒绝（不静默）。
+func TestResolveAudioProfiles(t *testing.T) {
+	h := &Handler{conf: &config.CollectorManager{}}
+
+	// 未配置任何 profile：拒绝且不出名字
+	caption, generate, reject := h.resolveAudioProfiles()
+	require.Empty(t, caption)
+	require.Empty(t, generate)
+	require.Contains(t, reject, "未就绪")
+	require.Contains(t, reject, "audio-caption")
+
+	// 配了 caption 型但缺 ace-step 生成型：仍拒绝
+	h.conf.SetGeneration(config.GenerationConfig{Profiles: []config.ProviderProfile{
+		{Name: "omni-caption", Type: "audio-caption", Model: "qwen3.8-omni-flash"},
+		{Name: "image-gen", Type: "generate", Model: "wanx-v1"},
+	}})
+	_, _, reject = h.resolveAudioProfiles()
+	require.Contains(t, reject, "未就绪")
+	require.Contains(t, reject, "ace-step")
+
+	// 两型齐备：返回第一个匹配 profile（生图型 generate profile 不干扰选名）
+	h.conf.SetGeneration(config.GenerationConfig{Profiles: []config.ProviderProfile{
+		{Name: "vlm-caption", Type: "caption", Model: "qwen-vl"},
+		{Name: "image-gen", Type: "generate", Model: "wanx-v1"},
+		{Name: "omni-caption", Type: "audio-caption", Model: "qwen3.8-omni-flash"},
+		{Name: "ace-step-local", Type: "generate", Model: "ACE-Step-v1-3.5B", Adapter: "ace-step"},
+	}})
+	caption, generate, reject = h.resolveAudioProfiles()
+	require.Empty(t, reject)
+	require.Equal(t, "omni-caption", caption)
+	require.Equal(t, "ace-step-local", generate)
 }

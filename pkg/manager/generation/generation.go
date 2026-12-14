@@ -44,8 +44,19 @@ type Interface interface {
 // generate profile 是否具备产出音频的能力，配生图型 profile 触发即拒。
 type AudioGenerator interface {
 	// GenerateAudio 以固定 seed 调用音频生成服务，产出一个变体音频
-	//（t2a 再生成：Caption 驱动文生音乐/音效）
+	//（t2a 再生成：Caption 驱动文生音乐/音效；req.SourceAudio 非空时为
+	// a2a 变换，见 AudioTransformer）
 	GenerateAudio(ctx context.Context, req *GenerateAudioRequest) (*GeneratedAudio, error)
+}
+
+// AudioTransformer 音频到音频变换能力接缝（#82）：transform 模式的生成端
+// 断言，支持 t2a 但不支持 a2a 的音频生成 profile 不实现它——配置不匹配在
+// 触发时即拒（与生图 profile 配音频任务同语义），不静默把 a2a 降级为 t2a
+// （把源音频描述当提示词重生成不是变换，#81 触发即拒的同一条纪律）。
+type AudioTransformer interface {
+	AudioGenerator
+	// SupportAudio2Audio 报告本实现是否支持以源音频为底的 a2a 变换
+	SupportAudio2Audio() bool
 }
 
 // maxCaptionAudioB64 音频型多模态请求（caption 与初筛评分，#84）的 base64
@@ -98,6 +109,12 @@ type GenerateAudioRequest struct {
 	// Format 产物容器格式（wav/mp3/ogg/flac）；空用服务端默认。
 	// 变体 MinIO key 由请求的 format 决定（确定性，重试覆盖同一对象）
 	Format string
+	// SourceAudio a2a 变换的源音频字节（#82，按 storage_key 从 MinIO 取流）；
+	// 非空时请求为 a2a（remix/repaint），空为 t2a 再生成。仅实现
+	// AudioTransformer 的 Adapter 接受，编排层按任务 mode 决定是否携带
+	SourceAudio []byte
+	// SourceAudioFormat 源音频容器格式（wav/mp3/ogg/flac，随 a2a 上传）
+	SourceAudioFormat string
 }
 
 // GeneratedAudio 生成的音频。

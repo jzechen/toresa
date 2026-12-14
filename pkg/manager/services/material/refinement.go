@@ -54,12 +54,6 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 		mode = mdb.ModeRegeneration
 	}
 
-	// 音频变换（a2a remix/retake）属 #82 范围，本票只做 t2a 再生成（#81）：
-	// 触发即拒，绝不静默降级走 t2a（把源音频描述当提示词重生成不是变换）
-	if mediaType == mdb.MediaTypeAudio && mode == mdb.ModeTransform {
-		klog.InfoS("audio transform mode not supported yet", "profile", req.GenerateProfile)
-		return nil, errcode.InvalidArgument
-	}
 	// profile 在触发时校验：名字不存在或类型不匹配立即报错，不进异步流程。
 	// 读快照：settings 热更新（ADR-0006）会在运行中整段替换配置
 	gen := h.conf.GenerationSnapshot()
@@ -84,11 +78,19 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 		return nil, errcode.InvalidArgument
 	}
 	// 音频任务的生成端必须支持文生音频（#81）：配了生图型 profile 会在每个
-	// 变体上报错，触发时即拒绝
+	// 变体上报错，触发时即拒绝；transform（a2a 变换，#82）还要求生成端支持
+	// 以源音频为底，仅 t2a 的 profile 触发即拒，不静默降级（#81 同一纪律）
 	if mediaType == mdb.MediaTypeAudio {
 		if _, ok := generateClient.(generation.AudioGenerator); !ok {
 			klog.InfoS("generate profile does not support audio generation", "profile", req.GenerateProfile, "adapter", generateProfile.Adapter)
 			return nil, errcode.InvalidArgument
+		}
+		if mode == mdb.ModeTransform {
+			at, ok := generateClient.(generation.AudioTransformer)
+			if !ok || !at.SupportAudio2Audio() {
+				klog.InfoS("generate profile does not support audio transform", "profile", req.GenerateProfile, "adapter", generateProfile.Adapter)
+				return nil, errcode.InvalidArgument
+			}
 		}
 	}
 	// comfyui Adapter 的 workflow 模板缺失同样触发即拒（否则任务进异步流程后
@@ -348,7 +350,8 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 		return
 	}
 	// 音频任务需要文生音频能力（#81）：触发侧已按同一缝隙校验，但热更新
-	//（ADR-0006）可能中途换 profile，快照不一致时整批兜底失败
+	//（ADR-0006）可能中途换 profile，快照不一致时整批兜底失败；transform
+	//（a2a，#82）同样兜底校验 a2a 能力
 	var audioGenerator generation.AudioGenerator
 	if task.MediaType == mdb.MediaTypeAudio {
 		ag, ok := generateClient.(generation.AudioGenerator)
@@ -357,6 +360,13 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 			return
 		}
 		audioGenerator = ag
+		if task.Mode == mdb.ModeTransform {
+			at, ok := generateClient.(generation.AudioTransformer)
+			if !ok || !at.SupportAudio2Audio() {
+				h.failRefinement(task, fmt.Errorf("generate profile %q does not support audio transform", task.GenerateProfile))
+				return
+			}
+		}
 	}
 
 	// 初筛策略按任务媒体类型分流（#81/#84）：图像走美学评分 + pHash；
@@ -405,10 +415,12 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 }
 
 // refineOneSource 改造单条源素材：Caption → N 个变体 → MinIO → 初筛 →
-// 变体入库。生成端按任务媒体类型走：图像 GenerateImage、音频 GenerateAudio
-// （#81 t2a，Caption 驱动文生音乐/音效，变体 key assets/{id}/v{n}.{ext}）；
-// 初筛同样按媒体类型分流：图像 policy（美学评分 + pHash）、音频 audioPolicy
-// （#84 三件套）。返回 error 时源素材停留"改造中"并已记录 refine_error。
+// 变体入库。生成端按任务媒体类型与改造方式分流：图像 GenerateImage；音频
+// GenerateAudio——regeneration 走 t2a 文生（#81），transform 走 a2a 变换
+// （#82：源音频为底 + Caption 驱动变换方向，时长取源音频保留结构），变体
+// key assets/{id}/v{n}.{ext}；初筛同样按媒体类型分流：图像 policy（美学
+// 评分 + pHash）、音频 audioPolicy（#84 三件套，两种 mode 都过筛）。
+// 返回 error 时源素材停留"改造中"并已记录 refine_error。
 func (h *Handler) refineOneSource(
 	ctx context.Context,
 	task mdb.RefineTask,
@@ -434,8 +446,18 @@ func (h *Handler) refineOneSource(
 
 	// 1. Caption：理解模型生成特征描述并持久化；请求形状随媒体类型走——
 	//    图像传源站 URL（image_url），音频按 storage_key 从 MinIO 取流后
-	//    以 input_audio 下发（音频不依赖外部 URL 可达性，#79/#80）
-	captionReq, err := h.captionRequest(ctx, &sm)
+	//    以 input_audio 下发（音频不依赖外部 URL 可达性，#79/#80）。
+	//    transform（a2a，#82）下源音频同时是生成端的变换底，取一次贯穿
+	//    caption 与生成两条腿
+	var audioData []byte
+	var audioFormat string
+	if sm.MediaType == mdb.MediaTypeAudio {
+		audioData, audioFormat, err = h.sourceAudio(ctx, &sm)
+		if err != nil {
+			return h.failSource(sourceID, fmt.Errorf("build caption request: %w", err))
+		}
+	}
+	captionReq, err := h.captionRequest(&sm, audioData, audioFormat)
 	if err != nil {
 		return h.failSource(sourceID, fmt.Errorf("build caption request: %w", err))
 	}
@@ -449,10 +471,11 @@ func (h *Handler) refineOneSource(
 
 	// 1.5 音频初筛的源对照基线（#84 判重"与源素材间"）：源素材可本地解码时
 	//    预先取指纹，逐变体对照；mp3 等不可解码的源素材为 0（跳过源对照，
-	//    变体间判重不受影响）。caption 字节已在手，不重复拉取对象
+	//    变体间判重不受影响）。源音频字节已在手（#82 的取流贯穿 caption 与
+	//    生成两条腿），不重复拉取对象
 	var sourceFP uint64
-	if audioPolicy != nil && len(captionReq.AudioData) > 0 {
-		if w, fpErr := screening.DecodeWav(captionReq.AudioData); fpErr != nil {
+	if audioPolicy != nil && len(audioData) > 0 {
+		if w, fpErr := screening.DecodeWav(audioData); fpErr != nil {
 			klog.V(4).InfoS("skip source audio fingerprint", "sourceID", sourceID, "reason", fpErr)
 		} else if fp, fpErr := screening.AudioFingerprint(w); fpErr != nil {
 			klog.V(4).InfoS("skip source audio fingerprint", "sourceID", sourceID, "reason", fpErr)
@@ -461,10 +484,11 @@ func (h *Handler) refineOneSource(
 		}
 	}
 
-	// 2. 再生成：按变体数批量产出，每个变体独立 seed（可追溯可复现，ADR-0003）；
-	// Caption 即生成提示词，保证参数可追溯。生成端按任务媒体类型分流（#81）：
-	// 音频走 GenerateAudio（t2a 文生，transform 变换在触发侧已拒，#82），
-	// 变体文件按产物容器格式落 key（确定性，重试覆盖同一对象）
+	// 2. 再生成/变换：按变体数批量产出，每个变体独立 seed（可追溯可复现，
+	// ADR-0003）；Caption 即生成提示词，保证参数可追溯。生成端按任务媒体
+	// 类型与 mode 分流（#81/#82）：音频 regeneration 走 t2a、transform 走
+	// a2a（源音频为底，时长取源音频时长保留源结构），变体文件按产物容器
+	// 格式落 key（确定性，重试覆盖同一对象）
 	for i := int32(1); i <= task.VariantCount; i++ {
 		seed := rand.Int63()
 
@@ -472,10 +496,16 @@ func (h *Handler) refineOneSource(
 		var imageData []byte
 		var variantFormat string // 音频变体容器格式（图像恒为空）
 		if task.MediaType == mdb.MediaTypeAudio {
-			audio, err := audioGenerator.GenerateAudio(ctx, &generation.GenerateAudioRequest{
+			audioReq := &generation.GenerateAudioRequest{
 				Prompt: caption,
 				Seed:   seed,
-			})
+			}
+			if task.Mode == mdb.ModeTransform {
+				audioReq.SourceAudio = audioData
+				audioReq.SourceAudioFormat = audioFormat
+				audioReq.Duration = float64(sm.Duration) / 1000 // 毫秒 → 秒
+			}
+			audio, err := audioGenerator.GenerateAudio(ctx, audioReq)
 			if err != nil {
 				return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
 			}
@@ -565,30 +595,36 @@ func (h *Handler) refineOneSource(
 	return nil
 }
 
+// sourceAudio 按存储 key 从 MinIO 取源音频字节与格式标记（#79/#80 采集与
+// 自有素材均落 MinIO；minio:// URI 不能当 URL 喂模型）。音频 caption 与 a2a
+// 变换（#82）共用此取流链路；StorageKey 缺失的音频素材（老数据/异常数据）
+// 报明确错误，停留"改造中"可重试。
+func (h *Handler) sourceAudio(ctx context.Context, sm *mdb.SourceMaterial) (data []byte, format string, err error) {
+	if h.store == nil {
+		return nil, "", fmt.Errorf("audio source material requires object storage, storage not configured")
+	}
+	if sm.StorageKey == "" {
+		return nil, "", fmt.Errorf("audio source material has no local object (storage_key empty)")
+	}
+	data, err = h.store.Get(ctx, sm.StorageKey)
+	if err != nil {
+		return nil, "", fmt.Errorf("load audio object %s: %w", sm.StorageKey, err)
+	}
+	return data, audioCaptionFormat(sm), nil
+}
+
 // captionRequest 按源素材媒体类型构造 caption 请求（#80）：图像型传源站
-// URL，音频型按 storage_key 从 MinIO 取字节（采集音频 #63 与自有素材 #79
-// 均落 MinIO；minio:// URI 不能当 URL 喂模型）。StorageKey 缺失的音频素材
-// （老数据/异常数据）报明确错误，停留"改造中"可重试。
-func (h *Handler) captionRequest(ctx context.Context, sm *mdb.SourceMaterial) (*generation.CaptionRequest, error) {
+// URL，音频型以已取流的源音频字节（sourceAudio）随 input_audio 下发。
+func (h *Handler) captionRequest(sm *mdb.SourceMaterial, audioData []byte, audioFormat string) (*generation.CaptionRequest, error) {
 	if sm.MediaType != mdb.MediaTypeAudio {
 		return &generation.CaptionRequest{
 			ImageURL: sm.SourceURL,
 			Prompt:   captionPrompt,
 		}, nil
 	}
-	if h.store == nil {
-		return nil, fmt.Errorf("audio source material requires object storage, storage not configured")
-	}
-	if sm.StorageKey == "" {
-		return nil, fmt.Errorf("audio source material has no local object (storage_key empty)")
-	}
-	data, err := h.store.Get(ctx, sm.StorageKey)
-	if err != nil {
-		return nil, fmt.Errorf("load audio object %s: %w", sm.StorageKey, err)
-	}
 	return &generation.CaptionRequest{
-		AudioData:   data,
-		AudioFormat: audioCaptionFormat(sm),
+		AudioData:   audioData,
+		AudioFormat: audioFormat,
 		Prompt:      audioCaptionPrompt,
 	}, nil
 }
