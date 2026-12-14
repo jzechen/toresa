@@ -212,7 +212,7 @@ export default function AgentDrawer({ onClose }: AgentDrawerProps) {
   )
 
   return (
-    <aside className="fixed inset-y-0 right-0 z-20 flex w-[460px] max-w-[92vw] flex-col border-l bg-card shadow-lg">
+    <aside className="fixed inset-y-0 right-0 z-20 flex w-[600px] max-w-[92vw] flex-col border-l bg-card shadow-lg">
       <div className="flex items-center justify-between border-b px-3.5 py-3">
         <span className="font-semibold">{t('agent.title')}</span>
         <div className="flex items-center gap-2">
@@ -234,50 +234,61 @@ export default function AgentDrawer({ onClose }: AgentDrawerProps) {
         </div>
       </div>
 
-      <div className="flex max-h-40 flex-col gap-1 overflow-auto border-b p-2">
-        {listError && <p className="text-sm text-muted-foreground">{listError}</p>}
-        {chats.length === 0 && !listError && (
-          <p className="text-sm text-muted-foreground">{t('agent.noChats')}</p>
-        )}
-        {chats.map((c) => (
-          <button
-            key={c.chatID}
-            className={cn(
-              'flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-accent disabled:cursor-default',
-              c.chatID === chatID && 'bg-accent font-semibold text-primary',
-            )}
-            onClick={() => void switchChat(c.chatID)}
-            disabled={sending}
-            title={c.summary || t('agent.emptyChat')}
-          >
-            <span className="max-w-full overflow-hidden text-ellipsis whitespace-nowrap">
-              {c.summary || t('agent.emptyChat')}
-            </span>
-            <span className="text-[11px] text-muted-foreground">{new Date(c.updatedAt).toLocaleString()}</span>
-          </button>
-        ))}
-      </div>
-
-      <div className="flex flex-1 flex-col gap-2.5 overflow-auto p-3.5" ref={scrollRef}>
-        {bubbles.length === 0 && (
-          <p className="text-sm text-muted-foreground">{t('agent.hint')}</p>
-        )}
-        {bubbles.map((b, i) => (
-          <div
-            key={i}
-            className={cn(
-              'max-w-[85%] rounded-[10px] px-3 py-2 break-words whitespace-pre-wrap',
-              b.role === 'user'
-                ? 'self-end bg-primary text-primary-foreground'
-                : 'self-start bg-muted',
-              b.failed && 'bg-destructive/10 text-destructive',
-            )}
-          >
-            {b.content || (b.role === 'assistant' && sending ? '…' : '')}
-            {b.confirm && <ConfirmCardView card={b.confirm} onResolve={resolve} disabled={sending} />}
+      <div className="flex min-h-0 flex-1">
+        {/* 历史会话侧栏：与对话区分栏渲染，避免列表项（摘要+时间）被误读为对话消息 */}
+        <div className="flex w-36 shrink-0 flex-col border-r">
+          <div className="border-b px-2.5 py-2 text-xs font-medium text-muted-foreground">
+            {t('agent.history')}
           </div>
-        ))}
-      </div>
+          <div className="flex flex-1 flex-col gap-1 overflow-auto p-2">
+            {listError && <p className="text-xs text-muted-foreground">{listError}</p>}
+            {chats.length === 0 && !listError && (
+              <p className="text-xs text-muted-foreground">{t('agent.noChats')}</p>
+            )}
+            {chats.map((c) => (
+              <button
+                key={c.chatID}
+                className={cn(
+                  'flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-accent disabled:cursor-default',
+                  c.chatID === chatID && 'bg-accent font-semibold text-primary',
+                )}
+                onClick={() => void switchChat(c.chatID)}
+                disabled={sending}
+                title={c.summary || t('agent.emptyChat')}
+              >
+                <span className="max-w-full overflow-hidden text-ellipsis whitespace-nowrap text-[13px]">
+                  {c.summary || t('agent.emptyChat')}
+                </span>
+                <span className="text-[11px] text-muted-foreground">
+                  {new Date(c.updatedAt).toLocaleString()}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* 对话区：仅当前会话的消息流 + 输入 */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex flex-1 flex-col gap-2.5 overflow-auto p-3.5" ref={scrollRef}>
+            {bubbles.length === 0 && (
+              <p className="text-sm text-muted-foreground">{t('agent.hint')}</p>
+            )}
+            {bubbles.map((b, i) => (
+              <div
+                key={i}
+                className={cn(
+                  'max-w-[85%] rounded-[10px] px-3 py-2 break-words whitespace-pre-wrap',
+                  b.role === 'user'
+                    ? 'self-end bg-primary text-primary-foreground'
+                    : 'self-start bg-muted',
+                  b.failed && 'bg-destructive/10 text-destructive',
+                )}
+              >
+                {b.content || (b.role === 'assistant' && sending ? '…' : '')}
+                {b.confirm && <ConfirmCardView card={b.confirm} onResolve={resolve} disabled={sending} />}
+              </div>
+            ))}
+          </div>
 
       {selection && (
         <div
@@ -328,6 +339,8 @@ export default function AgentDrawer({ onClose }: AgentDrawerProps) {
         >
           {sending ? t('agent.replying') : t('common.send')}
         </Button>
+          </div>
+        </div>
       </div>
     </aside>
   )

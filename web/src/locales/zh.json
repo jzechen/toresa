@@ -238,6 +238,7 @@
   },
   "agent": {
     "title": "AI agent",
+    "history": "历史会话",
     "newChat": "＋ 新建会话",
     "closeAria": "关闭 AI 助手",
     "noChats": "暂无会话，点「新建会话」开始。",

@@ -238,6 +238,7 @@
   },
   "agent": {
     "title": "AI agent",
+    "history": "History",
     "newChat": "+ New Chat",
     "closeAria": "Close AI assistant",
     "noChats": "No conversations yet. Click “New Chat” to start.",
