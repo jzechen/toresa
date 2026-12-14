@@ -37,7 +37,7 @@
     {
       "label": "run: web dev（shop SPA，跨域直连 manager）",
       "type": "shell",
-      "command": "npm run dev",
+      "command": "pnpm run dev",
       "options": {"cwd": "${workspaceFolder}/web"},
       "isBackground": true,
       "problemMatcher": []
