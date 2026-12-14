@@ -61,3 +61,21 @@ func TestPutGetRoundtrip(t *testing.T) {
 	_, err = client.Get(ctx, "assets/no-such.png")
 	require.Error(t, err, "missing object should error")
 }
+
+// TestEnsureBucketConcurrent 并发触发（规则 5）下多个改造任务同时建桶：
+// BucketExists→MakeBucket 的 check-then-act 窗口内，输家会收到
+// BucketAlreadyOwnedByYou，必须按幂等成功处理（曾致改造任务假失败、
+// 源素材停留改造中，见 #41 的 CI 记录）。
+func TestEnsureBucketConcurrent(t *testing.T) {
+	client, _ := startMinIO(t)
+	ctx := context.Background()
+
+	const n = 8
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() { errs <- client.EnsureBucket(ctx) }()
+	}
+	for i := 0; i < n; i++ {
+		require.NoError(t, <-errs, "concurrent EnsureBucket must be idempotent-safe")
+	}
+}
