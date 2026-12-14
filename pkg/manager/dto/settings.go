@@ -41,6 +41,30 @@ type ScreeningSetting struct {
 	AestheticThreshold float64 `json:"aestheticThreshold" bson:"aestheticThreshold"`
 	// DedupDistance 感知指纹判重距离
 	DedupDistance int `json:"dedupDistance" bson:"dedupDistance"`
+	// Audio 音频初筛参数（#84）；Profile 空表示音频初筛整体关闭。
+	// settings 是 generation 节的整段替换语义（PUT/落库/重启加载都走同一
+	// 形状），audio 缺席即被清零——必须与 config.ScreeningConfig 字段一一
+	// 对应，否则 yaml 配好的音频初筛会被一次 PUT（或重启叠加）静默关闭
+	Audio AudioScreeningSetting `json:"audio" bson:"audio"`
+}
+
+// AudioScreeningSetting 音频初筛参数：config.AudioScreeningConfig 的
+// settings/API 形状（字段与 config 层一一对应，零值语义同 config 层）。
+type AudioScreeningSetting struct {
+	// Profile score 类 profile 名（云端 omni）；空表示音频初筛整体关闭
+	Profile string `json:"profile" bson:"profile"`
+	// ScoreThreshold 打分阈值，0 表示不按分数淘汰
+	ScoreThreshold float64 `json:"scoreThreshold" bson:"scoreThreshold"`
+	// MinDurationMs 时长下限（毫秒），0 表示不设下限
+	MinDurationMs int `json:"minDurationMs" bson:"minDurationMs"`
+	// MaxDurationMs 时长上限（毫秒），0 表示不设上限
+	MaxDurationMs int `json:"maxDurationMs" bson:"maxDurationMs"`
+	// MaxSilenceRatio 静音样本占比上限，0 表示不检测
+	MaxSilenceRatio float64 `json:"maxSilenceRatio" bson:"maxSilenceRatio"`
+	// MaxClipRatio 削波样本占比上限，0 表示不检测
+	MaxClipRatio float64 `json:"maxClipRatio" bson:"maxClipRatio"`
+	// DedupDistance chromaprint 指纹判重距离
+	DedupDistance int `json:"dedupDistance" bson:"dedupDistance"`
 }
 
 // GenerationSettings generation 配置节（settings 集合 `_id: "generation"`）。

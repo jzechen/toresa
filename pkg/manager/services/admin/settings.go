@@ -97,6 +97,7 @@ func (h *Handler) generationSettingsFromConf() *dto.GenerationSettings {
 			Profile:            gen.Screening.Profile,
 			AestheticThreshold: gen.Screening.AestheticThreshold,
 			DedupDistance:      gen.Screening.DedupDistance,
+			Audio:              audioScreeningSetting(gen.Screening.Audio),
 		},
 	}
 	for _, p := range gen.Profiles {
@@ -198,6 +199,11 @@ func validateGenerationSettings(req *dto.GenerationSettings) error {
 	}
 	if req.Screening.Profile != "" {
 		if p := findProfileSetting(req.Profiles, req.Screening.Profile); p == nil || p.Type != config.ProviderTypeScore {
+			return errcode.InvalidArgument
+		}
+	}
+	if req.Screening.Audio.Profile != "" {
+		if p := findProfileSetting(req.Profiles, req.Screening.Audio.Profile); p == nil || p.Type != config.ProviderTypeScore {
 			return errcode.InvalidArgument
 		}
 	}
@@ -309,6 +315,19 @@ func findProfileSetting(profiles []dto.ProviderProfileSetting, name string) *dto
 	return nil
 }
 
+// audioScreeningSetting config.AudioScreeningConfig → API 形状。
+func audioScreeningSetting(a config.AudioScreeningConfig) dto.AudioScreeningSetting {
+	return dto.AudioScreeningSetting{
+		Profile:         a.Profile,
+		ScoreThreshold:  a.ScoreThreshold,
+		MinDurationMs:   a.MinDurationMs,
+		MaxDurationMs:   a.MaxDurationMs,
+		MaxSilenceRatio: a.MaxSilenceRatio,
+		MaxClipRatio:    a.MaxClipRatio,
+		DedupDistance:   a.DedupDistance,
+	}
+}
+
 // generationConfigFromSettings API 形状 → config 层语义（写入运行中配置）。
 func generationConfigFromSettings(s *dto.GenerationSettings) config.GenerationConfig {
 	gen := config.GenerationConfig{
@@ -316,6 +335,7 @@ func generationConfigFromSettings(s *dto.GenerationSettings) config.GenerationCo
 			Profile:            s.Screening.Profile,
 			AestheticThreshold: s.Screening.AestheticThreshold,
 			DedupDistance:      s.Screening.DedupDistance,
+			Audio:              audioScreeningConfig(s.Screening.Audio),
 		},
 	}
 	for _, p := range s.Profiles {
@@ -332,4 +352,18 @@ func generationConfigFromSettings(s *dto.GenerationSettings) config.GenerationCo
 		})
 	}
 	return gen
+}
+
+// audioScreeningConfig API 形状 → config.AudioScreeningConfig（与
+// audioScreeningSetting 互为反向映射，字段一一对应）。
+func audioScreeningConfig(a dto.AudioScreeningSetting) config.AudioScreeningConfig {
+	return config.AudioScreeningConfig{
+		Profile:         a.Profile,
+		ScoreThreshold:  a.ScoreThreshold,
+		MinDurationMs:   a.MinDurationMs,
+		MaxDurationMs:   a.MaxDurationMs,
+		MaxSilenceRatio: a.MaxSilenceRatio,
+		MaxClipRatio:    a.MaxClipRatio,
+		DedupDistance:   a.DedupDistance,
+	}
 }

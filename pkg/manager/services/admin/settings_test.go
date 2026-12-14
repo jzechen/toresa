@@ -187,6 +187,87 @@ func TestPutGenerationSettings(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
 }
 
+// TestGenerationSettingsScreeningAudioRoundTrip 音频初筛配置（#84）随 settings
+// 往返不丢：yaml 引导值 GET 可见、PUT 回写不丢（库内 + 热生效）、整体替换
+// 语义下未配置时归零（音频初筛关闭，零值语义与 config 层一致）。
+func TestGenerationSettingsScreeningAudioRoundTrip(t *testing.T) {
+	mgo := startMongo(t)
+	cfg := newSettingsTestConfig()
+	cfg.Generation.Screening.Audio = config.AudioScreeningConfig{
+		Profile:         "aesthetic",
+		ScoreThreshold:  6.0,
+		MinDurationMs:   3000,
+		MaxDurationMs:   240000,
+		MaxSilenceRatio: 0.6,
+		MaxClipRatio:    0.02,
+		DedupDistance:   6,
+	}
+	h := newAdminTestEngine(t, cfg, mgo)
+	token, _ := login(t, h, "admin", "settings-pass-1")
+
+	screeningAudio := func(rec *httptest.ResponseRecorder) map[string]interface{} {
+		s, _ := decodeData(t, rec)["screening"].(map[string]interface{})
+		a, _ := s["audio"].(map[string]interface{})
+		return a
+	}
+
+	// GET（无 settings 文档）：yaml 引导的 audio 配置可见
+	rec := authedRaw(t, h, http.MethodGet, settingsGenerationPath, token, nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	audio := screeningAudio(rec)
+	require.NotNil(t, audio, "GET 应携带 screening.audio")
+	require.Equal(t, "aesthetic", audio["profile"])
+	require.Equal(t, float64(240000), audio["maxDurationMs"])
+	require.Equal(t, float64(0.6), audio["maxSilenceRatio"])
+
+	// PUT 带 audio 回写：库内与热生效都不丢
+	put := map[string]interface{}{
+		"profiles": []map[string]interface{}{
+			{"name": "aesthetic", "type": config.ProviderTypeScore, "baseURL": "https://score.example.com", "apiKey": "sk-score-secret-9999", "model": "aesthetic-v1"},
+		},
+		"screening": map[string]interface{}{
+			"profile": "aesthetic", "aestheticThreshold": 5.0, "dedupDistance": 8,
+			"audio": map[string]interface{}{
+				"profile": "aesthetic", "scoreThreshold": 6.0, "minDurationMs": 3000,
+				"maxDurationMs": 240000, "maxSilenceRatio": 0.6, "maxClipRatio": 0.02, "dedupDistance": 6,
+			},
+		},
+	}
+	data := authedJSON(t, h, http.MethodPut, settingsGenerationPath, token, put)
+	require.Equal(t, true, data["applied"])
+
+	rec = authedRaw(t, h, http.MethodGet, settingsGenerationPath, token, nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	audio = screeningAudio(rec)
+	require.Equal(t, "aesthetic", audio["profile"], "PUT 回写后 GET 不丢 audio")
+	require.Equal(t, float64(3000), audio["minDurationMs"])
+	require.Equal(t, float64(0.02), audio["maxClipRatio"])
+
+	coll, err := mgo.GetCollection("toresa_test", mdb.SettingsCollection)
+	require.NoError(t, err)
+	var doc mdb.GenerationSettingsDoc
+	require.NoError(t, coll.FindOne(ctxBackground(), bson.D{{Key: "_id", Value: "generation"}}).Decode(&doc))
+	require.Equal(t, "aesthetic", doc.Screening.Audio.Profile, "audio 配置落库（重启叠加不丢）")
+	require.Equal(t, 240000, doc.Screening.Audio.MaxDurationMs)
+
+	snap := cfg.GenerationSnapshot()
+	require.Equal(t, "aesthetic", snap.Screening.Audio.Profile, "热生效保留 audio 初筛")
+	require.Equal(t, 0.6, snap.Screening.Audio.MaxSilenceRatio)
+	require.Equal(t, 6, snap.Screening.Audio.DedupDistance)
+
+	// 整体替换语义：PUT 不带 audio → 归零（音频初筛关闭，与"未配置"零值一致）
+	putNoAudio := map[string]interface{}{
+		"profiles": []map[string]interface{}{
+			{"name": "aesthetic", "type": config.ProviderTypeScore, "baseURL": "https://score.example.com", "apiKey": "", "model": "aesthetic-v1"},
+		},
+		"screening": map[string]interface{}{"profile": "aesthetic", "aestheticThreshold": 5.0, "dedupDistance": 8},
+	}
+	authedJSON(t, h, http.MethodPut, settingsGenerationPath, token, putNoAudio)
+	snap = cfg.GenerationSnapshot()
+	require.Empty(t, snap.Screening.Audio.Profile, "未配置的 audio 归零，音频初筛关闭")
+	require.Zero(t, snap.Screening.Audio.MaxDurationMs)
+}
+
 // ---- 热生效端到端：fake 生成服务 + MinIO，验证运行中的改造组件用到新配置 ----
 
 // fakeSettingsGen OpenAI 兼容生成服务假件：记录每次 caption 请求的
@@ -680,6 +761,12 @@ func TestPutGenerationSettingsValidation(t *testing.T) {
 				{"name": "cap", "type": config.ProviderTypeCaption, "baseURL": "https://x.example.com", "apiKey": "sk-x-1234", "model": "m"},
 			},
 			"screening": map[string]interface{}{"profile": "no-such", "aestheticThreshold": 5, "dedupDistance": 8},
+		}},
+		{"音频初筛引用非 score 类 profile", map[string]interface{}{
+			"profiles": []map[string]interface{}{
+				{"name": "img", "type": config.ProviderTypeGenerate, "baseURL": "https://x.example.com", "apiKey": "sk-x-1234", "model": "m"},
+			},
+			"screening": map[string]interface{}{"profile": "", "audio": map[string]interface{}{"profile": "img"}},
 		}},
 	}
 
