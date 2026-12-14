@@ -37,6 +37,11 @@ type fakeACEStep struct {
 	failSubmit int             // >0 时提交返回该状态码（服务不可用/故障）
 	failUpload int             // >0 时上传返回该状态码
 	sseError   bool            // 事件流返回 event: error（任务执行失败）
+	// gate 非空时，第 2 个起的事件流先等 gate 放行再输出（注入时序确定性：
+	// 测试先等目标变体的提交落账、再注入 sseError，避免产物先于注入完成
+	// 导致故障未生效的竞态）
+	gate       chan struct{}
+	sseStarted int
 }
 
 func newFakeACEStep(t *testing.T) *fakeACEStep {
@@ -83,7 +88,16 @@ func newFakeACEStep(t *testing.T) *fakeACEStep {
 	mux.HandleFunc("GET /gradio_api/call/__call__/ev-1", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		sseError := f.sseError
+		f.sseStarted++
+		gate := f.gate
+		started := f.sseStarted
 		f.mu.Unlock()
+		if gate != nil && started >= 2 {
+			<-gate
+			f.mu.Lock()
+			sseError = f.sseError
+			f.mu.Unlock()
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		if sseError {
 			_, _ = fmt.Fprint(w, "event: error\ndata: {\"message\":\"CUDA out of memory\"}\n\n")
@@ -237,11 +251,16 @@ func TestRefinementAudioRegenerationIdempotentRetry(t *testing.T) {
 		"variantCount":    4,
 	}
 
-	// 第一次：任务执行中打挂（SSE 执行失败）→ 任务 failed、源素材停留改造中
+	// 第一次：任务执行中打挂（SSE 执行失败）→ 任务 failed、源素材停留改造中。
+	// gate 先挂上：第 2 个变体的事件流阻塞，等测试确认提交落账并注入
+	// sseError 后放行，保证「第 1 变体成功 + 第 2 变体失败」的部分产出状态
+	// 可靠复现（注入晚于产物完成是时序竞态）
+	ace.mu.Lock()
+	ace.gate = make(chan struct{})
+	ace.mu.Unlock()
 	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", body)
 	taskID, _ := data["taskID"].(string)
 	require.NotEmpty(t, taskID)
-	// 等首个变体产出（第 2 次提交进行中）再注入失败，构造"部分产出"状态
 	deadline := time.Now().Add(10 * time.Second)
 	for len(ace.submitted()) < 2 {
 		require.True(t, time.Now().Before(deadline), "ace-step not called in time")
@@ -249,6 +268,7 @@ func TestRefinementAudioRegenerationIdempotentRetry(t *testing.T) {
 	}
 	ace.mu.Lock()
 	ace.sseError = true
+	close(ace.gate)
 	ace.mu.Unlock()
 	terminal := waitRefinementTerminal(t, h, taskID)
 	require.Equal(t, mdb.RefineTaskFailed, terminal["status"], "task data: %v", terminal)
