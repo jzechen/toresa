@@ -109,6 +109,27 @@ type GetSourceMaterialReq struct {
 	SourceID string `uri:"sourceID" binding:"required,max=64"`
 }
 
+// UploadAudioSourceReq 业务端语音上传（multipart 文件在 HTTP 层读出后传入，
+// #79）：Filename 用于扩展名校验与缺省标题，Uploader 为上传人（管理端 JWT
+// 账号），Data 为文件本体。落 MinIO sources/… key（ADR-0004），挂内置虚拟
+// 来源「自有素材」，许可证 own，mediaType=audio。
+type UploadAudioSourceReq struct {
+	Filename string // 原始文件名（含扩展名）
+	Title    string // 可选标题，缺省取文件名去扩展名
+	Uploader string // 上传人（来源=上传人，#61）
+	Data     []byte // 文件本体
+}
+
+// UploadAudioSourceRsp 上传结果：返回源素材 ID，后续与采集素材同构
+// （同列可查、可取流试听、可被改造任务选中）。
+type UploadAudioSourceRsp struct {
+	SourceID   string `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
+	MediaType  string `json:"mediaType" example:"audio"`
+	License    string `json:"license" example:"own"`
+	Creator    string `json:"creator" example:"admin"`
+	StorageKey string `json:"storageKey" example:"sources/665f1a2b3c4d5e6f70819293/audio.wav"`
+}
+
 // SourceMaterialRsp 源素材详情。
 type SourceMaterialRsp struct {
 	SourceID          string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`

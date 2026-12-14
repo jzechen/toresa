@@ -2,6 +2,14 @@ package mdb
 
 import "time"
 
+// 自有素材（Own Upload，#61/#79）：内置虚拟来源，不经来源站点、由用户
+// 直接上传进平台。来源（creator）记上传人，许可证记自有（own），
+// 地址为平台内部存储（minio:// URI），不依赖外部 URL。
+const (
+	SourceOwnUpload = "own-upload" // 内置虚拟来源标识（SourceMaterial.source）
+	LicenseOwn      = "own"        // 自有许可证（SourceMaterial.license）
+)
+
 // 源素材状态（状态机：已采集 → 改造中 → 待审 → 上架/淘汰；
 // 改造失败停留"改造中"并记录错误，可重试）
 const (
@@ -75,15 +83,19 @@ const (
 // license/attribution/creator 字段满足 CC 署名义务。
 // 音频源素材（#63）：采集时即下载文件入 MinIO（duration/filetype 为音频元数据，
 // storage_key 指向 sources/… 对象）；图像链路维持实时代理，storage_key 为空。
+// 自有素材（#79）：业务端上传，License/Source 标记 own，storage_key/file_type
+// 指向本地对象（ADR-0004）。
 type SourceMaterial struct {
 	Id_               string    `bson:"_id"`        // Openverse 素材标识
 	MediaType         string    `bson:"media_type"` // 素材类型：image/audio（#61）
 	TaskID            string    `bson:"task_id"`    // 采集自哪个任务
 	Keyword           string    `bson:"keyword"`    // 采集关键词
 	Title             string    `bson:"title"`
-	SourceURL         string    `bson:"source_url"`          // 原图/音频 URL（源站 CDN），唯一
-	Thumbnail         string    `bson:"thumbnail"`           // 缩略图 URL（源站/聚合 API 提供，可空）
-	ForeignLandingURL string    `bson:"foreign_landing_url"` // 源站落地页，署名指向
+	SourceURL         string    `bson:"source_url"`            // 原图/音频 URL（源站 CDN），唯一
+	Thumbnail         string    `bson:"thumbnail"`             // 缩略图 URL（源站/聚合 API 提供，可空）
+	StorageKey        string    `bson:"storage_key,omitempty"` // 本地存储对象 key（ADR-0004）：音频采集（#63）与自有素材（#79）文件在 MinIO 的对象 key；图像采集为空
+	FileType          string    `bson:"file_type,omitempty"`   // 本地存储对象 Content-Type（取流回传用，#79）；采集音频为空（按 Filetype 推导）
+	ForeignLandingURL string    `bson:"foreign_landing_url"`   // 源站落地页，署名指向
 	License           string    `bson:"license"`
 	LicenseVersion    string    `bson:"license_version"`
 	LicenseURL        string    `bson:"license_url"`
@@ -94,10 +106,9 @@ type SourceMaterial struct {
 	Source            string    `bson:"source"`
 	Width             int32     `bson:"width"`
 	Height            int32     `bson:"height"`
-	Duration          int32     `bson:"duration"`     // 音频时长（毫秒，#63）；图像恒为 0
-	Filetype          string    `bson:"filetype"`     // 音频容器格式（mp3/ogg/wav…，#63）
-	StorageKey        string    `bson:"storage_key"`  // 音频文件在 MinIO 的对象 key（#63）
-	Caption           string    `bson:"caption"`      // 特征描述：改造阶段生成（ADR-0003）
+	Duration          int32     `bson:"duration"`    // 音频时长（毫秒，#63）；图像恒为 0
+	Filetype          string    `bson:"filetype"`    // 音频容器格式（mp3/ogg/wav…，#63）
+	Caption           string    `bson:"caption"`     // 特征描述：改造阶段生成（ADR-0003）
 	RefineError       string    `bson:"refine_error"` // 最近一次改造失败的错误，成功后清空
 	Status            string    `bson:"status"`
 	CollectedAt       time.Time `bson:"collected_at"`

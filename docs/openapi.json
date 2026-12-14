@@ -1444,6 +1444,85 @@
                 }
             }
         },
+        "/v1/collector/manager/material/sources/upload": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "上传音频文件作为源素材（TTS 源语音的唯一入口）：落 MinIO 内部存储，挂虚拟来源「自有素材」——来源记上传人、许可证记 own，mediaType=audio；与采集素材同列可查、可取流试听、可被改造任务选中。仅接受音频扩展名（mp3/wav/ogg/opus/m4a/flac/aac/weba），非音频或超过 50 MiB 明确拒绝。",
+                "consumes": [
+                    "multipart/form-data"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "上传自有语音素材",
+                "parameters": [
+                    {
+                        "type": "file",
+                        "description": "音频文件（mp3/wav/ogg/opus/m4a/flac/aac/weba，≤50 MiB）",
+                        "name": "file",
+                        "in": "formData",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "标题，缺省取文件名去扩展名",
+                        "name": "title",
+                        "in": "formData"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "上传成功，返回源素材 ID 与存储 key",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.UploadAudioSourceRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "非音频文件、超限大小或空文件（InvalidArgument）",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "401": {
+                        "description": "缺失/无效/过期 JWT",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "500": {
+                        "description": "对象存储未部署或写入失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/collector/manager/material/sources/{sourceID}": {
             "get": {
                 "description": "按 ID 查询源素材详情（含 Caption 与改造状态、许可证与署名信息）。",
@@ -2752,6 +2831,31 @@
                 "taskID": {
                     "type": "string",
                     "example": "665f1a2b3c4d5e6f70819293"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.UploadAudioSourceRsp": {
+            "type": "object",
+            "properties": {
+                "creator": {
+                    "type": "string",
+                    "example": "admin"
+                },
+                "license": {
+                    "type": "string",
+                    "example": "own"
+                },
+                "mediaType": {
+                    "type": "string",
+                    "example": "audio"
+                },
+                "sourceID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819293"
+                },
+                "storageKey": {
+                    "type": "string",
+                    "example": "sources/665f1a2b3c4d5e6f70819293/audio.wav"
                 }
             }
         },
