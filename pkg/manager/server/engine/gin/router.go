@@ -79,6 +79,13 @@ func (g *Engine) CreateHandler() http.Handler {
 
 	// TODO: add router handle here
 
+	// SPA 静态托管（spec #45 / 票 #54）：webRoot 非空时把未匹配路由兜底到
+	// 前端构建产物（静态文件直出 + 入口页回退）；空 = API-only，不注册，
+	// 未匹配路径保持 gin 默认 404，API 行为不受托管开关影响
+	if webRoot != "" {
+		g.NoRoute(g.serveWeb)
+	}
+
 	return g
 }
 

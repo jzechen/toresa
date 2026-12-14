@@ -40,6 +40,9 @@ func NewCollectorManagerServer(ctx context.Context, cfg *config.CollectorManager
 	klog.V(4).Info("initialize cors filter")
 	middleware.InitCORS(cfg.Server.CORSOrigins)
 
+	klog.V(4).Info("initialize web static root")
+	gin.SetWebRoot(cfg.Server.WebRoot)
+
 	klog.V(4).Info("initialize admin jwt secret")
 	middleware.InitJWT([]byte(cfg.Admin.JWTSecret))
 

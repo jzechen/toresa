@@ -8,6 +8,9 @@ server:
   # 为空表示不启用 CORS（生产同源托管）
   corsOrigins:
     - "http://localhost:5173"
+  # 前端构建产物目录：非空时 manager 同进程托管前端并 SPA 回退（深链/刷新不 404）；
+  # 留空 = API-only（开发期前端由 vite dev server 提供），生产改为 web/dist
+  webRoot: ""
 mongo:
   addr: "mongodb://root:root@127.0.0.1:27017"
   database: "test"
