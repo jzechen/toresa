@@ -22,4 +22,7 @@ const (
 	SettingsCollection = "settings"
 	// AgentChatCollection agent 会话集合（spec §8）：单会话单文档内嵌消息
 	AgentChatCollection = "agent_chats"
+	// ExportCollection 导出包集合（spec §7.4，票 #36）：异步打包任务的状态记录，
+	// zip 产物在 MinIO（ADR-0004），这里只存元数据
+	ExportCollection = "exports"
 )

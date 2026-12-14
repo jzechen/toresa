@@ -127,6 +127,18 @@ func (h *Handler) DownloadAsset(ctx context.Context, req *dto.GetAssetFileReq) (
 	return h.Material.DownloadAsset(ctx, req)
 }
 
+func (h *Handler) CreateExport(ctx context.Context, req *dto.CreateExportReq) (*dto.CreateExportRsp, error) {
+	return h.Material.CreateExport(ctx, req)
+}
+
+func (h *Handler) GetExport(ctx context.Context, req *dto.GetExportReq) (*dto.ExportRsp, error) {
+	return h.Material.GetExport(ctx, req)
+}
+
+func (h *Handler) GetExportFile(ctx context.Context, req *dto.GetExportReq) (*dto.ExportFileRsp, error) {
+	return h.Material.GetExportFile(ctx, req)
+}
+
 func (h *Handler) CreateChat(ctx context.Context, req *dto.NullRsp) (*dto.CreateChatRsp, error) {
 	return h.Agent.CreateChat(ctx, req)
 }

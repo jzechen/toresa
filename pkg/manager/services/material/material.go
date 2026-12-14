@@ -37,6 +37,7 @@ type Handler struct {
 	task   *mongo.Collection // 采集任务集合
 	refine *mongo.Collection // 改造任务集合
 	asset  *mongo.Collection // 素材（变体）集合
+	expo   *mongo.Collection // 导出包集合
 }
 
 // NewMaterialHandler 构造素材域服务，集合与索引在构造期初始化
@@ -55,6 +56,10 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 		klog.Fatal(err)
 	}
 	asset, err := mongo.GetCollection(cfg.Mongo.Database, mdb.AssetCollection)
+	if err != nil {
+		klog.Fatal(err)
+	}
+	expo, err := mongo.GetCollection(cfg.Mongo.Database, mdb.ExportCollection)
 	if err != nil {
 		klog.Fatal(err)
 	}
@@ -80,6 +85,7 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 		task:   task,
 		refine: refine,
 		asset:  asset,
+		expo:   expo,
 	}
 	h.ensureIndexes()
 	return h
