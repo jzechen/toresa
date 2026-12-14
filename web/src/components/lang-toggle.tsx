@@ -14,14 +14,14 @@ const LANG_OPTIONS: Array<{ lang: Lang; label: string }> = [
  * 当前语言高亮；语言名各按自身书写（「中」/「EN」），不参与翻译。
  */
 export function LangToggle({ className }: { className?: string }) {
-  const { i18n } = useTranslation();
+  const { i18n, t } = useTranslation();
   const current = i18n.language.startsWith("en") ? "en" : "zh";
 
   return (
     <div
       className={cn("inline-flex items-center rounded-md border p-0.5", className)}
       role="group"
-      aria-label="Language"
+      aria-label={t("common.language")}
     >
       {LANG_OPTIONS.map((opt) => (
         <Button

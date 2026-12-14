@@ -7,6 +7,7 @@
  * 按改造批次（taskID）分组，便于比较一次改造批的多个再生成结果。
  */
 import { useCallback, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Link, useParams } from 'react-router-dom'
 import {
   AssetRsp,
@@ -20,30 +21,31 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 
-const SOURCE_STATUS_LABELS: Record<string, string> = {
-  collected: '已采集',
-  refining: '改造中',
-  pending_review: '待审',
+/** 各状态 → 语言包键（status.* 组）；未知状态原样展示后端枚举 */
+const SOURCE_STATUS_KEYS: Record<string, string> = {
+  collected: 'status.source.collected',
+  refining: 'status.source.refining',
+  pending_review: 'status.source.pending_review',
 }
 
-const COLLECT_STATUS_LABELS: Record<string, string> = {
-  pending: '排队中',
-  running: '采集中',
-  succeeded: '已完成',
-  failed: '失败',
+const COLLECT_STATUS_KEYS: Record<string, string> = {
+  pending: 'status.collect.pending',
+  running: 'status.collect.running',
+  succeeded: 'status.collect.succeeded',
+  failed: 'status.collect.failed',
 }
 
-const REFINE_STATUS_LABELS: Record<string, string> = {
-  pending: '排队中',
-  running: '改造中',
-  succeeded: '已完成',
-  failed: '存在失败',
+const REFINE_STATUS_KEYS: Record<string, string> = {
+  pending: 'status.refine.pending',
+  running: 'status.refine.running',
+  succeeded: 'status.refine.succeeded',
+  failed: 'status.refine.failed',
 }
 
-const ASSET_STATUS_LABELS: Record<string, string> = {
-  pending_review: '待审',
-  published: '已上架',
-  rejected: '已淘汰',
+const ASSET_STATUS_KEYS: Record<string, string> = {
+  pending_review: 'status.asset.pending_review',
+  published: 'status.asset.published',
+  rejected: 'status.asset.rejected',
 }
 
 function fmtTime(iso: string): string {
@@ -63,6 +65,7 @@ function KV({ label, children }: { label: string; children: React.ReactNode }) {
 
 export default function SourceTracePage() {
   const { sourceID = '' } = useParams()
+  const { t } = useTranslation()
   const [trace, setTrace] = useState<MaterialTraceRsp | null>(null)
   const [variants, setVariants] = useState<AssetRsp[]>([])
   const [loading, setLoading] = useState(false)
@@ -85,7 +88,7 @@ export default function SourceTracePage() {
         console.warn('load variants failed, render trace only:', vRes.reason)
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载全过程详情失败')
+      setError(err instanceof Error ? err.message : t('trace.errLoad'))
     } finally {
       setLoading(false)
     }
@@ -99,14 +102,14 @@ export default function SourceTracePage() {
     <div className="mx-auto w-full max-w-5xl">
       <div className="mb-2">
         <Link to="/" className="text-sm text-muted-foreground hover:text-foreground hover:underline">
-          ← 返回素材库
+          {t('trace.back')}
         </Link>
       </div>
-      <h2 className="mb-4 text-xl font-semibold">素材全过程</h2>
+      <h2 className="mb-4 text-xl font-semibold">{t('trace.title')}</h2>
 
       {loading && (
         <Card>
-          <CardContent className="text-muted-foreground">加载中…</CardContent>
+          <CardContent className="text-muted-foreground">{t('common.loading')}</CardContent>
         </Card>
       )}
       {error && (
@@ -116,7 +119,7 @@ export default function SourceTracePage() {
               {error}
             </p>
             <Button variant="outline" size="sm" onClick={() => void load()}>
-              重试
+              {t('common.retry')}
             </Button>
           </CardContent>
         </Card>
@@ -124,9 +127,7 @@ export default function SourceTracePage() {
       {!loading && !error && !trace && (
         <Card>
           <CardContent className="text-muted-foreground">
-            {sourceID
-              ? '未找到该源素材。'
-              : '从素材库点开源素材，查看它的采集 → 改造 → 上架全过程。'}
+            {sourceID ? t('trace.notFound') : t('trace.intro')}
           </CardContent>
         </Card>
       )}
@@ -136,6 +137,7 @@ export default function SourceTracePage() {
 }
 
 function TraceView({ trace, variants }: { trace: MaterialTraceRsp; variants: AssetRsp[] }) {
+  const { t } = useTranslation()
   const { collect, refinements } = trace
   return (
     <>
@@ -144,8 +146,8 @@ function TraceView({ trace, variants }: { trace: MaterialTraceRsp; variants: Ass
       <RefinementsCard refinements={refinements} />
       <VariantsCard batches={groupByBatch(variants)} refinements={refinements} />
       <p className="mt-3 text-xs text-muted-foreground">
-        全过程共 {refinements.length} 个改造任务 · {variants.length} 个变体
-        {collect ? ` · 采集任务 ${collect.taskID}` : ''}
+        {t('trace.summary', { refinements: refinements.length, variants: variants.length })}
+        {collect ? t('trace.summaryCollect', { id: collect.taskID }) : ''}
       </p>
     </>
   )
@@ -175,8 +177,10 @@ function groupByBatch(assets: AssetRsp[]): VariantBatch[] {
 
 /** 源素材信息：缩略图、署名义务（license/attribution）、Caption 与状态 */
 function SourceCard({ trace }: { trace: MaterialTraceRsp }) {
+  const { t } = useTranslation()
   const s = trace.source
-  const label = SOURCE_STATUS_LABELS[s.status] ?? s.status
+  const statusKey = SOURCE_STATUS_KEYS[s.status]
+  const label = statusKey ? t(statusKey) : s.status
   return (
     <Card className="mb-4" data-testid="trace-source">
       <CardContent className="flex gap-4">
@@ -189,14 +193,14 @@ function SourceCard({ trace }: { trace: MaterialTraceRsp }) {
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <h3 className="text-base font-semibold">{s.title || '（无标题）'}</h3>
+            <h3 className="text-base font-semibold">{s.title || t('common.untitled')}</h3>
             <Badge variant={s.status === 'pending_review' ? 'default' : 'outline'}>{label}</Badge>
           </div>
           <div className="text-xs text-muted-foreground">
-            {s.mediaType} · 采集于 {fmtTime(s.collectedAt)}
+            {s.mediaType} · {t('trace.collectedAt', { time: fmtTime(s.collectedAt) })}
           </div>
           <dl className="mt-2.5 grid grid-cols-[72px_1fr] gap-x-3 gap-y-1 text-[13px]">
-            <KV label="作者">
+            <KV label={t('trace.labelCreator')}>
               {s.creatorURL ? (
                 <a href={s.creatorURL} target="_blank" rel="noreferrer" className="break-all text-primary hover:underline">
                   {s.creator}
@@ -205,20 +209,20 @@ function SourceCard({ trace }: { trace: MaterialTraceRsp }) {
                 s.creator || '—'
               )}
             </KV>
-            <KV label="许可">
+            <KV label={t('common.license')}>
               {s.license}
               {s.licenseVersion ? ` ${s.licenseVersion}` : ''}
               {s.licenseURL && (
                 <>
                   {' '}
                   <a href={s.licenseURL} target="_blank" rel="noreferrer" className="break-all text-primary hover:underline">
-                    许可声明
+                    {t('trace.licenseStatement')}
                   </a>
                 </>
               )}
             </KV>
-            <KV label="署名">{s.attribution || '—'}</KV>
-            <KV label="来源">
+            <KV label={t('common.attribution')}>{s.attribution || '—'}</KV>
+            <KV label={t('common.source')}>
               <a
                 href={s.foreignLandingURL || s.sourceURL}
                 target="_blank"
@@ -228,9 +232,9 @@ function SourceCard({ trace }: { trace: MaterialTraceRsp }) {
                 {s.foreignLandingURL || s.sourceURL}
               </a>
             </KV>
-            <KV label="Caption">{s.caption || <span className="text-muted-foreground">尚未生成</span>}</KV>
+            <KV label="Caption">{s.caption || <span className="text-muted-foreground">{t('trace.captionPending')}</span>}</KV>
           </dl>
-          {s.refineError && <p className="text-sm text-destructive">改造失败：{s.refineError}</p>}
+          {s.refineError && <p className="text-sm text-destructive">{t('trace.refineError', { msg: s.refineError })}</p>}
         </div>
       </CardContent>
     </Card>
@@ -239,24 +243,26 @@ function SourceCard({ trace }: { trace: MaterialTraceRsp }) {
 
 /** 采集任务：来源链路第一环（collect 为 null 表示任务记录缺失） */
 function CollectCard({ trace }: { trace: MaterialTraceRsp }) {
+  const { t } = useTranslation()
   const c = trace.collect
   if (!c) {
     return (
       <Card className="mb-4" data-testid="trace-collect">
         <CardContent>
-          <h3 className="mb-2 text-base font-semibold">采集任务</h3>
-          <div className="text-xs text-muted-foreground">采集任务记录缺失。</div>
+          <h3 className="mb-2 text-base font-semibold">{t('trace.collectTask')}</h3>
+          <div className="text-xs text-muted-foreground">{t('trace.collectMissing')}</div>
         </CardContent>
       </Card>
     )
   }
-  const label = COLLECT_STATUS_LABELS[c.status] ?? c.status
+  const statusKey = COLLECT_STATUS_KEYS[c.status]
+  const label = statusKey ? t(statusKey) : c.status
   return (
     <Card className="mb-4" data-testid="trace-collect">
       <CardContent>
-        <h3 className="mb-2 text-base font-semibold">采集任务</h3>
+        <h3 className="mb-2 text-base font-semibold">{t('trace.collectTask')}</h3>
         <dl className="grid grid-cols-[72px_1fr] gap-x-3 gap-y-1 text-[13px]">
-          <KV label="任务">
+          <KV label={t('trace.labelTask')}>
             {c.taskID}{' '}
             <Badge
               variant={c.status === 'succeeded' ? 'default' : c.status === 'failed' ? 'destructive' : 'outline'}
@@ -264,10 +270,15 @@ function CollectCard({ trace }: { trace: MaterialTraceRsp }) {
               {label}
             </Badge>
           </KV>
-          <KV label="关键词">{c.keyword}</KV>
-          <KV label="许可范围">{c.licenses.join(', ')}</KV>
-          <KV label="进度">
-            第 {c.donePages} / {c.pages} 页 · 命中 {c.foundCount} · 入库 {c.savedCount}
+          <KV label={t('common.keyword')}>{c.keyword}</KV>
+          <KV label={t('collect.licenses')}>{c.licenses.join(', ')}</KV>
+          <KV label={t('common.progress')}>
+            {t('trace.collectProgress', {
+              done: c.donePages,
+              pages: c.pages,
+              found: c.foundCount,
+              saved: c.savedCount,
+            })}
           </KV>
         </dl>
         {c.error && <p className="text-sm text-destructive">{c.error}</p>}
@@ -278,13 +289,15 @@ function CollectCard({ trace }: { trace: MaterialTraceRsp }) {
 
 /** 改造任务列表：涉及该源素材的全部任务（含失败与重试，按创建时间升序） */
 function RefinementsCard({ refinements }: { refinements: MaterialTraceRsp['refinements'] }) {
+  const { t } = useTranslation()
   return (
     <Card className="mb-4" data-testid="trace-refinements">
       <CardContent>
-        <h3 className="mb-2 text-base font-semibold">改造任务</h3>
-        {refinements.length === 0 && <div className="text-xs text-muted-foreground">尚未改造。</div>}
+        <h3 className="mb-2 text-base font-semibold">{t('trace.refineHeading')}</h3>
+        {refinements.length === 0 && <div className="text-xs text-muted-foreground">{t('trace.noRefinements')}</div>}
         {refinements.map((r, i) => {
-          const label = REFINE_STATUS_LABELS[r.status] ?? r.status
+          const statusKey = REFINE_STATUS_KEYS[r.status]
+          const label = statusKey ? t(statusKey) : r.status
           return (
             <div
               key={r.taskID}
@@ -299,16 +312,20 @@ function RefinementsCard({ refinements }: { refinements: MaterialTraceRsp['refin
                 </Badge>
                 <span className="flex-1" />
                 <span className="text-xs text-muted-foreground">
-                  Caption: {r.captionProfile} · 生成: {r.generateProfile} · 变体数 {r.variantCount}
+                  {t('library.refineMeta', {
+                    caption: r.captionProfile,
+                    generate: r.generateProfile,
+                    variants: r.variantCount,
+                  })}
                 </span>
               </div>
               <div className="flex items-center gap-3 text-xs">
-                <span>
-                  进度 {r.doneCount} / {r.total}
+                <span>{t('common.progressCount', { done: r.doneCount, total: r.total })}</span>
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  {t('common.succeededCount', { n: r.succeededCount })}
                 </span>
-                <span className="text-emerald-600 dark:text-emerald-400">成功 {r.succeededCount}</span>
                 <span className={r.failedCount > 0 ? 'text-destructive' : 'text-muted-foreground'}>
-                  失败 {r.failedCount}
+                  {t('common.failedCount', { n: r.failedCount })}
                 </span>
               </div>
               {r.error && <div className="text-xs text-destructive">{r.error}</div>}
@@ -329,12 +346,13 @@ function VariantsCard({
   batches: VariantBatch[]
   refinements: MaterialTraceRsp['refinements']
 }) {
+  const { t } = useTranslation()
   const total = batches.reduce((n, b) => n + b.assets.length, 0)
   return (
     <Card className="mb-4" data-testid="trace-assets">
       <CardContent>
-        <h3 className="mb-2 text-base font-semibold">变体（{total}）</h3>
-        {batches.length === 0 && <div className="text-xs text-muted-foreground">尚无变体。</div>}
+        <h3 className="mb-2 text-base font-semibold">{t('trace.variants', { count: total })}</h3>
+        {batches.length === 0 && <div className="text-xs text-muted-foreground">{t('trace.noVariants')}</div>}
         {batches.map((batch, i) => {
           // 批次可能找不到对应改造任务记录（历史数据），配置信息缺省不显示
           const refinement = refinements.find((r) => r.taskID === batch.taskID)
@@ -344,11 +362,15 @@ function VariantsCard({
               className={`py-2.5 ${i > 0 ? 'border-t' : ''} ${i === 0 ? 'pt-0' : ''}`}
             >
               <div className="mb-2 flex items-center gap-2">
-                <b className="text-sm">批次 {batch.taskID}</b>
+                <b className="text-sm">{t('trace.batch', { id: batch.taskID })}</b>
                 <span className="text-xs text-muted-foreground">
                   {refinement
-                    ? `Caption: ${refinement.captionProfile} · 生成: ${refinement.generateProfile} · 计划变体数 ${refinement.variantCount}`
-                    : `产出 ${batch.assets.length} 个变体`}
+                    ? t('trace.batchMeta', {
+                        caption: refinement.captionProfile,
+                        generate: refinement.generateProfile,
+                        variants: refinement.variantCount,
+                      })
+                    : t('trace.batchOutput', { count: batch.assets.length })}
                 </span>
               </div>
               <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
@@ -365,7 +387,9 @@ function VariantsCard({
 }
 
 function AssetCard({ asset }: { asset: AssetRsp }) {
-  const label = ASSET_STATUS_LABELS[asset.status] ?? asset.status
+  const { t } = useTranslation()
+  const statusKey = ASSET_STATUS_KEYS[asset.status]
+  const label = statusKey ? t(statusKey) : asset.status
   const previewable = asset.status !== 'rejected'
   return (
     <div
@@ -376,15 +400,15 @@ function AssetCard({ asset }: { asset: AssetRsp }) {
         <img
           className="block h-[120px] w-full rounded bg-muted object-cover"
           src={assetFileURL(asset.assetID)}
-          alt={`变体 ${asset.variantNo}`}
+          alt={t('trace.variantAlt', { no: asset.variantNo })}
           loading="lazy"
         />
       ) : (
         <div
           className="flex h-[120px] w-full items-center justify-center rounded bg-muted text-xs text-muted-foreground"
-          title="已淘汰变体不提供文件访问"
+          title={t('trace.hiddenTitle')}
         >
-          不可见
+          {t('trace.hidden')}
         </div>
       )}
       <div className="flex items-center gap-2">
@@ -394,9 +418,13 @@ function AssetCard({ asset }: { asset: AssetRsp }) {
           {label}
         </Badge>
         <span className="text-xs text-muted-foreground">#{asset.variantNo}</span>
-        {asset.score > 0 && <span className="text-xs text-muted-foreground">美学分 {asset.score.toFixed(2)}</span>}
+        {asset.score > 0 && (
+          <span className="text-xs text-muted-foreground">{t('trace.score', { score: asset.score.toFixed(2) })}</span>
+        )}
       </div>
-      {asset.rejectReason && <div className="text-xs text-destructive">淘汰原因：{asset.rejectReason}</div>}
+      {asset.rejectReason && (
+        <div className="text-xs text-destructive">{t('trace.rejectReason', { reason: asset.rejectReason })}</div>
+      )}
       <div className="truncate text-xs text-muted-foreground">
         {asset.profile} · {asset.model} · seed {asset.seed}
       </div>
@@ -404,7 +432,7 @@ function AssetCard({ asset }: { asset: AssetRsp }) {
         {asset.prompt}
       </div>
       <div className="truncate text-xs text-muted-foreground">
-        任务 {asset.taskID} · {fmtTime(asset.createdAt)}
+        {t('trace.taskTime', { id: asset.taskID, time: fmtTime(asset.createdAt) })}
       </div>
     </div>
   )

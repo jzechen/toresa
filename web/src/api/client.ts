@@ -8,7 +8,10 @@
  *
  * 管理端会话（ADR-0006）：登录后自动附带 `Authorization: Bearer <token>`；
  * 收到 401（未登录/会话过期）自动清除会话并广播事件，由 App 切回登录页。
+ *
+ * 纯前端产生的错误文案走 i18n（error.*）；后端下发的 msg 原样透传（ADR-0009）。
  */
+import i18n from '@/lib/i18n'
 // VITE_API_BASE 未设置时：dev 兜底 localhost（vite 无 proxy，直连 manager）；
 // 生产构建兜底空串（相对路径），保住「留空走同源相对路径」的契约——
 // 若兜底 localhost 会把生产同源构建指向浏览器本机。
@@ -55,13 +58,15 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (token) {
     headers.set('Authorization', `Bearer ${token}`)
   }
+  // 后端按 Accept-Language 翻译接口文案（ADR-0009）：随当前 UI 语言透传
+  headers.set('Accept-Language', i18n.language)
 
   const resp = await fetch(path, { ...init, headers })
   if (resp.status === 401) {
     // 未登录/会话过期：清会话并广播（登录端点自身的 401 由调用方以 ApiError 呈现）
     clearSession()
     window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT))
-    throw new ApiError(401, '未登录或会话已过期', 401)
+    throw new ApiError(401, i18n.t('error.unauthorized'), 401)
   }
 
   let body: Envelope<T> | null = null
@@ -71,7 +76,11 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // 非 JSON 响应体（如网关错误页），落入下方统一报错
   }
   if (!resp.ok || !body || body.code !== 0) {
-    throw new ApiError(body?.code ?? resp.status, body?.msg ?? `请求失败（HTTP ${resp.status}）`, resp.status)
+    throw new ApiError(
+      body?.code ?? resp.status,
+      body?.msg ?? i18n.t('error.requestFailed', { status: resp.status }),
+      resp.status,
+    )
   }
   return body.data as T
 }

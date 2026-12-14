@@ -6,6 +6,7 @@
  * 轮询打包状态 → 就绪后触发 zip 下载。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import {
   BrowseAssetsRsp,
@@ -44,6 +45,7 @@ const SELECT_CLS =
 const CHECK_CLS = 'size-4 cursor-pointer accent-[var(--primary)]'
 
 export default function PublishedGridPage() {
+  const { t } = useTranslation()
   const [keywordInput, setKeywordInput] = useState('')
   const [keyword, setKeyword] = useState('')
   const [mediaType, setMediaType] = useState('')
@@ -81,7 +83,7 @@ export default function PublishedGridPage() {
       })
       setRsp(data)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载已上架素材失败')
+      setError(err instanceof Error ? err.message : t('published.errLoad'))
     } finally {
       setLoading(false)
     }
@@ -131,15 +133,15 @@ export default function PublishedGridPage() {
   const startExport = async () => {
     if (exporting || checked.size === 0) return
     setExporting(true)
-    setExportMsg('正在创建导出包…')
+    setExportMsg(t('published.exportCreating'))
     exportMsgIsError.current = false
     try {
       const { exportID } = await createExport([...checked])
-      setExportMsg('打包中，请稍候…')
+      setExportMsg(t('published.exportPacking'))
       const done = await pollExportUntilDone(exportID)
       if (done.status === 'failed') {
         exportMsgIsError.current = true
-        setExportMsg('打包失败，请重试或减少勾选数量')
+        setExportMsg(t('published.exportFailed'))
         return
       }
       // 就绪：借助隐藏 <a> 触发浏览器下载 zip
@@ -150,11 +152,11 @@ export default function PublishedGridPage() {
       document.body.appendChild(link)
       link.click()
       link.remove()
-      setExportMsg('导出包已开始下载')
+      setExportMsg(t('published.exportReady'))
       setChecked(new Set())
     } catch (err) {
       exportMsgIsError.current = true
-      setExportMsg(err instanceof Error ? err.message : '导出失败，请稍后重试')
+      setExportMsg(err instanceof Error ? err.message : t('published.exportError'))
     } finally {
       setExporting(false)
     }
@@ -175,7 +177,7 @@ export default function PublishedGridPage() {
 
   return (
     <div className="mx-auto w-full max-w-5xl">
-      <h2 className="mb-4 text-xl font-semibold">已上架素材</h2>
+      <h2 className="mb-4 text-xl font-semibold">{t('published.title')}</h2>
 
       <Card className="mb-4">
         <CardContent className="flex flex-col gap-2">
@@ -183,34 +185,34 @@ export default function PublishedGridPage() {
             <Input
               className="w-80"
               value={keywordInput}
-              placeholder="搜索 prompt / 标题…"
+              placeholder={t('published.searchPlaceholder')}
               maxLength={200}
               onChange={(e) => setKeywordInput(e.target.value)}
             />
             <Button type="submit" disabled={loading}>
-              搜索
+              {t('published.search')}
             </Button>
           </form>
           <div className="flex flex-wrap items-center gap-2">
-            <Label className="text-xs font-normal text-muted-foreground">媒体类型</Label>
+            <Label className="text-xs font-normal text-muted-foreground">{t('published.mediaType')}</Label>
             <select className={SELECT_CLS} value={mediaType} onChange={(e) => setMediaType(e.target.value)}>
-              <option value="">全部</option>
-              <option value="image">图片</option>
+              <option value="">{t('common.all')}</option>
+              <option value="image">{t('common.image')}</option>
             </select>
-            <Label className="text-xs font-normal text-muted-foreground">排序</Label>
+            <Label className="text-xs font-normal text-muted-foreground">{t('common.sort')}</Label>
             <select className={SELECT_CLS} value={sortBy} onChange={(e) => setSortBy(e.target.value as 'createdAt' | 'score')}>
-              <option value="createdAt">上架时间</option>
-              <option value="score">美学评分</option>
+              <option value="createdAt">{t('published.sortCreatedAt')}</option>
+              <option value="score">{t('published.sortScore')}</option>
             </select>
             <select className={SELECT_CLS} value={order} onChange={(e) => setOrder(e.target.value as 'asc' | 'desc')}>
-              <option value="desc">降序</option>
-              <option value="asc">升序</option>
+              <option value="desc">{t('common.desc')}</option>
+              <option value="asc">{t('common.asc')}</option>
             </select>
             <span className="flex-1" />
-            <span className="text-xs text-muted-foreground">共 {total} 件</span>
+            <span className="text-xs text-muted-foreground">{t('published.totalCount', { count: total })}</span>
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <Label className="text-xs font-normal text-muted-foreground">许可</Label>
+            <Label className="text-xs font-normal text-muted-foreground">{t('common.license')}</Label>
             {LICENSE_OPTIONS.map((opt) => (
               <Label key={opt.code} className="cursor-pointer gap-1.5 text-[13px] font-normal">
                 <input
@@ -233,7 +235,7 @@ export default function PublishedGridPage() {
       )}
       {!error && !loading && assets.length === 0 && (
         <p className="my-6 text-muted-foreground">
-          暂无已上架素材。可在管理端「终审队列」通过待审素材上架。
+          {t('published.empty')}
         </p>
       )}
 
@@ -246,7 +248,7 @@ export default function PublishedGridPage() {
             <input
               type="checkbox"
               className={`absolute top-1.5 left-1.5 z-2 ${CHECK_CLS}`}
-              aria-label={`选择素材 ${a.assetID}`}
+              aria-label={t('published.selectAria', { id: a.assetID })}
               checked={checked.has(a.assetID)}
               onChange={() => toggleCheck(a.assetID)}
             />
@@ -277,22 +279,24 @@ export default function PublishedGridPage() {
         <Card className="mt-4">
           <CardContent className="flex flex-wrap items-center gap-3">
             <span className="text-sm">
-              已选 {checked.size} 件
+              {t('published.selectedCount', { count: checked.size })}
               {checked.size > EXPORT_COUNT_LIMIT && (
-                <span className="text-destructive">（超出单包 {EXPORT_COUNT_LIMIT} 条上限）</span>
+                <span className="text-destructive">
+                  {t('published.overLimit', { limit: EXPORT_COUNT_LIMIT })}
+                </span>
               )}
             </span>
             <Button disabled={exporting || checked.size > EXPORT_COUNT_LIMIT} onClick={startExport}>
-              导出选中素材
+              {t('published.exportSelected')}
             </Button>
             <Button type="button" variant="outline" onClick={checkAllOnPage} disabled={exporting}>
-              全选本页
+              {t('published.selectPage')}
             </Button>
             <Button type="button" variant="outline" onClick={clearChecked} disabled={exporting}>
-              清除选择
+              {t('published.clearSelection')}
             </Button>
             <Button type="button" variant="outline" onClick={sendToAgent} data-testid="send-to-agent">
-              发给 agent
+              {t('common.sendToAgent')}
             </Button>
             {exportMsg && (
               <span className={`text-xs ${exportMsgIsError.current ? 'text-destructive' : 'text-muted-foreground'}`}>
@@ -311,10 +315,10 @@ export default function PublishedGridPage() {
             disabled={offset === 0 || loading}
             onClick={() => { const next = Math.max(0, offset - PAGE_SIZE); setOffset(next); load(next) }}
           >
-            上一页
+            {t('common.prevPage')}
           </Button>
           <span className="text-xs text-muted-foreground">
-            第 {offset / PAGE_SIZE + 1} 页 / 共 {Math.ceil(total / PAGE_SIZE)} 页
+            {t('published.pageInfo', { page: offset / PAGE_SIZE + 1, pages: Math.ceil(total / PAGE_SIZE) })}
           </span>
           <Button
             variant="outline"
@@ -322,7 +326,7 @@ export default function PublishedGridPage() {
             disabled={offset + PAGE_SIZE >= total || loading}
             onClick={() => { const next = offset + PAGE_SIZE; setOffset(next); load(next) }}
           >
-            下一页
+            {t('common.nextPage')}
           </Button>
         </div>
       )}
@@ -334,6 +338,7 @@ export default function PublishedGridPage() {
 
 /** 单张详情：大图 + Caption + 署名 + 生成参数（轻量 modal：遮罩点击关闭，不引 radix-dialog） */
 function AssetDetail({ asset, onClose }: { asset: PublishedAsset; onClose: () => void }) {
+  const { t } = useTranslation()
   return (
     <div
       className="fixed inset-0 z-20 flex items-center justify-center bg-foreground/45 p-4"
@@ -345,7 +350,7 @@ function AssetDetail({ asset, onClose }: { asset: PublishedAsset; onClose: () =>
       >
         <CardContent className="flex flex-col gap-3">
           <div className="flex items-center gap-2">
-            <b>素材详情</b>
+            <b>{t('published.detailTitle')}</b>
             <Badge variant="outline">{asset.mediaType}</Badge>
             <Badge variant="outline">
               {asset.license.toUpperCase()}
@@ -353,7 +358,7 @@ function AssetDetail({ asset, onClose }: { asset: PublishedAsset; onClose: () =>
             </Badge>
             <span className="flex-1" />
             <Button variant="outline" size="sm" onClick={onClose}>
-              关闭
+              {t('common.close')}
             </Button>
           </div>
           <img
@@ -368,7 +373,7 @@ function AssetDetail({ asset, onClose }: { asset: PublishedAsset; onClose: () =>
                 <dd className="m-0">{asset.caption}</dd>
               </>
             )}
-            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">生成参数</dt>
+            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('common.genParams')}</dt>
             <dd className="m-0 flex flex-wrap gap-1">
               <Badge variant="secondary">{asset.profile}</Badge> <Badge variant="secondary">{asset.model}</Badge>{' '}
               <Badge variant="secondary">seed {asset.seed}</Badge>
@@ -376,23 +381,23 @@ function AssetDetail({ asset, onClose }: { asset: PublishedAsset; onClose: () =>
             </dd>
             <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">Prompt</dt>
             <dd className="m-0">{asset.prompt}</dd>
-            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">署名</dt>
+            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('common.attribution')}</dt>
             <dd className="m-0">
               {asset.attribution || asset.creator || '—'}
               {asset.creatorURL && (
                 <>
                   {' '}
                   <a className="break-all text-primary hover:underline" href={asset.creatorURL} target="_blank" rel="noreferrer">
-                    作者主页
+                    {t('published.creatorLink')}
                   </a>
                 </>
               )}
             </dd>
-            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">来源</dt>
+            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('common.source')}</dt>
             <dd className="m-0">
               {asset.foreignLandingURL ? (
                 <a className="break-all text-primary hover:underline" href={asset.foreignLandingURL} target="_blank" rel="noreferrer">
-                  源站落地页
+                  {t('published.sourceLanding')}
                 </a>
               ) : (
                 '—'
@@ -401,18 +406,18 @@ function AssetDetail({ asset, onClose }: { asset: PublishedAsset; onClose: () =>
                 <>
                   {' · '}
                   <a className="break-all text-primary hover:underline" href={asset.licenseURL} target="_blank" rel="noreferrer">
-                    许可证文本
+                    {t('published.licenseText')}
                   </a>
                 </>
               )}
             </dd>
-            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">上架时间</dt>
+            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('published.publishedAt')}</dt>
             <dd className="m-0">{new Date(asset.createdAt).toLocaleString()}</dd>
           </dl>
           <div className="flex items-center gap-2">
             <Button asChild>
               <a href={resolveAPIURL(asset.downloadURL)} download>
-                下载
+                {t('common.download')}
               </a>
             </Button>
           </div>

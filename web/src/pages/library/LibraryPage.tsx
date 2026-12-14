@@ -250,7 +250,7 @@ export default function LibraryPage() {
       <Card className="mb-4" data-testid="refine-bar">
         <CardContent className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm">
+          <span className="text-sm" data-testid="selected-count">
             {t('library.selectedCount', { count: selected.size })}
           </span>
           <Button

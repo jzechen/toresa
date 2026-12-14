@@ -45,7 +45,7 @@ const CHECK_CLS = 'size-4 cursor-pointer accent-[var(--primary)]'
 
 export default function CollectPage() {
   const { t } = useTranslation()
-  const [form, setForm = useState<CreateCollectTaskReq>(DEFAULT_FORM)
+  const [form, setForm] = useState<CreateCollectTaskReq>(DEFAULT_FORM)
   const [creating, setCreating] = useState(false)
   const [formError, setFormError] = useState('')
   const [task, setTask] = useState<CollectTaskRsp | null>(null)

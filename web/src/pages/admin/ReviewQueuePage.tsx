@@ -4,6 +4,7 @@
  * 数据源 GET /material/review-queue（JWT），裁决走现有 decision 端点。
  */
 import { useCallback, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   ReviewDecision,
   ReviewItem,
@@ -18,6 +19,7 @@ import { Card, CardContent } from '@/components/ui/card'
 const QUEUE_LIMIT = 100
 
 export default function ReviewQueuePage() {
+  const { t } = useTranslation()
   const [items, setItems] = useState<ReviewItem[]>([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -34,7 +36,7 @@ export default function ReviewQueuePage() {
       setTotal(queue.total)
       setLoadError('')
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : '加载终审队列失败')
+      setLoadError(err instanceof Error ? err.message : t('review.errLoad'))
     } finally {
       setLoading(false)
     }
@@ -53,7 +55,10 @@ export default function ReviewQueuePage() {
       await reload()
     } catch (err) {
       setDecideError(
-        `${decision === 'publish' ? '上架' : '淘汰'}失败：${err instanceof Error ? err.message : '未知错误'}`,
+        t('review.decideError', {
+          action: decision === 'publish' ? t('common.publish') : t('common.reject'),
+          msg: err instanceof Error ? err.message : t('common.unknownError'),
+        }),
       )
     } finally {
       setDeciding(null)
@@ -63,11 +68,11 @@ export default function ReviewQueuePage() {
   return (
     <section>
       <div className="flex items-center gap-2">
-        <h2 className="text-xl font-semibold">终审队列</h2>
-        <span className="text-sm text-muted-foreground">待审 {total} 条</span>
+        <h2 className="text-xl font-semibold">{t('review.title')}</h2>
+        <span className="text-sm text-muted-foreground">{t('review.pendingCount', { count: total })}</span>
         <span className="flex-1" />
         <Button variant="outline" size="sm" onClick={() => void reload()} disabled={loading}>
-          刷新
+          {t('review.refresh')}
         </Button>
       </div>
 
@@ -75,9 +80,9 @@ export default function ReviewQueuePage() {
       {decideError && <p className="mt-3 text-sm text-destructive">{decideError}</p>}
 
       {loading && items.length === 0 ? (
-        <p className="mt-4 text-sm text-muted-foreground">加载中…</p>
+        <p className="mt-4 text-sm text-muted-foreground">{t('common.loading')}</p>
       ) : items.length === 0 ? (
-        <p className="mt-4 text-sm text-muted-foreground">暂无待审素材。</p>
+        <p className="mt-4 text-sm text-muted-foreground">{t('review.empty')}</p>
       ) : (
         <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(380px,1fr))] gap-4">
           {items.map((item) => (
@@ -98,48 +103,55 @@ function ReviewCard({
   busy: boolean
   onJudge: (item: ReviewItem, decision: ReviewDecision) => Promise<void>
 }) {
+  const { t } = useTranslation()
   return (
     <Card className="gap-3 py-4" data-testid="review-card">
       <CardContent className="flex flex-col gap-2">
         <img
           className="h-[260px] w-full rounded bg-muted object-contain"
           src={assetFileURL(item.assetID)}
-          alt={`变体 #${item.variantNo}`}
+          alt={t('review.variantAlt', { no: item.variantNo })}
         />
         <div className="flex items-center gap-2">
-          <span className="font-semibold">变体 #{item.variantNo}</span>
-          {typeof item.score === 'number' && <Badge variant="outline">初筛评分 {item.score}</Badge>}
+          <span className="font-semibold">{t('review.variantNo', { no: item.variantNo })}</span>
+          {typeof item.score === 'number' && (
+            <Badge variant="outline">{t('review.screeningScore', { score: item.score })}</Badge>
+          )}
           <span className="flex-1" />
           <span className="text-xs text-muted-foreground">{item.mediaType}</span>
         </div>
         <table className="w-full border-collapse text-xs">
           <tbody>
-            <KvRow label="Caption">{item.caption || <span className="text-muted-foreground">（无）</span>}</KvRow>
-            <KvRow label="提示词">{item.prompt}</KvRow>
-            <KvRow label="生成参数">
-              profile {item.profile} · 模型 {item.model} · seed {item.seed}
+            <KvRow label="Caption">{item.caption || <span className="text-muted-foreground">{t('common.none')}</span>}</KvRow>
+            <KvRow label={t('review.prompt')}>{item.prompt}</KvRow>
+            <KvRow label={t('common.genParams')}>
+              {t('review.genParamsValue', {
+                profile: item.profile,
+                model: item.model,
+                seed: item.seed,
+              })}
             </KvRow>
-            <KvRow label="源素材">
+            <KvRow label={t('review.sourceLabel')}>
               {item.sourceTitle || item.sourceID} · {item.sourceCreator} · {item.sourceLicense}
               {item.sourceURL && (
                 <img
                   className="mt-1 block max-h-20 max-w-[120px] rounded"
                   src={item.sourceURL}
-                  alt="源素材"
+                  alt={t('review.sourceAlt')}
                   referrerPolicy="no-referrer"
                 />
               )}
             </KvRow>
-            <KvRow label="署名">{item.attribution}</KvRow>
+            <KvRow label={t('common.attribution')}>{item.attribution}</KvRow>
             {item.foreignLandingURL && (
-              <KvRow label="来源">
+              <KvRow label={t('common.source')}>
                 <a
                   href={item.foreignLandingURL}
                   target="_blank"
                   rel="noreferrer"
                   className="break-all text-primary hover:underline"
                 >
-                  来源落地页
+                  {t('review.sourceLanding')}
                 </a>
               </KvRow>
             )}
@@ -147,7 +159,7 @@ function ReviewCard({
         </table>
         <div className="mt-2 flex items-center gap-2">
           <Button size="sm" disabled={busy} onClick={() => void onJudge(item, 'publish')}>
-            {busy ? '处理中…' : '通过（上架）'}
+            {busy ? t('review.processing') : t('review.approve')}
           </Button>
           <Button
             size="sm"
@@ -156,7 +168,7 @@ function ReviewCard({
             disabled={busy}
             onClick={() => void onJudge(item, 'reject')}
           >
-            淘汰
+            {t('common.reject')}
           </Button>
         </div>
       </CardContent>
