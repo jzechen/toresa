@@ -437,7 +437,7 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 // 为转写、生成腿带参考音频路径），transform 走 a2a 变换（#82：源音频为底 +
 // Caption 驱动变换方向，时长取源音频保留结构），变体 key assets/{id}/v{n}.{ext}；
 // 初筛同样按媒体类型分流：图像 policy（美学评分 + pHash）、音频 audioPolicy
-//（#84 三件套，两种 mode 都过筛）。
+// （#84 三件套，两种 mode 都过筛）。
 // 返回 error 时源素材停留"改造中"并已记录 refine_error。
 func (h *Handler) refineOneSource(
 	ctx context.Context,
