@@ -6,6 +6,11 @@ import {
   getCollectTask,
   isTerminal,
 } from '../../api/collect'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 
 /** Openverse 许可代码（POST /collections licenses 字段取值） */
 const LICENSE_OPTIONS: Array<{ code: string; label: string }> = [
@@ -33,6 +38,9 @@ const DEFAULT_FORM: CreateCollectTaskReq = {
   pages: 5,
   licenses: ['cc0', 'pdm', 'by', 'by-sa'],
 }
+
+/** 复选框统一观感 */
+const CHECK_CLS = 'size-4 cursor-pointer accent-[var(--primary)]'
 
 export default function CollectPage() {
   const [form, setForm] = useState<CreateCollectTaskReq>(DEFAULT_FORM)
@@ -113,66 +121,79 @@ export default function CollectPage() {
   }
 
   return (
-    <div className="page">
-      <h2>采集工作台</h2>
+    <div className="mx-auto w-full max-w-3xl">
+      <h2 className="mb-4 text-xl font-semibold">采集工作台</h2>
 
-      <form className="card form-card" onSubmit={submit}>
-        <table className="forms">
-          <tbody>
-            <tr>
-              <td>关键词</td>
-              <td>
-                <input
-                  value={form.keyword}
-                  placeholder="如：山景"
-                  maxLength={200}
-                  onChange={(e) => setForm((prev) => ({ ...prev, keyword: e.target.value }))}
-                />
-              </td>
-            </tr>
-            <tr>
-              <td>翻页上限</td>
-              <td>
-                <input
+      <Card className="max-w-xl">
+        <CardContent>
+          <form className="flex flex-col gap-4" onSubmit={submit}>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="collect-keyword" className="w-24 text-muted-foreground">
+                关键词
+              </Label>
+              <Input
+                id="collect-keyword"
+                value={form.keyword}
+                placeholder="如：山景"
+                maxLength={200}
+                onChange={(e) => setForm((prev) => ({ ...prev, keyword: e.target.value }))}
+              />
+            </div>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="collect-pages" className="w-24 text-muted-foreground">
+                翻页上限
+              </Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="collect-pages"
                   type="number"
                   min={1}
                   max={12}
+                  className="w-20"
                   value={form.pages}
-                  style={{ width: 80 }}
                   onChange={(e) => setForm((prev) => ({ ...prev, pages: Number(e.target.value) }))}
                 />
-                <span className="dim form-hint">1~12 页（Openverse 单关键词最多约 12 页结果）</span>
-              </td>
-            </tr>
-            <tr>
-              <td>许可范围</td>
-              <td>
-                <div className="license-grid">
-                  {LICENSE_OPTIONS.map((opt) => (
-                    <label key={opt.code} className="license-item">
-                      <input
-                        type="checkbox"
-                        checked={form.licenses.includes(opt.code)}
-                        onChange={() => toggleLicense(opt.code)}
-                      />
-                      {opt.label}
-                    </label>
-                  ))}
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <div className="row" style={{ marginTop: 12 }}>
-          <button type="submit" className="pri" disabled={creating}>
-            {creating ? '创建中…' : '创建采集任务'}
-          </button>
-          {formError && <span className="error-text">{formError}</span>}
-        </div>
-      </form>
+                <span className="text-xs text-muted-foreground">
+                  1~12 页（Openverse 单关键词最多约 12 页结果）
+                </span>
+              </div>
+            </div>
+            <div className="flex flex-col gap-2">
+              <Label className="w-24 text-muted-foreground">许可范围</Label>
+              <div className="grid grid-cols-[repeat(2,minmax(160px,1fr))] gap-x-4 gap-y-1">
+                {LICENSE_OPTIONS.map((opt) => (
+                  <Label key={opt.code} className="cursor-pointer gap-1.5 text-[13px] font-normal">
+                    <input
+                      type="checkbox"
+                      className={CHECK_CLS}
+                      checked={form.licenses.includes(opt.code)}
+                      onChange={() => toggleLicense(opt.code)}
+                    />
+                    {opt.label}
+                  </Label>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button type="submit" disabled={creating}>
+                {creating ? '创建中…' : '创建采集任务'}
+              </Button>
+              {formError && (
+                <span className="text-sm text-destructive" role="alert">
+                  {formError}
+                </span>
+              )}
+            </div>
+          </form>
+        </CardContent>
+      </Card>
 
       {task && <TaskProgress task={task} pollError={pollError} />}
-      {!task && <div className="dim page-hint">创建任务后此处展示实时进度：翻页进度、命中与入库数量。</div>}
+      {!task && (
+        <p className="mt-4 text-[13px] text-muted-foreground">
+          创建任务后此处展示实时进度：翻页进度、命中与入库数量。
+        </p>
+      )}
     </div>
   )
 }
@@ -181,31 +202,44 @@ function TaskProgress({ task, pollError }: { task: CollectTaskRsp; pollError: st
   const done = isTerminal(task.status)
   const percent = task.pages > 0 ? Math.min(100, Math.round((task.donePages / task.pages) * 100)) : 0
   const statusLabel = STATUS_LABELS[task.status] ?? task.status
-  const statusClass = task.status === 'succeeded' ? 'tag ok' : task.status === 'failed' ? 'tag bad' : 'tag'
 
   return (
-    <div className="card progress-card" data-testid="collect-progress">
-      <div className="row">
-        <b>采集任务 {task.taskID}</b>
-        <span className={statusClass}>{statusLabel}</span>
-        <span className="spacer" />
-        <span className="dim">{task.keyword}</span>
-      </div>
-      <div className="progress-track">
-        <div className="progress-fill" style={{ width: `${percent}%` }} />
-      </div>
-      <div className="row progress-meta">
-        <span>
-          已翻页 {task.donePages} / {task.pages}
-        </span>
-        <span>命中 {task.foundCount}</span>
-        <span>入库 {task.savedCount}</span>
-        <span className="spacer" />
-        <span className="dim">许可：{task.licenses.join(', ')}</span>
-      </div>
-      {task.status === 'failed' && task.error && <div className="error-text">{task.error}</div>}
-      {pollError && <div className="dim small">进度查询异常：{pollError}</div>}
-      {done && <div className={task.status === 'succeeded' ? 'ok-text' : 'dim small'}>{task.status === 'succeeded' ? '采集完成，源素材已入库，可在素材库查看。' : '任务失败，可调整关键词或许可范围重试。'}</div>}
-    </div>
+    <Card className="mt-4 max-w-xl" data-testid="collect-progress">
+      <CardContent className="flex flex-col gap-2">
+        <div className="flex items-center gap-2">
+          <b>采集任务 {task.taskID}</b>
+          <Badge
+            variant={task.status === 'succeeded' ? 'default' : task.status === 'failed' ? 'destructive' : 'outline'}
+          >
+            {statusLabel}
+          </Badge>
+          <span className="flex-1" />
+          <span className="text-sm text-muted-foreground">{task.keyword}</span>
+        </div>
+        <div className="my-1 h-2 w-full overflow-hidden rounded bg-muted">
+          <div className="h-full bg-primary transition-[width] duration-300" style={{ width: `${percent}%` }} />
+        </div>
+        <div className="flex flex-wrap items-center gap-4 text-[13px]">
+          <span>
+            已翻页 {task.donePages} / {task.pages}
+          </span>
+          <span>命中 {task.foundCount}</span>
+          <span>入库 {task.savedCount}</span>
+          <span className="flex-1" />
+          <span className="text-muted-foreground">许可：{task.licenses.join(', ')}</span>
+        </div>
+        {task.status === 'failed' && task.error && (
+          <p className="text-sm text-destructive">{task.error}</p>
+        )}
+        {pollError && <p className="text-xs text-muted-foreground">进度查询异常：{pollError}</p>}
+        {done && (
+          <p className={task.status === 'succeeded' ? 'text-sm text-emerald-600 dark:text-emerald-400' : 'text-xs text-muted-foreground'}>
+            {task.status === 'succeeded'
+              ? '采集完成，源素材已入库，可在素材库查看。'
+              : '任务失败，可调整关键词或许可范围重试。'}
+          </p>
+        )}
+      </CardContent>
+    </Card>
   )
 }
