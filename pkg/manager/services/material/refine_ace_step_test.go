@@ -29,7 +29,7 @@ import (
 // POST /gradio_api/call/__call__ 受理并记录 data 数组，GET 同路径/{event_id}
 // 输出 SSE 事件流，GET /gradio_api/file= 返回音频字节；可注入提交失败/
 // 上传失败/任务执行失败。payload 非空时按下载调用序返回自定义音频字节
-//（音频初筛 #84：需要可解码、内容可控的变体）。
+// （音频初筛 #84：需要可解码、内容可控的变体）。
 type fakeACEStep struct {
 	mu         sync.Mutex
 	server     *httptest.Server
