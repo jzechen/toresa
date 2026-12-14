@@ -11,6 +11,9 @@ import {
   decideAsset,
   listReviewQueue,
 } from '../../api/review'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
 
 const QUEUE_LIMIT = 100
 
@@ -58,25 +61,25 @@ export default function ReviewQueuePage() {
   }
 
   return (
-    <section className="admin-page">
-      <div className="row">
-        <h2>终审队列</h2>
-        <span className="dim">待审 {total} 条</span>
-        <span className="spacer" />
-        <button onClick={() => void reload()} disabled={loading}>
+    <section>
+      <div className="flex items-center gap-2">
+        <h2 className="text-xl font-semibold">终审队列</h2>
+        <span className="text-sm text-muted-foreground">待审 {total} 条</span>
+        <span className="flex-1" />
+        <Button variant="outline" size="sm" onClick={() => void reload()} disabled={loading}>
           刷新
-        </button>
+        </Button>
       </div>
 
-      {loadError && <div className="error-text">{loadError}</div>}
-      {decideError && <div className="error-text">{decideError}</div>}
+      {loadError && <p className="mt-3 text-sm text-destructive">{loadError}</p>}
+      {decideError && <p className="mt-3 text-sm text-destructive">{decideError}</p>}
 
       {loading && items.length === 0 ? (
-        <p className="dim">加载中…</p>
+        <p className="mt-4 text-sm text-muted-foreground">加载中…</p>
       ) : items.length === 0 ? (
-        <p className="dim page-hint">暂无待审素材。</p>
+        <p className="mt-4 text-sm text-muted-foreground">暂无待审素材。</p>
       ) : (
-        <div className="review-grid">
+        <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(380px,1fr))] gap-4">
           {items.map((item) => (
             <ReviewCard key={item.assetID} item={item} busy={deciding === item.assetID} onJudge={judge} />
           ))}
@@ -96,63 +99,77 @@ function ReviewCard({
   onJudge: (item: ReviewItem, decision: ReviewDecision) => Promise<void>
 }) {
   return (
-    <div className="card review-card" data-testid="review-card">
-      <img className="review-img" src={assetFileURL(item.assetID)} alt={`变体 #${item.variantNo}`} />
-      <div className="row review-title">
-        <b>变体 #{item.variantNo}</b>
-        {typeof item.score === 'number' && <span className="tag">初筛评分 {item.score}</span>}
-        <span className="spacer" />
-        <span className="dim small">{item.mediaType}</span>
-      </div>
-      <table className="kv">
-        <tbody>
-          <tr>
-            <td className="label">Caption</td>
-            <td>{item.caption || <span className="dim">（无）</span>}</td>
-          </tr>
-          <tr>
-            <td className="label">提示词</td>
-            <td>{item.prompt}</td>
-          </tr>
-          <tr>
-            <td className="label">生成参数</td>
-            <td>
+    <Card className="gap-3 py-4" data-testid="review-card">
+      <CardContent className="flex flex-col gap-2">
+        <img
+          className="h-[260px] w-full rounded bg-muted object-contain"
+          src={assetFileURL(item.assetID)}
+          alt={`变体 #${item.variantNo}`}
+        />
+        <div className="flex items-center gap-2">
+          <span className="font-semibold">变体 #{item.variantNo}</span>
+          {typeof item.score === 'number' && <Badge variant="outline">初筛评分 {item.score}</Badge>}
+          <span className="flex-1" />
+          <span className="text-xs text-muted-foreground">{item.mediaType}</span>
+        </div>
+        <table className="w-full border-collapse text-xs">
+          <tbody>
+            <KvRow label="Caption">{item.caption || <span className="text-muted-foreground">（无）</span>}</KvRow>
+            <KvRow label="提示词">{item.prompt}</KvRow>
+            <KvRow label="生成参数">
               profile {item.profile} · 模型 {item.model} · seed {item.seed}
-            </td>
-          </tr>
-          <tr>
-            <td className="label">源素材</td>
-            <td>
+            </KvRow>
+            <KvRow label="源素材">
               {item.sourceTitle || item.sourceID} · {item.sourceCreator} · {item.sourceLicense}
               {item.sourceURL && (
-                <img className="source-img" src={item.sourceURL} alt="源素材" referrerPolicy="no-referrer" />
+                <img
+                  className="mt-1 block max-h-20 max-w-[120px] rounded"
+                  src={item.sourceURL}
+                  alt="源素材"
+                  referrerPolicy="no-referrer"
+                />
               )}
-            </td>
-          </tr>
-          <tr>
-            <td className="label">署名</td>
-            <td>{item.attribution}</td>
-          </tr>
-          {item.foreignLandingURL && (
-            <tr>
-              <td className="label">来源</td>
-              <td>
-                <a href={item.foreignLandingURL} target="_blank" rel="noreferrer">
+            </KvRow>
+            <KvRow label="署名">{item.attribution}</KvRow>
+            {item.foreignLandingURL && (
+              <KvRow label="来源">
+                <a
+                  href={item.foreignLandingURL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="break-all text-primary hover:underline"
+                >
                   来源落地页
                 </a>
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-      <div className="row review-actions">
-        <button className="pri" disabled={busy} onClick={() => void onJudge(item, 'publish')}>
-          {busy ? '处理中…' : '通过（上架）'}
-        </button>
-        <button className="reject" disabled={busy} onClick={() => void onJudge(item, 'reject')}>
-          淘汰
-        </button>
-      </div>
-    </div>
+              </KvRow>
+            )}
+          </tbody>
+        </table>
+        <div className="mt-2 flex items-center gap-2">
+          <Button size="sm" disabled={busy} onClick={() => void onJudge(item, 'publish')}>
+            {busy ? '处理中…' : '通过（上架）'}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="border-destructive/50 text-destructive hover:text-destructive dark:hover:text-destructive"
+            disabled={busy}
+            onClick={() => void onJudge(item, 'reject')}
+          >
+            淘汰
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+/** 对照表一行：左标签（窄列、次要色）右值，行间细分隔线 */
+function KvRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <tr className="border-b border-border/50 last:border-b-0">
+      <td className="w-[84px] py-[3px] pr-1.5 align-top whitespace-nowrap text-muted-foreground">{label}</td>
+      <td className="py-[3px] align-top break-words">{children}</td>
+    </tr>
   )
 }
