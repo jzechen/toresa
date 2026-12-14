@@ -128,6 +128,9 @@ type UploadAudioSourceRsp struct {
 	License    string `json:"license" example:"own"`
 	Creator    string `json:"creator" example:"admin"`
 	StorageKey string `json:"storageKey" example:"sources/665f1a2b3c4d5e6f70819293/audio.wav"`
+	// Warning 超过 caption/评分载荷能力的提示（不拒绝上传，#79 上限语义
+	// 保留；该音频的改造任务会因载荷超限失败，建议压缩后重传）
+	Warning string `json:"warning,omitempty" example:""`
 }
 
 // SourceMaterialRsp 源素材详情。

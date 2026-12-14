@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/jzechen/toresa/pkg/manager/generation"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	"github.com/jzechen/toresa/pkg/manager/services/material"
 	"github.com/jzechen/toresa/pkg/manager/utils/errcode"
@@ -206,4 +207,25 @@ func TestUploadAudioSourceRejects(t *testing.T) {
 	countAfter, err := sourceColl.CountDocuments(t.Context(), bson.D{})
 	require.NoError(t, err)
 	require.Equal(t, countBefore, countAfter, "被拒绝的上传不应落库")
+}
+
+// TestUploadAudioSourcePayloadCapacityWarning 上传超过 caption/评分载荷能力
+// （云端 omni input_audio base64 <10MB 折算的原始字节）的音频：不拒绝上传
+// （50MiB 上限是 #79 验收语义），但响应带 warning 提示；正常体积不带。
+func TestUploadAudioSourcePayloadCapacityWarning(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, _ := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
+
+	code, data, envCode := uploadAudioMultipart(t, h, token, "big-voice.wav",
+		fakeWAV(generation.MaxCaptionAudioRaw+1024), "")
+	require.Equal(t, http.StatusOK, code, "超载荷能力不拒绝上传")
+	require.Equal(t, 0, envCode)
+	require.NotEmpty(t, data["warning"], "超载荷能力的上传应带 warning 提示")
+
+	code, data, _ = uploadAudioMultipart(t, h, token, "small-voice.wav", fakeWAV(256), "")
+	require.Equal(t, http.StatusOK, code)
+	require.Empty(t, data["warning"], "正常体积不带 warning")
 }

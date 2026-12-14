@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jzechen/toresa/pkg/manager/dto"
+	"github.com/jzechen/toresa/pkg/manager/generation"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	"github.com/jzechen/toresa/pkg/manager/utils/errcode"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -109,11 +110,22 @@ func (h *Handler) UploadAudioSource(ctx context.Context, req *dto.UploadAudioSou
 
 	klog.V(2).InfoS("audio source uploaded", "sourceID", sourceID, "key", key,
 		"size", len(req.Data), "uploader", req.Uploader)
-	return &dto.UploadAudioSourceRsp{
+
+	rsp := &dto.UploadAudioSourceRsp{
 		SourceID:   sourceID,
 		MediaType:  mdb.MediaTypeAudio,
 		License:    mdb.LicenseOwn,
 		Creator:    req.Uploader,
 		StorageKey: key,
-	}, nil
+	}
+	// 链路消费能力提示：50MiB 上限是上传验收语义（#79），但超过 caption/
+	// 评分载荷能力（云端 omni input_audio 的 base64 上限折算的原始字节）
+	// 的音频在改造链路必然客户端报错——不拒绝上传，警告随响应带回
+	if len(req.Data) > generation.MaxCaptionAudioRaw {
+		rsp.Warning = fmt.Sprintf("uploaded audio (%d bytes) exceeds the caption/scoring payload capacity (%d bytes); audio refinement tasks on it will fail until re-encoded to a smaller size",
+			len(req.Data), generation.MaxCaptionAudioRaw)
+		klog.Warningf("uploaded audio exceeds caption payload capacity (sourceID %s, size %d, capacity %d)",
+			sourceID, len(req.Data), generation.MaxCaptionAudioRaw)
+	}
+	return rsp, nil
 }

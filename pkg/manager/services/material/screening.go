@@ -172,7 +172,16 @@ func (h *Handler) findDuplicateFingerprint(ctx context.Context, phash uint64, di
 // 规则层在打分与指纹之前短路：被规则淘汰的变体不再消耗云端评分调用与
 // CPU 指纹计算，故其分数与指纹落 0（0 同时是两者"无值"的哨兵语义）。
 // 规则淘汰复用 score_below_threshold 原因（具体规则记入运行日志）。
+// 载荷上限守卫也在规则层：超过云端 omni input_audio base64 载荷上限的变体
+// 打分必然在客户端报错（→ 整任务失败、源素材卡改造中且重试永败），按初筛
+// 淘汰处理（语义=评分不可承载，非生成失败），不发起 omni 调用。
 func (h *Handler) screenAudioVariant(ctx context.Context, policy *audioScreeningPolicy, data []byte, format string, sourceFP uint64) (status string, score float64, afp int64, rejectReason string, err error) {
+	if generation.AudioPayloadTooLarge(data) {
+		klog.InfoS("audio variant rejected: payload exceeds scoring limit",
+			"bytes", len(data), "rawLimit", generation.MaxCaptionAudioRaw)
+		return mdb.AssetRejected, 0, 0, mdb.AssetRejectLowScore, nil
+	}
+
 	wav, decodeErr := screening.DecodeWav(data)
 	if decodeErr != nil {
 		// 非 WAV 变体（mp3/ogg 等）无法本地解码：规则层与指纹层跳过

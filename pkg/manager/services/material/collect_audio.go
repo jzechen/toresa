@@ -112,16 +112,31 @@ func (h *Handler) saveAudioSourceMaterial(ctx context.Context, task mdb.CollectT
 }
 
 // audioFiletype 决定音频文件扩展名：优先 Openverse 元数据 filetype，
-// 缺失时取源站 URL 的路径扩展，再缺失归入 bin。
+// 缺失时取源站 URL 的路径扩展，再缺失归入 bin。filetype 是 API 可控字符串
+// （拼 MinIO key 用），归一化白名单后再采用。
 func audioFiletype(item openverse.AudioResult) string {
-	if ft := strings.ToLower(strings.TrimSpace(item.Filetype)); ft != "" {
+	if ft := sanitizeAudioFiletype(item.Filetype); ft != "" {
 		return ft
 	}
 	// 源站 URL 的路径扩展（如 .mp3）次优先
-	if ext := strings.TrimPrefix(strings.ToLower(path.Ext(item.URL)), "."); ext != "" {
+	if ext := sanitizeAudioFiletype(strings.TrimPrefix(path.Ext(item.URL), ".")); ext != "" {
 		return ext
 	}
 	return "bin"
+}
+
+// sanitizeAudioFiletype 音频扩展名归一化：小写、只保留 [a-z0-9]——Openverse
+// 返回的 filetype/URL 路径不可信（可含路径分隔符等控制字符），原样拼进
+// 对象存储 key 会把 key 拼到非预期前缀下；剔除后为空表示无可信扩展名。
+func sanitizeAudioFiletype(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	for _, r := range s {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // downloadAudio 下载音频文件：响应体读取限界并探测超限（不静默截断），

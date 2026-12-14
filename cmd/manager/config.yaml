@@ -137,7 +137,10 @@ generation:
     #   maxSilenceRatio: 0.6      # 静音样本占比上限，超出即淘汰；0 表示不检测
     #   maxClipRatio: 0.02        # 削波样本占比上限，超出即淘汰；0 表示不检测
     #   dedupDistance: 6          # chromaprint 汉明距离 ≤ 该值判为雷同淘汰；0 表示仅完全相同判重
-# 对象存储（MinIO，S3 兼容）：素材文件入桶，MongoDB 只存元数据（ADR-0004）
+# 对象存储（MinIO，S3 兼容）：素材文件入桶，MongoDB 只存元数据（ADR-0004）。
+# 注意：自有素材语音上传（#79）单文件上限 50MiB，但音频改造链路（caption/评分）
+# 的载荷能力只有 base64 <10MB 折算的原始字节（约 7.5MiB）——超大音频上传成功
+# 也无法被改造，响应会带 warning 提示，建议控制上传体积
 storage:
   endpoint: "127.0.0.1:9000"
   accessKey: "minioadmin"
