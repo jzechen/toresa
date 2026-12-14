@@ -73,10 +73,17 @@ export default function SourceTracePage() {
     setLoading(true)
     setError('')
     try {
-      // 全过程聚合与变体列表并行拉取（票 #53：变体区数据源为变体列表端点）
-      const [t, v] = await Promise.all([getMaterialTrace(sourceID), listVariants(sourceID)])
-      setTrace(t)
-      setVariants(v.assets)
+      // 全过程聚合与变体列表并行拉取（票 #53：变体区数据源为变体列表端点）；
+      // 变体列表失败仅降级为空列表，不阻断全过程渲染（trace 曾单独可用）
+      const [tRes, vRes] = await Promise.allSettled([getMaterialTrace(sourceID), listVariants(sourceID)])
+      if (tRes.status === 'rejected') {
+        throw tRes.reason
+      }
+      setTrace(tRes.value)
+      setVariants(vRes.status === 'fulfilled' ? vRes.value.assets : [])
+      if (vRes.status === 'rejected') {
+        console.warn('load variants failed, render trace only:', vRes.reason)
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载全过程详情失败')
     } finally {

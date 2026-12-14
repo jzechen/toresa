@@ -54,10 +54,12 @@ func drive(t *testing.T, h http.Handler, method, target string) *httptest.Respon
 }
 
 // 深链与刷新（spec 用户故事 3/4）：非 API 前缀的 GET 一律回退入口页。
+// 含末段带点的业务深链（如 sourceID 含点）也必须回退入口页——不能以
+// 「末段含点」判定为静态资产而 404。
 func TestStaticSPAFallback(t *testing.T) {
 	h := newStaticHandler(t, &stubServices{})
 
-	for _, target := range []string{"/", "/materials", "/trace/abc123", "/materials/page-2"} {
+	for _, target := range []string{"/", "/materials", "/trace/abc123", "/materials/page-2", "/trace/src.id.001", "/v1.2/detail"} {
 		w := drive(t, h, http.MethodGet, target)
 		require.Equal(t, http.StatusOK, w.Code, target)
 		require.Equal(t, "<html>spa-entry</html>", w.Body.String(), target)
