@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import CollectPage from './pages/collect/CollectPage'
 import LibraryPage from './pages/library/LibraryPage'
+import PublishedGridPage from './pages/library/PublishedGridPage'
 import SourceTracePage from './pages/library/SourceTracePage'
 import AgentPage from './pages/agent/AgentPage'
 import { AdminShell } from './pages/AdminShell'
@@ -52,6 +53,7 @@ export default function App() {
       {/* 业务端：匿名可达 */}
       <Route path="/collect" element={<CollectPage />} />
       <Route path="/lib" element={<LibraryPage />} />
+      <Route path="/lib/published" element={<PublishedGridPage />} />
       <Route path="/lib/trace/:sourceID" element={<SourceTracePage />} />
       <Route path="/agent" element={<AgentPage />} />
       <Route path="*" element={<Navigate to="/collect" replace />} />

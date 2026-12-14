@@ -254,9 +254,16 @@ type DecideAssetReq struct {
 }
 
 // BrowseAssetsReq 浏览已上架素材。
+// keyword 对 prompt（变体）与 title（源素材）做模糊匹配；license 为多值逗号分隔；
+// sortBy/order 控制排序（默认 createdAt 降序）。
 type BrowseAssetsReq struct {
-	Limit  int   `form:"limit" binding:"omitempty,min=1,max=200"`
-	Offset int64 `form:"offset" binding:"omitempty,min=0"`
+	Limit     int    `form:"limit" binding:"omitempty,min=1,max=200"`
+	Offset    int64  `form:"offset" binding:"omitempty,min=0"`
+	Keyword   string `form:"keyword" binding:"omitempty,max=200"`
+	MediaType string `form:"mediaType" binding:"omitempty,max=32"`
+	Licenses  string `form:"license" binding:"omitempty,max=200"`
+	SortBy    string `form:"sortBy" binding:"omitempty,oneof=createdAt score"`
+	Order     string `form:"order" binding:"omitempty,oneof=asc desc"`
 }
 
 // PublishedAssetRsp 已上架素材：含来自源素材的许可证与署名信息
@@ -271,8 +278,13 @@ type PublishedAssetRsp struct {
 	Model       string    `json:"model"`
 	Prompt      string    `json:"prompt"`
 	Seed        int64     `json:"seed"`
+	Score       *float64  `json:"score,omitempty"`
 	DownloadURL string    `json:"downloadURL"`
+	FileURL     string    `json:"fileURL"`
 	CreatedAt   time.Time `json:"createdAt"`
+
+	// Caption 来自源素材（改造阶段生成，ADR-0003），详情页与署名信息一并展示
+	Caption string `json:"caption"`
 
 	// 许可证与署名（来自源素材）
 	License           string `json:"license"`

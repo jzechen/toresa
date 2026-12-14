@@ -4,7 +4,7 @@
  * → 失败素材同参一键重发（重发语义 = 同参 POST /refinements，spec §7.2）。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   ListSourcesReq,
   ListSourcesRsp,
@@ -209,7 +209,13 @@ export default function LibraryPage() {
 
   return (
     <div className="page page-wide">
-      <h2>素材库</h2>
+      <div className="row">
+        <h2>素材库</h2>
+        <span className="spacer" />
+        <Link to="/lib/published" className="dim small">
+          已上架网格 →
+        </Link>
+      </div>
 
       <FilterCard filters={filters} setFilters={setFilters} onApply={applyFilters} loading={loading} />
 

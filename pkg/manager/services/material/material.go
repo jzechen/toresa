@@ -110,6 +110,26 @@ func (h *Handler) ensureIndexes() {
 		klog.Fatalf("create asset unique index failed with %v", err)
 	}
 
+	// 上架网格查询（票 #35）：keyword 过滤 prompt/title（大小写不敏感），
+	// license 过滤 license；浏览端点恒以 status + 排序键查询
+	for _, idx := range []mongo.IndexModel{
+		{Keys: bson.D{{Key: "title", Value: 1}}},
+		{Keys: bson.D{{Key: "license", Value: 1}}},
+	} {
+		if _, err := h.source.Indexes().CreateOne(ctx, idx); err != nil {
+			klog.Fatalf("create source_material browse index failed with %v", err)
+		}
+	}
+	for _, idx := range []mongo.IndexModel{
+		{Keys: bson.D{{Key: "prompt", Value: 1}}},
+		{Keys: bson.D{{Key: "status", Value: 1}, {Key: "created_at", Value: -1}}},
+		{Keys: bson.D{{Key: "status", Value: 1}, {Key: "score", Value: -1}}},
+	} {
+		if _, err := h.asset.Indexes().CreateOne(ctx, idx); err != nil {
+			klog.Fatalf("create asset browse index failed with %v", err)
+		}
+	}
+
 	// 源素材列表（素材库页）：按采集任务筛选、按采集时间排序
 	_, err = h.source.Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys: bson.D{{Key: "task_id", Value: 1}},

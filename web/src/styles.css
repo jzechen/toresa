@@ -731,3 +731,69 @@ select {
   border-radius: 6px;
   padding: 6px 8px;
 }
+
+/* ---- 已上架网格页（票 #35）；复用素材库的 page-wide/filter-card/filter-row/pager ---- */
+.filter-card .keyword-input {
+  width: 320px;
+}
+.pub-empty {
+  margin: 24px 0;
+}
+.pub-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 12px;
+}
+.pub-cell {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+}
+.pub-cell img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  display: block;
+  background: var(--bg);
+}
+.pub-cell-meta {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 8px;
+}
+
+/* ---- 单张详情（票 #35） ---- */
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(43, 42, 39, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+}
+.pub-detail {
+  width: min(720px, 92vw);
+  max-height: 88vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pub-detail-img {
+  max-width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  background: var(--bg);
+  border-radius: 6px;
+}
+.pub-kv dt {
+  font-size: 12px;
+  color: var(--dim);
+  margin: 8px 0 2px;
+}
+.pub-kv dd {
+  margin: 0;
+}
