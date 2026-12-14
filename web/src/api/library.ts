@@ -5,6 +5,7 @@
  *   POST /material/refinements            批量触发改造（复用端点）
  *   GET  /material/refinements/:taskID    改造进度轮询（复用端点）
  *   GET  /material/trace/:sourceID        全过程详情聚合（票 #34）
+ *   GET  /material/sources/:sourceID/variants  变体列表（票 #53）
  * DTO 与 pkg/manager/dto/define.go 保持一致。
  */
 import { MATERIAL_BASE, getJSON, postJSON } from './client'
@@ -154,6 +155,18 @@ export interface MaterialTraceRsp {
 /** 全过程详情：单请求返回该源素材的完整链路（采集→改造→变体→裁决） */
 export function getMaterialTrace(sourceID: string): Promise<MaterialTraceRsp> {
   return getJSON<MaterialTraceRsp>(`${MATERIAL_BASE}/trace/${encodeURIComponent(sourceID)}`)
+}
+
+/* ---- 变体列表（票 #53，spec 用户故事 7）---- */
+
+/** 变体列表响应：某源素材产出的全部变体（含被拒），按 variantNo 升序 */
+export interface ListVariantsRsp {
+  assets: AssetRsp[]
+}
+
+/** 变体列表：GET /material/sources/:sourceID/variants（含完整生成参数，ADR-0003） */
+export function listVariants(sourceID: string): Promise<ListVariantsRsp> {
+  return getJSON<ListVariantsRsp>(`${MATERIAL_BASE}/sources/${encodeURIComponent(sourceID)}/variants`)
 }
 
 /** 变体文件地址（同源代理端点，<img> 直引；被拒变体不可访问该端点） */
