@@ -31,6 +31,14 @@ jobs:
       - name: Gofmt
         run: test -z "$(gofmt -l pkg cmd)" || { gofmt -l pkg cmd; exit 1; }
 
+      # errcode stringer 新鲜度：新增错误码忘跑 go generate、或给常量写
+      # linecomment 改变 String() 输出（ADR-0009 翻译键漂移）都会红
+      - name: Check errcode stringer freshness
+        run: |
+          go install golang.org/x/tools/cmd/stringer@latest
+          go generate ./pkg/manager/utils/errcode/
+          git diff --exit-code pkg/manager/utils/errcode/
+
       # OpenAPI spec 新鲜度校验：handler 注解改了但没跑 `make openapi` 就会红。
       # swag CLI 与 go.mod 的 swaggo/swag v1.16.6 版本对齐。
       - name: Check OpenAPI spec freshness

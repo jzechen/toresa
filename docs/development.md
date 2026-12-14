@@ -75,6 +75,7 @@ go test -p 1 ./...
 - **mongo-driver 全局设置了 `BSONOptions{UseJSONStructTags: true}`**：缺 bson tag 时回退 json tag；但 `mdb/items.go` 的模型一律显式写 bson tag，新模型照做（`_id` 字段命名 `Id_`）
 - **内联（inline）bson 结构体中不得出现与被内联结构体重复的 key**：驱动静默取外层字段，另一方永远是零值（见 CODING_STANDARDS.md）
 - **errcode**：新增错误码后运行 `go generate ./...` 重新生成 stringer；service 返回的错误必须是 `errcode.ErrCode` 才能被 gin 中间件映射为对应 HTTP 状态码。errcode 常量**不要写 linecomment 充当文案**（会改变 `String()` 输出、漂移翻译键）；新增错误码须同步补 `pkg/manager/utils/lang/locales/{zh,en}.json`（有单测覆盖强制），用户文案见 ADR-0009
+- **Go 工具二进制装在 `~/work/go/bin`（GOBIN 非默认 `~/go/bin`）**：stringer、swag 等装到那里，不在 PATH 时用 `PATH=$PATH:$(go env GOPATH)/bin` 调用；CI 里 `go install` 后同样拼 PATH
 - **mdb `GetCollection` 每次调用会 Ping**：在服务构造期缓存 collection（见 sina/material service），不要在请求路径反复调用
 - Openverse 采集器注意：匿名 `page_size≤20`、单 query 总可见结果 ≤240 条，需要多关键词/多许可分桶而非深翻页（详见 `docs/integrations/openverse.md`）
 
