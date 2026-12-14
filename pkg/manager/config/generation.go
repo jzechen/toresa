@@ -11,9 +11,10 @@ import "fmt"
 
 // Provider Profile 类型（ADR-0002：OpenAI 兼容协议主干，非标协议走 Adapter）
 const (
-	ProviderTypeCaption  = "caption"  // 视觉理解：源素材特征描述
-	ProviderTypeGenerate = "generate" // 图片生成：变体产出
-	ProviderTypeScore    = "score"    // 美学评分：初筛自动淘汰低分变体
+	ProviderTypeCaption      = "caption"       // 视觉理解：图像源素材特征描述
+	ProviderTypeAudioCaption = "audio-caption" // 音频理解（云端 omni）：音频源素材特征描述（#80）
+	ProviderTypeGenerate     = "generate"      // 图片生成：变体产出
+	ProviderTypeScore        = "score"         // 美学评分：初筛自动淘汰低分变体
 )
 
 // ProviderProfile 生成配置（Provider Profile）：指向某个生成服务的连接配置
@@ -21,7 +22,7 @@ const (
 type ProviderProfile struct {
 	// Name profile 名，任务按此引用，需唯一
 	Name string `yaml:"name"`
-	// Type 服务类型：caption / generate
+	// Type 服务类型：caption / audio-caption / generate / score
 	Type string `yaml:"type"`
 	// BaseURL OpenAI 兼容协议根地址
 	BaseURL string `yaml:"baseURL"`

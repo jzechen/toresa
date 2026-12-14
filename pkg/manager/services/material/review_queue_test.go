@@ -39,6 +39,7 @@ func newAdminRefineTestEngine(t *testing.T, fakeOV *fakeOpenverse, fakeGen *fake
 	cfg.Generation = config.GenerationConfig{
 		Profiles: []config.ProviderProfile{
 			{Name: "vlm-caption", Type: "caption", BaseURL: fakeGen.server.URL, APIKey: "sk-cap", Model: "qwen-vl"},
+			{Name: "omni-caption", Type: "audio-caption", BaseURL: fakeGen.server.URL, APIKey: "sk-omni", Model: "qwen3.8-omni-flash"},
 			{Name: "image-gen", Type: "generate", BaseURL: fakeGen.server.URL, APIKey: "sk-gen", Model: "wanx-v1"},
 		},
 	}

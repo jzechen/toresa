@@ -144,12 +144,13 @@ func TestUploadAudioSourceFlow(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, voice, got)
 
-	// 可被改造任务选中：audio 任务触发贯通（与采集素材同构，验收四）
+	// 可被改造任务选中：audio 任务触发贯通（与采集素材同构，验收四）；
+	// caption 走 audio-caption 型 profile（#80）
 	trigger := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
 		"sourceIDs":       []string{sourceID},
 		"mediaType":       mdb.MediaTypeAudio,
 		"mode":            mdb.ModeTransform,
-		"captionProfile":  "vlm-caption",
+		"captionProfile":  "omni-caption",
 		"generateProfile": "image-gen",
 		"variantCount":    4,
 	})

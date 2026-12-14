@@ -10,6 +10,7 @@ package material_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,14 +18,26 @@ import (
 	"time"
 
 	"github.com/jzechen/toresa/pkg/manager/mdb"
+	"github.com/jzechen/toresa/pkg/manager/storage"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
 )
 
+// fakeAudioClip 测试音频字节：仅用于 MinIO 落对象与 caption 请求回放断言，
+// 不要求可解码。
+var fakeAudioClip = []byte("RIFF0000WAVEfmt fake-audio-clip-bytes")
+
 // insertAudioSource 直插一条 audio 类型源素材（采集端 audio 接入归 #63，
-// 这里只为改造任务校验与查询过滤提供同类型夹具）。
-func insertAudioSource(t *testing.T, mgo mdb.Interface, keyword string) string {
+// 这里只为改造任务校验与查询过滤提供同类型夹具）。音频源素材一律落 MinIO
+// （#61 第 6 条），夹具同步落对象（key 与采集端同构 sources/{id}.{filetype}），
+// 供 audio caption 按 storage_key 取流（#80）。
+func insertAudioSource(t *testing.T, mgo mdb.Interface, store *storage.Client, keyword string) string {
 	t.Helper()
+	key := "sources/audio-src-" + keyword + ".mp3"
+	// 桶是惰性创建的（runRefinement 才 EnsureBucket），夹具先自建
+	require.NoError(t, store.EnsureBucket(context.Background()))
+	require.NoError(t, store.Put(context.Background(), key, fakeAudioClip, "audio/mpeg"))
+
 	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
 	require.NoError(t, err)
 	now := time.Now()
@@ -37,6 +50,9 @@ func insertAudioSource(t *testing.T, mgo mdb.Interface, keyword string) string {
 		SourceURL:   "https://example.org/audio/" + keyword + ".mp3",
 		License:     "cc0",
 		Attribution: "Test tone",
+		Duration:    1500,
+		Filetype:    "mp3",
+		StorageKey:  key,
 		Status:      mdb.SourceMaterialCollected,
 		CollectedAt: now,
 		UpdatedAt:   now,
@@ -90,21 +106,22 @@ func TestTriggerRefinementMediaTypeDefaults(t *testing.T) {
 
 // TestTriggerRefinementAudioTask 覆盖：audio 任务创建贯通（票 #78）——
 // 同类型 sourceIDs 可建任务、任务详情/trace 可区分音频任务、变体继承
-// audio 类型、源素材 mediaType=audio 过滤生效。
+// audio 类型、源素材 mediaType=audio 过滤生效；caption 走 audio-caption 型
+// profile（#80），描述文本落源素材 Caption。
 func TestTriggerRefinementAudioTask(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
-	_, storageCfg := startMinIOStorage(t)
+	store, storageCfg := startMinIOStorage(t)
 	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
 
-	audioID := insertAudioSource(t, mgo, "tone")
+	audioID := insertAudioSource(t, mgo, store, "tone")
 
 	// audio 任务（transform 方式）创建成功并跑到终态
 	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
 		"sourceIDs":       []string{audioID},
 		"mediaType":       mdb.MediaTypeAudio,
 		"mode":            mdb.ModeTransform,
-		"captionProfile":  "vlm-caption",
+		"captionProfile":  "omni-caption",
 		"generateProfile": "image-gen",
 		"variantCount":    4,
 	})
@@ -114,6 +131,23 @@ func TestTriggerRefinementAudioTask(t *testing.T) {
 	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "task data: %v", terminal)
 	require.Equal(t, mdb.MediaTypeAudio, terminal["mediaType"], "task data: %v", terminal)
 	require.Equal(t, mdb.ModeTransform, terminal["mode"], "task data: %v", terminal)
+
+	// caption 请求形状（#80）：音频按 storage_key 从 MinIO 取流，以 input_audio
+	// 内容块（base64 data URI + 格式）喂模型，不是把 minio:// 或源站 URL 当图片传
+	require.Len(t, fakeGen.captionReqs, 1)
+	msg := fakeGen.captionReqs[0]["messages"].([]interface{})[0].(map[string]interface{})
+	content := msg["content"].([]interface{})
+	require.Len(t, content, 2)
+	require.Equal(t, "text", content[0].(map[string]interface{})["type"])
+	audioPart := content[1].(map[string]interface{})
+	require.Equal(t, "input_audio", audioPart["type"])
+	inputAudio := audioPart["input_audio"].(map[string]interface{})
+	require.Equal(t, "data:;base64,"+base64.StdEncoding.EncodeToString(fakeAudioClip), inputAudio["data"])
+	require.Equal(t, "mp3", inputAudio["format"])
+
+	// 描述文本落源素材 Caption，业务端详情可见（#80 验收一）
+	detail := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/"+audioID, nil)
+	require.Equal(t, "A watercolor painting of a golden retriever running in a sunny meadow.", detail["caption"])
 
 	// 变体落库继承 audio 类型
 	coll, err := mgo.GetCollection("toresa_test", mdb.AssetCollection)
@@ -152,7 +186,7 @@ func TestTriggerRefinementAudioTask(t *testing.T) {
 func TestTriggerRefinementMediaTypeMismatch(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
-	_, storageCfg := startMinIOStorage(t)
+	store, storageCfg := startMinIOStorage(t)
 	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
 
 	imageIDs := collectSomeSources(t, h, mgo, "dog", 1)
@@ -179,7 +213,7 @@ func TestTriggerRefinementMediaTypeMismatch(t *testing.T) {
 			triggerBody(mdb.MediaTypeAudio, "", imageIDs)))
 
 	// 混合批次（image + audio 源素材）：同样拒绝
-	audioID := insertAudioSource(t, mgo, "tone")
+	audioID := insertAudioSource(t, mgo, store, "tone")
 	require.Equal(t, http.StatusBadRequest,
 		doJSONStatus(t, h, http.MethodPost, "/v1/collector/manager/material/refinements",
 			triggerBody(mdb.MediaTypeAudio, "", append(imageIDs, audioID))))

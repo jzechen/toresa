@@ -38,10 +38,21 @@ type Interface interface {
 	GenerateImage(ctx context.Context, req *GenerateRequest) (*GeneratedImage, error)
 }
 
-// CaptionRequest 特征描述请求。
+// maxCaptionAudioB64 音频型 caption 请求的 base64 载荷上限：云端 omni 模型
+// 对 input_audio 的 base64 编码串要求 < 10MB（本地文件形态），超限在客户端
+// 即报错，不让含糊的 provider 4xx 出现在异步任务里。
+const maxCaptionAudioB64 = 10 << 20
+
+// CaptionRequest 特征描述请求。图像型（ImageURL）与音频型（AudioData）
+// 二选一，都给或都不给是调用方错误。
 type CaptionRequest struct {
 	// ImageURL 源素材原图 URL（源站 CDN）
 	ImageURL string
+	// AudioData 音频源素材字节（#80：音频不依赖外部 URL，按 storage_key
+	// 从 MinIO 取流后随请求下发）
+	AudioData []byte
+	// AudioFormat 音频容器格式（wav/mp3/ogg…，随 input_audio 下发）
+	AudioFormat string
 	// Prompt 特征描述指令
 	Prompt string
 }
@@ -101,16 +112,19 @@ type chatResponse struct {
 	} `json:"choices"`
 }
 
-// Caption 实现见接口注释：user 消息携带 text + image_url 两个内容块。
+// Caption 实现见接口注释：user 消息携带 text 内容块加一个媒体内容块——
+// 图像型为 image_url（源站 URL），音频型为 input_audio（base64 data URI，
+// OpenAI 兼容多模态消息形态，云端 omni 模型同构接受）。
 func (c *Client) Caption(ctx context.Context, req *CaptionRequest) (string, error) {
+	content, err := c.captionContent(req)
+	if err != nil {
+		return "", err
+	}
 	body := chatRequest{
 		Model: c.profile.Model,
 		Messages: []chatMessage{{
-			Role: "user",
-			Content: []map[string]interface{}{
-				{"type": "text", "text": req.Prompt},
-				{"type": "image_url", "image_url": map[string]string{"url": req.ImageURL}},
-			},
+			Role:    "user",
+			Content: content,
 		}},
 	}
 
@@ -127,6 +141,36 @@ func (c *Client) Caption(ctx context.Context, req *CaptionRequest) (string, erro
 		return "", fmt.Errorf("caption response has no choices")
 	}
 	return rsp.Choices[0].Message.Content, nil
+}
+
+// captionContent 按 CaptionRequest 的媒体形态构造多模态内容块：
+// 图像型 text + image_url，音频型 text + input_audio；两者互斥。
+func (c *Client) captionContent(req *CaptionRequest) ([]map[string]interface{}, error) {
+	switch {
+	case req.ImageURL != "" && len(req.AudioData) > 0:
+		return nil, fmt.Errorf("caption request accepts either ImageURL or AudioData, not both")
+	case req.ImageURL != "":
+		return []map[string]interface{}{
+			{"type": "text", "text": req.Prompt},
+			{"type": "image_url", "image_url": map[string]string{"url": req.ImageURL}},
+		}, nil
+	case len(req.AudioData) > 0:
+		b64 := base64.StdEncoding.EncodeToString(req.AudioData)
+		if len(b64) >= maxCaptionAudioB64 {
+			return nil, fmt.Errorf("audio payload exceeds provider limit (base64 %d bytes, limit %d)",
+				len(b64), maxCaptionAudioB64)
+		}
+		audio := map[string]interface{}{"data": "data:;base64," + b64}
+		if req.AudioFormat != "" {
+			audio["format"] = req.AudioFormat
+		}
+		return []map[string]interface{}{
+			{"type": "text", "text": req.Prompt},
+			{"type": "input_audio", "input_audio": audio},
+		}, nil
+	default:
+		return nil, fmt.Errorf("caption request requires ImageURL or AudioData")
+	}
 }
 
 // imageRequest 仅覆盖 OpenAI Images API 的最小子集；seed 为大量 OpenAI 兼容

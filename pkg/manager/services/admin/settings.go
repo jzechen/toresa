@@ -182,9 +182,10 @@ func (h *Handler) PutGenerationSettings(ctx context.Context, req *dto.Generation
 // 初筛引用的必须是 score 类 profile。违规一律 InvalidArgument（HTTP 400）。
 func validateGenerationSettings(req *dto.GenerationSettings) error {
 	profileTypes := map[string]bool{
-		config.ProviderTypeCaption:  true,
-		config.ProviderTypeGenerate: true,
-		config.ProviderTypeScore:    true,
+		config.ProviderTypeCaption:      true,
+		config.ProviderTypeAudioCaption: true,
+		config.ProviderTypeGenerate:     true,
+		config.ProviderTypeScore:        true,
 	}
 	seen := map[string]bool{}
 	for _, p := range req.Profiles {

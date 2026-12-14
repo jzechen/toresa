@@ -7,7 +7,7 @@
  */
 import { MANAGER_BASE, getJSON, putJSON } from './client'
 
-/** 生成服务 Profile（caption / generate / score） */
+/** 生成服务 Profile（caption / audio-caption / generate / score） */
 export interface ProviderProfileSetting {
   name: string
   type: string

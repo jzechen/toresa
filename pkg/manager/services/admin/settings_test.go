@@ -355,6 +355,94 @@ func TestPutGenerationSettingsHotReload(t *testing.T) {
 	require.Equal(t, "vlm-new", models[1])
 }
 
+// TestPutGenerationSettingsAudioCaptionHotReload audio caption profile（#80）：
+// 经 settings 配置 audio-caption 型 profile 并热更新——audio 改造任务在 PUT
+// 前后分别以旧/新模型请求 fake 服务，无需重启（验收二）。
+func TestPutGenerationSettingsAudioCaptionHotReload(t *testing.T) {
+	mgo := startMongo(t)
+	fake := newSettingsFakeGen(t)
+	store, storageCfg := startSettingsMinIO(t)
+
+	cfg := newAdminTestConfig("admin", "settings-pass-1", "test-jwt-secret")
+	cfg.Generation = config.GenerationConfig{
+		Profiles: []config.ProviderProfile{
+			{Name: "omni-caption", Type: config.ProviderTypeAudioCaption, BaseURL: fake.server.URL, APIKey: "sk-omni-secret-1111", Model: "omni-old"},
+			{Name: "image-gen", Type: config.ProviderTypeGenerate, BaseURL: fake.server.URL, APIKey: "sk-gen-secret-4321", Model: "image-old"},
+		},
+	}
+	cfg.Storage = storageCfg
+	h := newAdminTestEngine(t, cfg, mgo)
+	token, _ := login(t, h, "admin", "settings-pass-1")
+
+	// audio 源素材夹具：音频落 MinIO（采集 #63/自有素材 #79 同构），caption 按流取用
+	audio := []byte("RIFF0000WAVEfmt fake-audio-clip")
+	require.NoError(t, store.EnsureBucket(context.Background()))
+	require.NoError(t, store.Put(context.Background(), "sources/src-omni-hot.mp3", audio, "audio/mpeg"))
+	insertAudioSourceFixture(t, mgo, "src-omni-hot", "https://example.org/a.mp3", "mp3", "sources/src-omni-hot.mp3")
+
+	triggerAudio := func() string {
+		data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
+			"sourceIDs":       []string{"src-omni-hot"},
+			"mediaType":       "audio",
+			"mode":            "transform",
+			"captionProfile":  "omni-caption",
+			"generateProfile": "image-gen",
+			"variantCount":    4,
+		})
+		taskID, _ := data["taskID"].(string)
+		require.NotEmpty(t, taskID)
+		return taskID
+	}
+
+	// 第一次改造：旧模型
+	waitRefineSucceeded(t, h, triggerAudio())
+	require.Equal(t, []string{"omni-old"}, fake.captionModels())
+
+	// 复位源素材状态（改造成功后进入"待审"，二次触发要求"已采集/改造中"）
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	_, err = coll.UpdateOne(context.Background(), bson.D{{Key: "_id", Value: "src-omni-hot"}},
+		bson.D{{Key: "$set", Value: bson.D{{Key: "status", Value: mdb.SourceMaterialCollected}}}})
+	require.NoError(t, err)
+
+	// PUT：audio-caption profile 换模型名（apiKey 传空保留旧值）
+	put := map[string]interface{}{
+		"profiles": []map[string]interface{}{
+			{"name": "omni-caption", "type": config.ProviderTypeAudioCaption, "baseURL": fake.server.URL, "apiKey": "", "model": "omni-new"},
+			{"name": "image-gen", "type": config.ProviderTypeGenerate, "baseURL": fake.server.URL, "apiKey": "sk-gen-secret-4321", "model": "image-old"},
+		},
+		"screening": map[string]interface{}{},
+	}
+	authedJSON(t, h, http.MethodPut, settingsGenerationPath, token, put)
+
+	// 第二次改造：立即以新模型请求（热生效，无需重启）
+	waitRefineSucceeded(t, h, triggerAudio())
+	models := fake.captionModels()
+	require.Len(t, models, 2)
+	require.Equal(t, "omni-new", models[1])
+}
+
+// insertAudioSourceFixture 直插一条已采集的 audio 源素材（存储对象由调用方落 MinIO）。
+func insertAudioSourceFixture(t *testing.T, mgo mdb.Interface, id, sourceURL, filetype, storageKey string) {
+	t.Helper()
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	now := time.Now()
+	_, err = coll.InsertOne(context.Background(), mdb.SourceMaterial{
+		Id_:         id,
+		MediaType:   "audio",
+		SourceURL:   sourceURL,
+		License:     "cc0",
+		Attribution: "test",
+		Filetype:    filetype,
+		StorageKey:  storageKey,
+		Status:      mdb.SourceMaterialCollected,
+		CollectedAt: now,
+		UpdatedAt:   now,
+	})
+	require.NoError(t, err)
+}
+
 // startSettingsMinIO 启动一次性 MinIO testcontainer，返回存储配置
 // （改造产物需真实对象存储落盘，与 material 域测试同一镜像）。
 func startSettingsMinIO(t *testing.T) (*storage.Client, config.StorageConfig) {

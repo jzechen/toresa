@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"path"
 	"strings"
 	"time"
 
@@ -31,14 +32,36 @@ import (
 const captionPrompt = "请描述这张图片的主体、构图、风格与色调，" +
 	"输出一段可直接用于文生图模型的中文描述，不要包含图片中的人物身份信息。"
 
+// audioCaptionPrompt 音频特征描述指令（#80，云端 omni）：描述主体/风格/情绪，
+// 与 captionPrompt 同位（Caption 驱动生成 prompt），不含人物身份信息。
+// 转写（ASR 形态，同 profile 类型不同 prompt）留 TTS 票，不在此实现。
+const audioCaptionPrompt = "请描述这段音频的主体、风格与情绪，" +
+	"输出一段可直接用于文生音乐/音效模型的中文描述，不要包含音频中的人物身份信息。"
+
 // TriggerRefinement 对一批源素材触发改造：创建改造任务、把源素材置为"改造中"，
 // 异步执行 Caption → 再生成；变体全部进入"待审"（本票不做初筛）。
 func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinementReq) (*dto.TriggerRefinementRsp, error) {
+	// 素材类型与改造方式缺省归一：缺省行为与既有图像链路完全一致（#61）。
+	// 归一提前到 profile 校验之前：caption profile 的期望类型随媒体类型走
+	//（audio 任务要求 audio-caption 型 profile，#80）。
+	mediaType := req.MediaType
+	if mediaType == "" {
+		mediaType = mdb.MediaTypeImage
+	}
+	mode := req.Mode
+	if mode == "" {
+		mode = mdb.ModeRegeneration
+	}
+
 	// profile 在触发时校验：名字不存在或类型不匹配立即报错，不进异步流程。
 	// 读快照：settings 热更新（ADR-0006）会在运行中整段替换配置
 	gen := h.conf.GenerationSnapshot()
-	if _, err := gen.Profile(req.CaptionProfile, config.ProviderTypeCaption); err != nil {
-		klog.ErrorS(err, "caption profile not configured", "profile", req.CaptionProfile)
+	captionType := config.ProviderTypeCaption
+	if mediaType == mdb.MediaTypeAudio {
+		captionType = config.ProviderTypeAudioCaption
+	}
+	if _, err := gen.Profile(req.CaptionProfile, captionType); err != nil {
+		klog.ErrorS(err, "caption profile not configured", "profile", req.CaptionProfile, "mediaType", mediaType)
 		return nil, errcode.InvalidArgument
 	}
 	generateProfile, err := gen.Profile(req.GenerateProfile, config.ProviderTypeGenerate)
@@ -60,16 +83,6 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 	}
 	if h.store == nil {
 		return nil, errcode.ServerErr
-	}
-
-	// 素材类型与改造方式缺省归一：缺省行为与既有图像链路完全一致（#61）
-	mediaType := req.MediaType
-	if mediaType == "" {
-		mediaType = mdb.MediaTypeImage
-	}
-	mode := req.Mode
-	if mode == "" {
-		mode = mdb.ModeRegeneration
 	}
 
 	// 一任务一类型（#61）：sourceIDs 必须与 mediaType 同类型，混入异类型
@@ -295,7 +308,12 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 	// 取一次快照贯穿整批素材：settings 热更新后新任务用新值，
 	// 进行中的任务整批保持同一份配置（ADR-0006 热生效语义）
 	gen := h.conf.GenerationSnapshot()
-	captionProfile, err := gen.Profile(task.CaptionProfile, config.ProviderTypeCaption)
+	// caption profile 期望类型随任务媒体类型走（#80）；历史任务缺省 image
+	captionType := config.ProviderTypeCaption
+	if task.MediaType == mdb.MediaTypeAudio {
+		captionType = config.ProviderTypeAudioCaption
+	}
+	captionProfile, err := gen.Profile(task.CaptionProfile, captionType)
 	if err != nil {
 		h.failRefinement(task, err)
 		return
@@ -374,11 +392,14 @@ func (h *Handler) refineOneSource(
 		return h.failSource(sourceID, fmt.Errorf("purge stale pending variants: %w", err))
 	}
 
-	// 1. Caption：视觉理解模型生成特征描述并持久化
-	caption, err := captionClient.Caption(ctx, &generation.CaptionRequest{
-		ImageURL: sm.SourceURL,
-		Prompt:   captionPrompt,
-	})
+	// 1. Caption：理解模型生成特征描述并持久化；请求形状随媒体类型走——
+	//    图像传源站 URL（image_url），音频按 storage_key 从 MinIO 取流后
+	//    以 input_audio 下发（音频不依赖外部 URL 可达性，#79/#80）
+	captionReq, err := h.captionRequest(ctx, &sm)
+	if err != nil {
+		return h.failSource(sourceID, fmt.Errorf("build caption request: %w", err))
+	}
+	caption, err := captionClient.Caption(ctx, captionReq)
 	if err != nil {
 		return h.failSource(sourceID, fmt.Errorf("caption: %w", err))
 	}
@@ -456,6 +477,44 @@ func (h *Handler) refineOneSource(
 		return h.failSource(sourceID, err)
 	}
 	return nil
+}
+
+// captionRequest 按源素材媒体类型构造 caption 请求（#80）：图像型传源站
+// URL，音频型按 storage_key 从 MinIO 取字节（采集音频 #63 与自有素材 #79
+// 均落 MinIO；minio:// URI 不能当 URL 喂模型）。StorageKey 缺失的音频素材
+// （老数据/异常数据）报明确错误，停留"改造中"可重试。
+func (h *Handler) captionRequest(ctx context.Context, sm *mdb.SourceMaterial) (*generation.CaptionRequest, error) {
+	if sm.MediaType != mdb.MediaTypeAudio {
+		return &generation.CaptionRequest{
+			ImageURL: sm.SourceURL,
+			Prompt:   captionPrompt,
+		}, nil
+	}
+	if h.store == nil {
+		return nil, fmt.Errorf("audio source material requires object storage, storage not configured")
+	}
+	if sm.StorageKey == "" {
+		return nil, fmt.Errorf("audio source material has no local object (storage_key empty)")
+	}
+	data, err := h.store.Get(ctx, sm.StorageKey)
+	if err != nil {
+		return nil, fmt.Errorf("load audio object %s: %w", sm.StorageKey, err)
+	}
+	return &generation.CaptionRequest{
+		AudioData:   data,
+		AudioFormat: audioCaptionFormat(sm),
+		Prompt:      audioCaptionPrompt,
+	}, nil
+}
+
+// audioCaptionFormat 推导喂给 omni 模型的音频格式标记：优先采集端记录的
+// 容器格式（filetype），缺失或占位（bin）时取存储 key 的扩展名（自有素材
+// key 恒带 .wav/.mp3 等扩展，#79）。
+func audioCaptionFormat(sm *mdb.SourceMaterial) string {
+	if ft := strings.ToLower(strings.TrimSpace(sm.Filetype)); ft != "" && ft != "bin" {
+		return ft
+	}
+	return strings.TrimPrefix(strings.ToLower(path.Ext(sm.StorageKey)), ".")
 }
 
 // purgePendingVariants 删除某源素材全部待审变体记录及其 MinIO 对象。

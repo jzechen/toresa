@@ -154,6 +154,73 @@ func TestCaption(t *testing.T) {
 	require.Equal(t, []string{"Bearer sk-test"}, fake.authorizations())
 }
 
+// TestCaptionAudio 音频型 caption（#80）：音频字节以 input_audio 内容块
+// （base64 data URI + format）随 chat/completions 下发，不携带 image_url。
+func TestCaptionAudio(t *testing.T) {
+	fake := newFakeOpenAI(t)
+	client := generation.NewClient(fake.profile())
+
+	audio := []byte("RIFF0000WAVEfake-audio-bytes")
+	text, err := client.Caption(context.Background(), &generation.CaptionRequest{
+		AudioData:   audio,
+		AudioFormat: "wav",
+		Prompt:      "请描述这段音频的主体、风格与情绪",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "A watercolor painting of a dog in a sunny meadow.", text)
+
+	bodies := fake.captionBodies()
+	require.Len(t, bodies, 1)
+	messages := bodies[0]["messages"].([]interface{})
+	msg := messages[0].(map[string]interface{})
+	content := msg["content"].([]interface{})
+	require.Len(t, content, 2)
+
+	textPart := content[0].(map[string]interface{})
+	require.Equal(t, "text", textPart["type"])
+	require.Equal(t, "请描述这段音频的主体、风格与情绪", textPart["text"])
+
+	audioPart := content[1].(map[string]interface{})
+	require.Equal(t, "input_audio", audioPart["type"])
+	inputAudio := audioPart["input_audio"].(map[string]interface{})
+	require.Equal(t, "data:;base64,"+base64.StdEncoding.EncodeToString(audio), inputAudio["data"])
+	require.Equal(t, "wav", inputAudio["format"])
+}
+
+// TestCaptionInputValidation 请求形状校验（#80）：图像与音频混给、两者都缺
+// 都是调用方错误，直接报错不发请求。
+func TestCaptionInputValidation(t *testing.T) {
+	fake := newFakeOpenAI(t)
+	client := generation.NewClient(fake.profile())
+
+	_, err := client.Caption(context.Background(), &generation.CaptionRequest{
+		ImageURL:  "https://x/y.jpg",
+		AudioData: []byte("audio"),
+		Prompt:    "p",
+	})
+	require.ErrorContains(t, err, "either ImageURL or AudioData")
+
+	_, err = client.Caption(context.Background(), &generation.CaptionRequest{Prompt: "p"})
+	require.ErrorContains(t, err, "requires ImageURL or AudioData")
+
+	require.Empty(t, fake.captionBodies(), "被拒绝的请求不应到达 provider")
+}
+
+// TestCaptionAudioTooLarge 音频 base64 载荷超过 provider 10MB 上限时客户端
+// 即报错（超限音频在触发侧就应被拒，不留到异步任务里报含糊的 provider 错误）。
+func TestCaptionAudioTooLarge(t *testing.T) {
+	fake := newFakeOpenAI(t)
+	client := generation.NewClient(fake.profile())
+
+	// base64 长度 ≈ 4/3 原始长度；8 MiB 原始字节编码后 > 10 MiB
+	_, err := client.Caption(context.Background(), &generation.CaptionRequest{
+		AudioData:   make([]byte, 8<<20),
+		AudioFormat: "wav",
+		Prompt:      "p",
+	})
+	require.ErrorContains(t, err, "exceeds provider limit")
+}
+
 // TestGenerateImages 文生图按 profile 构造请求（model/prompt/seed），解析
 // b64_json 响应为图片字节。
 func TestGenerateImages(t *testing.T) {

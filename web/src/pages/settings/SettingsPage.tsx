@@ -25,6 +25,7 @@ import { Label } from '@/components/ui/label'
 
 const PROFILE_TYPE_KEYS: Record<string, string> = {
   caption: 'settings.profileTypeCaption',
+  'audio-caption': 'settings.profileTypeAudioCaption',
   generate: 'settings.profileTypeGenerate',
   score: 'settings.profileTypeScore',
 }

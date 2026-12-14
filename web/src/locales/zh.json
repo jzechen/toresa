@@ -234,6 +234,7 @@
     "maxRefineSources": "改造批上限",
     "maxRefineSourcesHint": "单轮触发改造的素材数上限（spec §8：默认 20）",
     "profileTypeCaption": "视觉理解（caption）",
+    "profileTypeAudioCaption": "音频理解（audio-caption）",
     "profileTypeGenerate": "图片生成（generate）",
     "profileTypeScore": "美学评分（score）"
   },
