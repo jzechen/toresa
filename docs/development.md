@@ -84,4 +84,4 @@ go test -p 1 ./...
 
 ## CI
 
-`.github/workflows/ci.yml`：`go build ./...` + `go vet ./...` + gofmt 检查 + `go test -p 1 ./...`（testcontainers 用 runner 自带 Docker），另有独立 `web-build` job（`bun install --frozen-lockfile && bun run check:locales && bun run build`，语言包键位校验见 ADR-0009）。本地完整等价入口：`make check`（= `fmt` + `test` + `test-web`）。推送与 PR 均触发。
+`.github/workflows/ci.yml`：`go build ./...` + `go vet ./...` + gofmt 检查 + `go test -p 1 ./...`（testcontainers 用 runner 自带 Docker），另有独立 `web-build` job（`bun install --frozen-lockfile && bun run check:locales && bun run build`，语言包键位校验见 ADR-0009）；build-test 还会重新生成 OpenAPI spec 并 diff（改 handler 注解后跑 `make openapi`，否则 CI 红）。本地完整等价入口：`make check`（= `fmt` + `test` + `test-web`）。推送与 PR 均触发。
