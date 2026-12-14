@@ -8,6 +8,7 @@
 package generation_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -18,14 +19,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// maxProviderBodyTestSize 比 provider 响应/图片读取上限（20 MiB）大 1 字节，
+// 用于超限拒绝用例。
+const maxProviderBodyTestSize = 20<<20 + 1
+
 // fakeDashscope 按百炼原生 multimodal-generation 协议响应生图请求，并记录
 // 请求体供断言（缝隙 B：验证 Adapter 按原生 messages 协议构造请求、解析响应）。
 type fakeDashscope struct {
-	server     *httptest.Server
-	reqs       []map[string]interface{}
-	authHdrs   []string
-	failStatus int
-	errBody    map[string]interface{} // failStatus > 0 时的响应体（模拟百炼错误结构）
+	server      *httptest.Server
+	reqs        []map[string]interface{}
+	authHdrs    []string
+	failStatus  int
+	errBody     map[string]interface{} // failStatus > 0 时的响应体（模拟百炼错误结构）
+	oversizeRsp bool                   // 生成端点返回超过读取上限的响应体
+	oversizeImg bool                   // 临时图片 URL 返回超过下载上限的图片
 }
 
 func newFakeDashscope(t *testing.T) *fakeDashscope {
@@ -50,6 +57,13 @@ func newFakeDashscope(t *testing.T) *fakeDashscope {
 		f.reqs = append(f.reqs, body)
 		f.authHdrs = append(f.authHdrs, r.Header.Get("Authorization"))
 
+		if f.oversizeRsp {
+			// 2xx 但响应体超过读取上限（恶意/异常端点）
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(bytes.Repeat([]byte("a"), maxProviderBodyTestSize))
+			return
+		}
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"request_id": "req-test",
@@ -72,6 +86,12 @@ func newFakeDashscope(t *testing.T) *fakeDashscope {
 
 	// 原生协议只回临时 URL：供下载的固定图片
 	mux.HandleFunc("/generated.png", func(w http.ResponseWriter, r *http.Request) {
+		if f.oversizeImg {
+			// 2xx 但图片超过下载上限（恶意/异常端点）
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(bytes.Repeat([]byte{0x00}, maxProviderBodyTestSize))
+			return
+		}
 		w.Header().Set("Content-Type", "image/png")
 		_, _ = w.Write(fakePNG)
 	})
@@ -198,4 +218,28 @@ func TestDashscopeImageCaptionUnsupported(t *testing.T) {
 
 	_, err = client.Caption(context.Background(), &generation.CaptionRequest{ImageURL: "http://x/y.jpg", Prompt: "p"})
 	require.ErrorContains(t, err, "dashscope-image")
+}
+
+// TestDashscopeImageResponseOverLimit 生成响应体超过读取上限：报错，
+// 不做无界 ReadAll（防恶意/异常端点打爆内存）。
+func TestDashscopeImageResponseOverLimit(t *testing.T) {
+	fake := newFakeDashscope(t)
+	fake.oversizeRsp = true
+	client, err := generation.NewGenerator(fake.profile())
+	require.NoError(t, err)
+
+	_, err = client.GenerateImage(context.Background(), &generation.GenerateRequest{Prompt: "p", Seed: 1})
+	require.ErrorContains(t, err, "exceeds")
+}
+
+// TestDashscopeImageDownloadOverLimit 临时图片超过下载上限：报错，
+// 不做无界 ReadAll。
+func TestDashscopeImageDownloadOverLimit(t *testing.T) {
+	fake := newFakeDashscope(t)
+	fake.oversizeImg = true
+	client, err := generation.NewGenerator(fake.profile())
+	require.NoError(t, err)
+
+	_, err = client.GenerateImage(context.Background(), &generation.GenerateRequest{Prompt: "p", Seed: 1})
+	require.ErrorContains(t, err, "exceeds")
 }

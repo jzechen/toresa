@@ -9,12 +9,24 @@
  * 管理端会话（ADR-0006）：登录后自动附带 `Authorization: Bearer <token>`；
  * 收到 401（未登录/会话过期）自动清除会话并广播事件，由 App 切回登录页。
  */
-const API_BASE: string = import.meta.env.VITE_API_BASE ?? 'http://localhost:9302'
+// VITE_API_BASE 未设置时：dev 兜底 localhost（vite 无 proxy，直连 manager）；
+// 生产构建兜底空串（相对路径），保住「留空走同源相对路径」的契约——
+// 若兜底 localhost 会把生产同源构建指向浏览器本机。
+const API_BASE: string = import.meta.env.VITE_API_BASE ?? (import.meta.env.DEV ? 'http://localhost:9302' : '')
 
 /** manager 根路径（管理端 auth/settings 端点挂其下） */
 export const MANAGER_BASE = `${API_BASE}/v1/collector/manager`
 
 export const MATERIAL_BASE = `${MANAGER_BASE}/material`
+
+/** 把后端下发的相对 API 路径（如 downloadURL，形如 /v1/...）解析为可直连的
+ * 绝对地址：与 assetFileURL 的既有做法一致（同前缀拼 API_BASE）。
+ * dev 下 vite 无 proxy，相对 href 会解析到 5173 源导致 404，且跨域时
+ * <a download> 的下载语义失效；生产同源时 API_BASE 为空串，保持相对路径。 */
+export function resolveAPIURL(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path
+  return `${API_BASE}${path}`
+}
 
 export class ApiError extends Error {
   readonly code: number

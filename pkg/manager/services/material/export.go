@@ -29,8 +29,8 @@ import (
 // exportCountLimit 单包条数上限（spec §7.4 定稿），与 CreateExportReq 绑定校验一致。
 const exportCountLimit = 500
 
-// exportSizeLimit 单包体积上限 1 GiB。
-const exportSizeLimit = int64(1) << 30
+// exportSizeLimit 单包体积上限 1 GiB。（var 仅为测试收口留口子，生产恒为 1 GiB）
+var exportSizeLimit = int64(1) << 30
 
 // CreateExport 发起批量导出（spec §7.4，票 #36）：勾选一批已上架素材，
 // 创建导出包后异步打包（素材文件在 MinIO，同步打包会撞请求超时），
@@ -38,9 +38,9 @@ const exportSizeLimit = int64(1) << 30
 //
 // 上限校验在请求期完成，超限直接 400：
 //   - 条数由绑定层 max=500 校验；
-//   - 体积按源素材宽高以未压缩 RGBA（宽×高×4 字节）估算上界——请求期无法廉价
-//     获得对象真实大小（需逐对象 Head MinIO），而宁大勿小的高估只可能拒绝
-//     尚可打包的请求，绝不会放行真正超限的包；打包期不做二次校验。
+//   - 体积对每个素材对象 Head 真实大小求和——实际打包的是生成变体文件，
+//     尺寸与源图无关，按源图宽高估算可被「源小变大」绕过；条数 ≤500 的
+//     Head 开销可接受。打包期不做二次校验。
 func (h *Handler) CreateExport(ctx context.Context, req *dto.CreateExportReq) (*dto.CreateExportRsp, error) {
 	if h.store == nil {
 		return nil, errcode.ServerErr
@@ -66,14 +66,9 @@ func (h *Handler) CreateExport(ctx context.Context, req *dto.CreateExportReq) (*
 		published = append(published, a)
 	}
 
-	// 体积估算：素材的源素材宽高求和（宽×高×4，未压缩 RGBA 上界）
-	estimated, err := h.estimateExportSize(ctx, published)
-	if err != nil {
+	// 体积校验：逐素材对象 Head 真实大小求和（与源图尺寸无关）
+	if err := h.checkExportSize(ctx, published); err != nil {
 		return nil, err
-	}
-	if estimated > exportSizeLimit {
-		klog.InfoS("export size limit exceeded", "assets", len(assetIDs), "estimatedBytes", estimated)
-		return nil, errcode.InvalidArgument
 	}
 
 	now := time.Now()
@@ -114,19 +109,28 @@ func (h *Handler) findAssets(ctx context.Context, assetIDs []string) (map[string
 	return byID, nil
 }
 
-// estimateExportSize 估算包体积上界：按每条素材的源素材宽高（未压缩 RGBA）求和。
-// 源素材缺失（数据不一致）按 0 尺寸处理，交由打包期兜底失败。
-func (h *Handler) estimateExportSize(ctx context.Context, assets []mdb.Asset) (int64, error) {
-	sources, err := h.loadSources(ctx, assets)
-	if err != nil {
-		return 0, err
-	}
+// checkExportSize 请求期对每个素材对象 Head 真实大小求和，超过 exportSizeLimit
+// 拒绝（400）。实际打包的是生成变体文件，尺寸与源图无关——按源图宽高估算
+// 可被「源小变大」绕过（500 张 1024×1024 变体配 100×100 源图 ≈ 估算 20MB
+// → 放行 → 内存里打包 >1GiB）；条数 ≤500，Head 开销可接受。
+// 对象缺失（数据不一致）按 404 处理，与素材不存在同语义，不创建导出包。
+func (h *Handler) checkExportSize(ctx context.Context, assets []mdb.Asset) error {
 	var total int64
 	for _, a := range assets {
-		sm := sources[a.SourceID]
-		total += int64(sm.Width) * int64(sm.Height) * 4
+		size, err := h.store.Stat(ctx, a.StorageKey)
+		if err != nil {
+			if storage.IsNoSuchKey(err) {
+				return errcode.NotFound
+			}
+			return fmt.Errorf("stat asset %s object %s: %w", a.Id_, a.StorageKey, err)
+		}
+		total += size
 	}
-	return total, nil
+	if total > exportSizeLimit {
+		klog.InfoS("export size limit exceeded", "assets", len(assets), "bytes", total)
+		return errcode.InvalidArgument
+	}
+	return nil
 }
 
 // runExport 执行打包：逐条取素材文件与源素材署名/生成参数写入 zip，

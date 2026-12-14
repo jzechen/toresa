@@ -14,6 +14,7 @@ import {
   browseAssets,
 } from '../../api/assets'
 import { EXPORT_COUNT_LIMIT, createExport, pollExportUntilDone } from '../../api/exports'
+import { resolveAPIURL } from '../../api/client'
 import { AgentSelectionItem, setAgentSelection } from '../../state/agentSelection'
 
 /** Openverse 许可代码（与采集页一致） */
@@ -130,8 +131,9 @@ export default function PublishedGridPage() {
         return
       }
       // 就绪：借助隐藏 <a> 触发浏览器下载 zip
+      // （downloadURL 为后端下发的相对路径，先按 API_BASE 解析成绝对地址）
       const link = document.createElement('a')
-      link.href = done.downloadURL
+      link.href = resolveAPIURL(done.downloadURL)
       link.download = `toresa-export-${exportID}.zip`
       document.body.appendChild(link)
       link.click()
@@ -332,7 +334,7 @@ function AssetDetail({ asset, onClose }: { asset: PublishedAsset; onClose: () =>
           <dd>{new Date(asset.createdAt).toLocaleString()}</dd>
         </dl>
         <div className="row">
-          <a href={asset.downloadURL} download>
+          <a href={resolveAPIURL(asset.downloadURL)} download>
             <button className="pri">下载</button>
           </a>
         </div>

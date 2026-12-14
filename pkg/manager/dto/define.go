@@ -327,7 +327,7 @@ type DownloadAssetRsp struct {
 }
 
 // CreateExportReq 发起批量导出（spec §7.4，票 #36）：勾选的已上架素材。
-// 单包上限 500 条且 1 GiB（条数绑定层校验；体积由服务层按源素材尺寸元数据估算）。
+// 单包上限 500 条且 1 GiB（条数绑定层校验；体积由服务层对素材对象 Head 真实大小求和校验）。
 type CreateExportReq struct {
 	AssetIDs []string `json:"assetIDs" binding:"required,min=1,max=500"`
 }

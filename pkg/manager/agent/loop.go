@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,6 +44,11 @@ type Message struct {
 
 // RoleTool 工具结果消息角色（OpenAI 兼容协议）。
 const RoleTool = "tool"
+
+// errDeltaEmitted 哨兵错误：本 round 已经向上层转发过至少一个流式增量。
+// 此时再切后备端点整轮重跑会把已发出的内容重复输出，只能直接报错——
+// 主备切换语义仅覆盖「尚未产出任何增量」的失败。
+var errDeltaEmitted = errors.New("stream deltas already emitted")
 
 // Loop LLM 对话循环：按请求取 config.AgentSnapshot，主控失败自动切备重试一次。
 type Loop struct {
@@ -97,6 +103,10 @@ func (l *Loop) Run(ctx context.Context, msgs []Message, onDelta func(string)) (s
 	text, primaryErr := l.round(ctx, snap.Primary, msgs, onDelta)
 	if primaryErr == nil {
 		return text, nil
+	}
+	if errors.Is(primaryErr, errDeltaEmitted) {
+		// 流中段失败：增量已发出，切后备重跑会造成输出重复，直接报错
+		return "", primaryErr
 	}
 	klog.Warningf("agent primary endpoint failed, switching to fallback: %v", primaryErr)
 
@@ -262,6 +272,15 @@ func (a *streamToolAcc) calls() []ToolCall {
 func (l *Loop) consumeStream(r io.Reader, onDelta func(string)) (string, []ToolCall, error) {
 	var full strings.Builder
 	acc := newStreamToolAcc()
+	// emitted 记录是否已向上层转发过增量：此后任何失败都不可再切后备
+	// （重跑会重复输出），错误以 errDeltaEmitted 哨兵包裹上报。
+	emitted := false
+	streamErr := func(err error) error {
+		if emitted {
+			return fmt.Errorf("%w: %v", errDeltaEmitted, err)
+		}
+		return err
+	}
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
@@ -276,7 +295,7 @@ func (l *Loop) consumeStream(r io.Reader, onDelta func(string)) (string, []ToolC
 
 		var chunk streamChunk
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
-			return "", nil, fmt.Errorf("decode stream chunk failed with %w", err)
+			return "", nil, streamErr(fmt.Errorf("decode stream chunk failed with %w", err))
 		}
 		if len(chunk.Choices) == 0 {
 			continue
@@ -285,6 +304,7 @@ func (l *Loop) consumeStream(r io.Reader, onDelta func(string)) (string, []ToolC
 		if delta.Content != "" {
 			full.WriteString(delta.Content)
 			if onDelta != nil {
+				emitted = true
 				onDelta(delta.Content)
 			}
 		}
@@ -293,7 +313,7 @@ func (l *Loop) consumeStream(r io.Reader, onDelta func(string)) (string, []ToolC
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return "", nil, fmt.Errorf("read stream failed with %w", err)
+		return "", nil, streamErr(fmt.Errorf("read stream failed with %w", err))
 	}
 	return full.String(), acc.calls(), nil
 }
