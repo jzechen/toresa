@@ -20,7 +20,7 @@ import (
 type Envelope struct {
 	// Code 0 表示成功；错误响应为 HTTP 状态码（校验失败）或 errcode 枚举值
 	Code int `json:"code" example:"0"`
-	// Msg 固定 "Success"（成功）；错误为简短说明
+	// Msg 成功为语言包 "success" 键文案；错误为语言包按 errcode 翻译的说明（ADR-0009）
 	Msg string `json:"msg" example:"Success"`
 	// Data 业务载荷（各端点 @Success 注解的 wrap 目标）
 	Data interface{} `json:"data"`

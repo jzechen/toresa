@@ -31,6 +31,15 @@ jobs:
       - name: Gofmt
         run: test -z "$(gofmt -l pkg cmd)" || { gofmt -l pkg cmd; exit 1; }
 
+      # OpenAPI spec 新鲜度校验：handler 注解改了但没跑 `make openapi` 就会红。
+      # swag CLI 与 go.mod 的 swaggo/swag v1.16.6 版本对齐。
+      - name: Check OpenAPI spec freshness
+        run: |
+          go install github.com/swaggo/swag/cmd/swag@v1.16.6
+          PATH=$PATH:$(go env GOPATH)/bin make openapi
+          diff -q pkg/manager/server/engine/gin/docsapi/swagger.json docs/openapi.json
+          git diff --exit-code docs/openapi.json pkg/manager/server/engine/gin/docsapi/docs.go
+
       # minio/minio 归档镜像已从 Docker Hub/quay 下架（docs/development.md），
       # testcontainers 只认本地 store：用官方 release 二进制（sha256 校验）自建同名镜像。
       # 注意用 Dockerfile 名：docker build 不认 podman 惯用的 Containerfile。

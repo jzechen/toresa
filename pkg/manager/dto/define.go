@@ -119,19 +119,6 @@ type SourceMaterialRsp struct {
 	RefineError       string    `json:"refineError,omitempty"`
 	CollectedAt       time.Time `json:"collectedAt"`
 }
-	SourceURL         string    `json:"sourceURL"`
-	ForeignLandingURL string    `json:"foreignLandingURL"`
-	License           string    `json:"license"`
-	LicenseVersion    string    `json:"licenseVersion"`
-	LicenseURL        string    `json:"licenseURL"`
-	Creator           string    `json:"creator"`
-	CreatorURL        string    `json:"creatorURL"`
-	Attribution       string    `json:"attribution"`
-	Caption           string    `json:"caption,omitempty"`
-	Status            string    `json:"status"`
-	RefineError       string    `json:"refineError,omitempty"`
-	CollectedAt       time.Time `json:"collectedAt"`
-}
 
 // ListSourceMaterialsReq 源素材分页列表查询（素材库页数据源）。
 // 按采集任务/状态/关键词/媒体类型筛选；offset/limit 分页（limit 缺省 50）；
@@ -358,9 +345,9 @@ type GetExportReq struct {
 // ExportRsp 导出包状态（打包异步进行，轮询直到 ready/failed）。
 // DownloadURL 由路由层补全，指向 zip 流端点。
 type ExportRsp struct {
-	ExportID    string `json:"exportID"`
-	Status      string `json:"status"`
-	DownloadURL string `json:"downloadURL"`
+	ExportID    string `json:"exportID" example:"665f1a2b3c4d5e6f70819777"`
+	Status      string `json:"status" example:"ready" enums:"packing,ready,failed"`
+	DownloadURL string `json:"downloadURL" example:"/v1/collector/manager/material/exports/665f1a2b3c4d5e6f70819777/file"`
 }
 
 // ExportFileRsp 导出包 zip 内容（HTTP 层直接写响应体）。

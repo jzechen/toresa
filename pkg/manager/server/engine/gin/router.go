@@ -79,6 +79,10 @@ func (g *Engine) CreateHandler() http.Handler {
 
 	// TODO: add router handle here
 
+	// OpenAPI spec（raw JSON，由 swag 注解生成，`make openapi` 重新生成；
+	// CI 校验未过期）。不提供 Swagger UI。
+	g.GET("/v1/collector/manager/openapi.json", g.openapiSpec)
+
 	// SPA 静态托管（spec #45 / 票 #54）：webRoot 非空时把未匹配路由兜底到
 	// 前端构建产物（静态文件直出 + 入口页回退）；空 = API-only，不注册，
 	// 未匹配路径保持 gin 默认 404，API 行为不受托管开关影响

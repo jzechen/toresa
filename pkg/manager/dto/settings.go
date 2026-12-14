@@ -17,13 +17,13 @@ package dto
 // 密钥掩码字段。GET 只回 apiKeyMasked（*** + 末 4 位）；PUT 用 apiKey 传新值，
 // 传 "" 表示保留旧值；apiKeyMasked 仅出现在响应中，写入时忽略。
 type ProviderProfileSetting struct {
-	Name         string `json:"name" bson:"name"`
-	Type         string `json:"type" bson:"type"`
-	BaseURL      string `json:"baseURL" bson:"baseURL"`
-	APIKey       string `json:"apiKey,omitempty" bson:"apiKey,omitempty"`
-	APIKeyMasked string `json:"apiKeyMasked,omitempty" bson:"-"`
-	Model        string `json:"model" bson:"model"`
-	Adapter      string `json:"adapter" bson:"adapter"`
+	Name         string `json:"name" bson:"name" example:"gen-default"`
+	Type         string `json:"type" bson:"type" example:"image-generation"`
+	BaseURL      string `json:"baseURL" bson:"baseURL" example:"https://api.example.com/v1"`
+	APIKey       string `json:"apiKey,omitempty" bson:"apiKey,omitempty" example:""`
+	APIKeyMasked string `json:"apiKeyMasked,omitempty" bson:"-" example:"***abcd"`
+	Model        string `json:"model" bson:"model" example:"flux-schnell"`
+	Adapter      string `json:"adapter" bson:"adapter" example:"siliconflow"`
 }
 
 // ScreeningSetting 初筛参数：config.ScreeningConfig 的 settings/API 形状。
@@ -45,10 +45,10 @@ type GenerationSettings struct {
 // AgentEndpointSetting agent 模型端点：config.AgentEndpoint 的语义 +
 // 密钥掩码字段（语义同 ProviderProfileSetting）。
 type AgentEndpointSetting struct {
-	BaseURL      string `json:"baseURL" bson:"baseURL"`
-	APIKey       string `json:"apiKey,omitempty" bson:"apiKey,omitempty"`
-	APIKeyMasked string `json:"apiKeyMasked,omitempty" bson:"-"`
-	Model        string `json:"model" bson:"model"`
+	BaseURL      string `json:"baseURL" bson:"baseURL" example:"https://api.example.com/v1"`
+	APIKey       string `json:"apiKey,omitempty" bson:"apiKey,omitempty" example:""`
+	APIKeyMasked string `json:"apiKeyMasked,omitempty" bson:"-" example:"***abcd"`
+	Model        string `json:"model" bson:"model" example:"qwen-max"`
 }
 
 // AgentSettings agent 配置节（settings 集合 `_id: "agent"`，spec §8）：

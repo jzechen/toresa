@@ -1,0 +1,2727 @@
+{
+    "swagger": "2.0",
+    "info": {
+        "description": "toresa 素材采集/改造/终审/导出与 agent 会话的 manager HTTP API。\n统一 JSON 响应信封：{\"code\":0,\"msg\":\"Success\",\"data\":...,\"module\":\"...\"}；\n业务错误经 ErrorHandler 映射为 4xx/5xx JSON（code 为 errcode 枚举值）。\n素材域（material）业务端匿名；管理端（admin）挂 JWT 鉴权（ADR-0006）；\nagent 域业务端匿名，发送消息与确认卡为 POST SSE 流（text/event-stream）。",
+        "title": "toresa manager API",
+        "contact": {},
+        "version": "1.0"
+    },
+    "basePath": "/",
+    "paths": {
+        "/v1/collector/manager/admin/auth/login": {
+            "post": {
+                "description": "单管理员账号密码校验，成功后签发 HS256 JWT（Bearer）与过期时间。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "管理端登录",
+                "parameters": [
+                    {
+                        "description": "管理员账号密码",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AdminLoginReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "签发 JWT，data 含 token 与 expiresAt",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AdminLoginRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "401": {
+                        "description": "账号或密码错误",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/admin/ping": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "JWT 门禁链路自检端点，成功即代表 Bearer 凭证有效。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "管理端连通性探测",
+                "responses": {
+                    "200": {
+                        "description": "pong",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.NullRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "缺失/无效/过期 JWT",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/admin/settings/agent": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "读取 agent 配置节：主备模型端点与护栏上限；apiKey 只回掩码（*** + 末 4 位）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "查看 agent 配置",
+                "responses": {
+                    "200": {
+                        "description": "agent 配置，apiKey 为掩码",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AgentSettings"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "缺失/无效/过期 JWT",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "写入 agent 配置节并热生效；apiKey 传 \"\" 表示保留旧值；maxToolRounds/maxRefineSources 传 ≤0 保留现值。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "保存 agent 配置",
+                "parameters": [
+                    {
+                        "description": "agent 配置（apiKey/maxToolRounds/maxRefineSources 可省略表示保留现值）",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AgentSettings"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "保存并热生效",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ApplySettingsRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "401": {
+                        "description": "缺失/无效/过期 JWT",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/admin/settings/generation": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "读取 generation 配置节：Profile 列表与初筛参数；apiKey 只回掩码（*** + 末 4 位）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "查看生成配置",
+                "responses": {
+                    "200": {
+                        "description": "生成配置，apiKey 为掩码",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.GenerationSettings"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "缺失/无效/过期 JWT",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "写入 generation 配置节并热生效；apiKey 传 \"\" 表示保留旧值，apiKeyMasked 写入时忽略。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "保存生成配置",
+                "parameters": [
+                    {
+                        "description": "生成配置（apiKey 可省略表示保留旧值）",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.GenerationSettings"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "保存并热生效",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ApplySettingsRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "401": {
+                        "description": "缺失/无效/过期 JWT",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/agent/chats": {
+            "get": {
+                "description": "分页列出 agent 会话摘要（按更新时间倒序）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "agent"
+                ],
+                "summary": "会话列表",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "default": 0,
+                        "description": "跳过条数",
+                        "name": "offset",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "default": 20,
+                        "description": "单页条数（默认 20，上限 100）",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "会话列表",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ListChatsRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "新建一个 agent 会话（业务端匿名，会话不挂用户身份）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "agent"
+                ],
+                "summary": "创建 agent 会话",
+                "responses": {
+                    "200": {
+                        "description": "新会话 ID",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.CreateChatRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/agent/chats/{chatID}/confirms": {
+            "post": {
+                "description": "对 pending_confirm 帧的写工具确认卡做出裁决：confirm（执行写工具并续跑）或 cancel（收尾不执行）。\n响应为 SSE 流（Content-Type: text/event-stream），帧格式与载荷同 POST /agent/chats/{chatID}/messages（见 dto.AgentEvent）。\n确认卡不存在/已处理/过期（10 分钟有效）为流开始前失败，走统一 JSON 错误壳。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "text/event-stream"
+                ],
+                "tags": [
+                    "agent"
+                ],
+                "summary": "确认卡裁决（POST SSE 流）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "会话 ID（24 位 ObjectID hex）",
+                        "name": "chatID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "确认卡 ID 与裁决动作（confirm | cancel）",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ConfirmAgentReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "SSE 流（format: text/event-stream），帧类型 delta/pending_confirm/done/error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "确认卡已过期（errcode.ConfirmExpired，经 ErrorHandler 归为 400）",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/agent/chats/{chatID}/messages": {
+            "get": {
+                "description": "按会话 ID 拉取全部消息历史（user/assistant，按时间正序）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "agent"
+                ],
+                "summary": "会话消息历史",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "会话 ID（24 位 ObjectID hex）",
+                        "name": "chatID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "消息历史",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ChatMessagesRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "会话不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "用户消息触发 agent 推理，响应为 SSE 流（Content-Type: text/event-stream，前端以 fetch 流式读取，不能用 EventSource）。\n帧格式 `event: \u003ctype\u003e\\ndata: \u003cjson\u003e\\n\\n`，载荷见 dto.AgentEvent：\ndelta → {text}；pending_confirm → {confirmID, tool, args, summary}（写工具确认卡，10 分钟有效）；\ndone → {actions, messageID}；error → {code, msg}。流开始前的失败（会话不存在等）走统一 JSON 错误壳。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "text/event-stream"
+                ],
+                "tags": [
+                    "agent"
+                ],
+                "summary": "发送消息（POST SSE 流）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "会话 ID（24 位 ObjectID hex）",
+                        "name": "chatID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "消息正文与勾选素材（可省）",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.SendAgentMessageReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "SSE 流（format: text/event-stream），帧类型 delta/pending_confirm/done/error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败或流开始前失败（统一 JSON 错误壳）",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/assets": {
+            "get": {
+                "description": "已上架素材分页列表：keyword 对 prompt（变体）与 title（源素材）模糊匹配；license 为多值逗号分隔；sortBy/order 控制排序（默认 createdAt 降序）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "浏览已上架素材",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "单页条数（1~200）",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "default": 0,
+                        "description": "跳过条数",
+                        "name": "offset",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "关键词模糊匹配（prompt 与 title）",
+                        "name": "keyword",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "媒体类型筛选",
+                        "name": "mediaType",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "许可证筛选（多值逗号分隔）",
+                        "name": "license",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "default": "createdAt",
+                        "description": "排序字段：createdAt / score",
+                        "name": "sortBy",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "default": "desc",
+                        "description": "排序方向：asc / desc",
+                        "name": "order",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "已上架素材列表（含 fileURL/downloadURL 与许可证、署名信息）",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.BrowseAssetsRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/assets/{assetID}/decision": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "对素材做出终审裁决：publish（通过 → 上架）或 reject（淘汰）。同时接受 JSON 与表单编码。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "终审裁决",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "素材 ID",
+                        "name": "assetID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "裁决结果（decision: publish | reject）",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.DecideAssetReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "裁决已生效",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.NullRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "401": {
+                        "description": "缺失/无效/过期 JWT",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "素材不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "409": {
+                        "description": "与当前状态冲突（如已裁决）",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/assets/{assetID}/download": {
+            "get": {
+                "description": "文件本体以附件下载（Content-Disposition），许可证与署名元数据写入 X-License / X-Creator / X-Attribution 等响应头（履行署名义务，ADR-0001）。",
+                "produces": [
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "下载已上架素材",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "素材 ID",
+                        "name": "assetID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "文件本体（attachment，含许可证/署名响应头）",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "素材不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/assets/{assetID}/file": {
+            "get": {
+                "description": "返回素材文件本体（审核页图片预览），Content-Type 与素材媒体类型一致。",
+                "produces": [
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "获取素材文件",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "素材 ID",
+                        "name": "assetID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "文件本体（Content-Type 按素材类型）",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "素材不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/collections": {
+            "post": {
+                "description": "按关键词发起 Openverse 采集任务（异步执行）；页数上限 12（Openverse 单 query 最多可见约 12 页结果）。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "创建采集任务",
+                "parameters": [
+                    {
+                        "description": "关键词、页数与许可范围",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.CreateCollectTaskReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "任务 ID，进度经 GET /collections/{taskID} 轮询",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.CreateCollectTaskRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/collections/{taskID}": {
+            "get": {
+                "description": "按任务 ID 查询采集任务进度（页数、命中数、入库数等）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "查询采集任务进度",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "采集任务 ID",
+                        "name": "taskID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "任务进度",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.CollectTaskRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "任务不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/exports": {
+            "post": {
+                "description": "对勾选的已上架素材发起异步打包导出；单包上限 500 条且 1 GiB。返回导出包 ID，状态经轮询端点查询。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "发起批量导出",
+                "parameters": [
+                    {
+                        "description": "勾选的已上架素材 ID 列表（≤500）",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.CreateExportReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "导出包 ID",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.CreateExportRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败（条数超限等）",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "409": {
+                        "description": "与当前状态冲突",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/exports/{exportID}": {
+            "get": {
+                "description": "轮询导出包打包状态（异步打包，直到 ready/failed）；ready 后 downloadURL 指向 zip 流端点。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "查询导出包状态",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "导出包 ID",
+                        "name": "exportID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "导出包状态与下载地址",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ExportRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "导出包不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/exports/{exportID}/file": {
+            "get": {
+                "description": "下载导出包 zip（素材文件 + metadata.json 清单），以附件形式返回。",
+                "produces": [
+                    "application/zip"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "下载导出包",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "导出包 ID",
+                        "name": "exportID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "zip 文件（attachment）",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "导出包不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "409": {
+                        "description": "导出包尚未打包完成",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/refinements": {
+            "post": {
+                "description": "对一批源素材触发 Caption 与图像再生成（ADR-0003，异步执行）；变体数 4~8，全部变体直接进入待审。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "触发改造（Caption → 再生成）",
+                "parameters": [
+                    {
+                        "description": "源素材 ID 批次与 Caption/生成 Profile",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.TriggerRefinementReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "改造任务 ID，进度经 GET /refinements/{taskID} 轮询",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.TriggerRefinementRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/refinements/{taskID}": {
+            "get": {
+                "description": "按任务 ID 查询改造任务进度（各阶段计数、成功/失败数）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "查询改造任务进度",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "改造任务 ID",
+                        "name": "taskID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "任务进度",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.RefinementRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "任务不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/review-queue": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "待审素材列表（管理端 JWT 端点，shop 终审页数据源）：素材与源素材、Caption、生成参数对照。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "终审队列",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "单页条数（1~200）",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "待审队列",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ReviewQueueRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "401": {
+                        "description": "缺失/无效/过期 JWT",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/sources": {
+            "get": {
+                "description": "按采集任务/状态/关键词/媒体类型筛选源素材；offset/limit 分页（limit 缺省 50），order 控制按采集时间升/降序（缺省 desc）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "源素材分页列表",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "按采集任务 ID 筛选",
+                        "name": "taskID",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "default": "collected",
+                        "description": "按状态筛选：collected / refining / pending_review",
+                        "name": "status",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "关键词模糊匹配",
+                        "name": "keyword",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "媒体类型筛选",
+                        "name": "mediaType",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "default": 0,
+                        "description": "跳过条数",
+                        "name": "offset",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "default": 50,
+                        "description": "单页条数（1~200，缺省 50）",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "default": "desc",
+                        "description": "按采集时间排序：asc / desc",
+                        "name": "order",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "源素材列表（thumbnailURL 指向 file 端点）",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ListSourceMaterialsRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/sources/{sourceID}": {
+            "get": {
+                "description": "按 ID 查询源素材详情（含 Caption 与改造状态、许可证与署名信息）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "查询单条源素材",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "源素材 ID",
+                        "name": "sourceID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "源素材详情",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.SourceMaterialRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "源素材不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/sources/{sourceID}/file": {
+            "get": {
+                "description": "返回源素材文件本体（缩略图/原图代理），Content-Type 与素材媒体类型一致，供列表 \u003cimg\u003e 直引。",
+                "produces": [
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "获取源素材文件",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "源素材 ID",
+                        "name": "sourceID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "文件本体（Content-Type 按素材类型）",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "源素材不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/sources/{sourceID}/variants": {
+            "get": {
+                "description": "列出某源素材产出的全部变体（含完整生成参数与初筛结果，含被拒变体）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "查询源素材的全部变体",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "源素材 ID",
+                        "name": "sourceID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "变体列表",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ListVariantsRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "源素材不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/trace/{sourceID}": {
+            "get": {
+                "description": "单请求聚合 源素材 → 采集任务 → 改造任务 → 全部变体（含被拒）的完整链路（spec §7.4，素材库详情页数据源）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "源素材全过程详情聚合",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "源素材 ID",
+                        "name": "sourceID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "全过程详情（任务缺失时对应字段为 null）",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.MaterialTraceRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "源素材不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/sina/login": {
+            "post": {
+                "description": "业务端账号密码登录，签发会话凭证。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "新浪登录（旧入口）",
+                "parameters": [
+                    {
+                        "description": "账号密码",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.LoginReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "登录成功（data 为空载荷）",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.NullRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "500": {
+                        "description": "参数校验失败（该端点校验错误以 500 返回）",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "definitions": {
+        "github_com_jzechen_toresa_pkg_manager_dto.AdminLoginReq": {
+            "type": "object",
+            "required": [
+                "password",
+                "username"
+            ],
+            "properties": {
+                "password": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "example": "secret"
+                },
+                "username": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "example": "admin"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.AdminLoginRsp": {
+            "type": "object",
+            "properties": {
+                "expiresAt": {
+                    "type": "string"
+                },
+                "token": {
+                    "type": "string",
+                    "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.AgentChatMessage": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string",
+                    "example": "帮我找一张可商用的日落照片"
+                },
+                "createdAt": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819666"
+                },
+                "role": {
+                    "type": "string",
+                    "enum": [
+                        "user",
+                        "assistant"
+                    ],
+                    "example": "user"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.AgentChatSummary": {
+            "type": "object",
+            "properties": {
+                "chatID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819555"
+                },
+                "summary": {
+                    "type": "string",
+                    "example": "找一张可商用的日落照片"
+                },
+                "updatedAt": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.AgentEndpointSetting": {
+            "type": "object",
+            "properties": {
+                "apiKey": {
+                    "type": "string",
+                    "example": ""
+                },
+                "apiKeyMasked": {
+                    "type": "string",
+                    "example": "***abcd"
+                },
+                "baseURL": {
+                    "type": "string",
+                    "example": "https://api.example.com/v1"
+                },
+                "model": {
+                    "type": "string",
+                    "example": "qwen-max"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.AgentSelection": {
+            "type": "object",
+            "properties": {
+                "assets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AgentSelectionItem"
+                    }
+                },
+                "sources": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AgentSelectionItem"
+                    }
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.AgentSelectionItem": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "prompt": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.AgentSettings": {
+            "type": "object",
+            "properties": {
+                "fallback": {
+                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AgentEndpointSetting"
+                },
+                "maxRefineSources": {
+                    "description": "MaxRefineSources 单轮触发改造批的 sourceIDs 上限；PUT 传 ≤0 保留现值",
+                    "type": "integer"
+                },
+                "maxToolRounds": {
+                    "description": "MaxToolRounds 单次请求 tool-call 循环上限；PUT 传 ≤0 保留现值",
+                    "type": "integer"
+                },
+                "primary": {
+                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AgentEndpointSetting"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ApplySettingsRsp": {
+            "type": "object",
+            "properties": {
+                "applied": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.AssetRsp": {
+            "type": "object",
+            "properties": {
+                "assetID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819999"
+                },
+                "createdAt": {
+                    "type": "string"
+                },
+                "model": {
+                    "type": "string",
+                    "example": "flux-schnell"
+                },
+                "profile": {
+                    "type": "string",
+                    "example": "gen-default"
+                },
+                "prompt": {
+                    "type": "string",
+                    "example": "watercolor painting of a sunset over the bay"
+                },
+                "rejectReason": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "number",
+                    "example": 8.1
+                },
+                "seed": {
+                    "type": "integer",
+                    "example": 42
+                },
+                "sourceID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819293"
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "generated",
+                        "pending_review",
+                        "published",
+                        "rejected"
+                    ],
+                    "example": "generated"
+                },
+                "storageKey": {
+                    "type": "string",
+                    "example": "assets/665f/variant-1.png"
+                },
+                "taskID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819444"
+                },
+                "variantNo": {
+                    "type": "integer",
+                    "example": 1
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.BrowseAssetsRsp": {
+            "type": "object",
+            "properties": {
+                "assets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.PublishedAssetRsp"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ChatMessagesRsp": {
+            "type": "object",
+            "properties": {
+                "messages": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AgentChatMessage"
+                    }
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.CollectTaskRsp": {
+            "type": "object",
+            "properties": {
+                "donePages": {
+                    "type": "integer",
+                    "example": 1
+                },
+                "error": {
+                    "type": "string"
+                },
+                "foundCount": {
+                    "type": "integer",
+                    "example": 120
+                },
+                "keyword": {
+                    "type": "string",
+                    "example": "sunset"
+                },
+                "licenses": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "cc0",
+                        "by"
+                    ]
+                },
+                "pages": {
+                    "type": "integer",
+                    "example": 3
+                },
+                "savedCount": {
+                    "type": "integer",
+                    "example": 96
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "running",
+                        "succeeded",
+                        "failed"
+                    ],
+                    "example": "running"
+                },
+                "taskID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819293"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ConfirmAgentReq": {
+            "type": "object",
+            "required": [
+                "action",
+                "confirmID"
+            ],
+            "properties": {
+                "action": {
+                    "description": "Action confirm（执行写工具并续跑）| cancel（收尾不执行）",
+                    "type": "string",
+                    "enum": [
+                        "confirm",
+                        "cancel"
+                    ],
+                    "example": "confirm"
+                },
+                "chatID": {
+                    "description": "ChatID URI 参数（24 位 ObjectID hex），由 gin 层从路径注入，不属于请求体字段",
+                    "type": "string"
+                },
+                "confirmID": {
+                    "description": "ConfirmID 待确认卡 ID",
+                    "type": "string",
+                    "maxLength": 64,
+                    "example": "665f1a2b3c4d5e6f70819777"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.CreateChatRsp": {
+            "type": "object",
+            "properties": {
+                "chatID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819555"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.CreateCollectTaskReq": {
+            "type": "object",
+            "required": [
+                "keyword",
+                "licenses",
+                "pages"
+            ],
+            "properties": {
+                "keyword": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "example": "sunset"
+                },
+                "licenses": {
+                    "type": "array",
+                    "maxItems": 16,
+                    "minItems": 1,
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "cc0",
+                        "by"
+                    ]
+                },
+                "pages": {
+                    "type": "integer",
+                    "maximum": 12,
+                    "minimum": 1,
+                    "example": 3
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.CreateCollectTaskRsp": {
+            "type": "object",
+            "properties": {
+                "taskID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819293"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.CreateExportReq": {
+            "type": "object",
+            "required": [
+                "assetIDs"
+            ],
+            "properties": {
+                "assetIDs": {
+                    "type": "array",
+                    "maxItems": 500,
+                    "minItems": 1,
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "665f1a2b3c4d5e6f70819999",
+                        "665f1a2b3c4d5e6f70819998"
+                    ]
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.CreateExportRsp": {
+            "type": "object",
+            "properties": {
+                "exportID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819777"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.DecideAssetReq": {
+            "type": "object",
+            "required": [
+                "assetID",
+                "decision"
+            ],
+            "properties": {
+                "assetID": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "example": "665f1a2b3c4d5e6f70819999"
+                },
+                "decision": {
+                    "type": "string",
+                    "enum": [
+                        "publish",
+                        "reject"
+                    ],
+                    "example": "publish"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ExportRsp": {
+            "type": "object",
+            "properties": {
+                "downloadURL": {
+                    "type": "string",
+                    "example": "/v1/collector/manager/material/exports/665f1a2b3c4d5e6f70819777/file"
+                },
+                "exportID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819777"
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "packing",
+                        "ready",
+                        "failed"
+                    ],
+                    "example": "ready"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.GenerationSettings": {
+            "type": "object",
+            "properties": {
+                "profiles": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ProviderProfileSetting"
+                    }
+                },
+                "screening": {
+                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ScreeningSetting"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ListChatsRsp": {
+            "type": "object",
+            "properties": {
+                "chats": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AgentChatSummary"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ListSourceMaterialsRsp": {
+            "type": "object",
+            "properties": {
+                "sources": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.SourceMaterialListRsp"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ListVariantsRsp": {
+            "type": "object",
+            "properties": {
+                "assets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AssetRsp"
+                    }
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.LoginReq": {
+            "type": "object",
+            "required": [
+                "password",
+                "userID"
+            ],
+            "properties": {
+                "password": {
+                    "type": "string",
+                    "maxLength": 32,
+                    "example": "secret"
+                },
+                "userID": {
+                    "type": "string",
+                    "maxLength": 32,
+                    "example": "admin"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.MaterialTraceRsp": {
+            "type": "object",
+            "properties": {
+                "assets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AssetRsp"
+                    }
+                },
+                "collect": {
+                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.CollectTaskRsp"
+                },
+                "refinements": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.RefinementRsp"
+                    }
+                },
+                "source": {
+                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.SourceMaterialRsp"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.NullRsp": {
+            "type": "object"
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ProviderProfileSetting": {
+            "type": "object",
+            "properties": {
+                "adapter": {
+                    "type": "string",
+                    "example": "siliconflow"
+                },
+                "apiKey": {
+                    "type": "string",
+                    "example": ""
+                },
+                "apiKeyMasked": {
+                    "type": "string",
+                    "example": "***abcd"
+                },
+                "baseURL": {
+                    "type": "string",
+                    "example": "https://api.example.com/v1"
+                },
+                "model": {
+                    "type": "string",
+                    "example": "flux-schnell"
+                },
+                "name": {
+                    "type": "string",
+                    "example": "gen-default"
+                },
+                "type": {
+                    "type": "string",
+                    "example": "image-generation"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.PublishedAssetRsp": {
+            "type": "object",
+            "properties": {
+                "assetID": {
+                    "type": "string"
+                },
+                "attribution": {
+                    "type": "string"
+                },
+                "caption": {
+                    "description": "Caption 来自源素材（改造阶段生成，ADR-0003），详情页与署名信息一并展示",
+                    "type": "string"
+                },
+                "createdAt": {
+                    "type": "string"
+                },
+                "creator": {
+                    "type": "string"
+                },
+                "creatorURL": {
+                    "type": "string"
+                },
+                "downloadURL": {
+                    "type": "string"
+                },
+                "fileURL": {
+                    "type": "string"
+                },
+                "foreignLandingURL": {
+                    "type": "string"
+                },
+                "license": {
+                    "description": "许可证与署名（来自源素材）",
+                    "type": "string"
+                },
+                "licenseURL": {
+                    "type": "string"
+                },
+                "licenseVersion": {
+                    "type": "string"
+                },
+                "mediaType": {
+                    "type": "string"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "profile": {
+                    "type": "string"
+                },
+                "prompt": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "number"
+                },
+                "seed": {
+                    "type": "integer"
+                },
+                "sourceID": {
+                    "type": "string"
+                },
+                "sourceURL": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "variantNo": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.RefinementRsp": {
+            "type": "object",
+            "properties": {
+                "captionProfile": {
+                    "type": "string",
+                    "example": "caption-default"
+                },
+                "doneCount": {
+                    "type": "integer",
+                    "example": 2
+                },
+                "error": {
+                    "type": "string"
+                },
+                "failedCount": {
+                    "type": "integer",
+                    "example": 0
+                },
+                "generateProfile": {
+                    "type": "string",
+                    "example": "gen-default"
+                },
+                "sourceIDs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "665f1a2b3c4d5e6f70819293"
+                    ]
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "running",
+                        "succeeded",
+                        "failed"
+                    ],
+                    "example": "running"
+                },
+                "succeededCount": {
+                    "type": "integer",
+                    "example": 2
+                },
+                "taskID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819293"
+                },
+                "total": {
+                    "type": "integer",
+                    "example": 4
+                },
+                "variantCount": {
+                    "type": "integer",
+                    "example": 4
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ReviewItemRsp": {
+            "type": "object",
+            "properties": {
+                "assetID": {
+                    "type": "string"
+                },
+                "attribution": {
+                    "type": "string"
+                },
+                "caption": {
+                    "description": "源素材对照（署名义务信息一并展示）",
+                    "type": "string"
+                },
+                "createdAt": {
+                    "type": "string"
+                },
+                "foreignLandingURL": {
+                    "type": "string"
+                },
+                "mediaType": {
+                    "type": "string"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "profile": {
+                    "type": "string"
+                },
+                "prompt": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "number"
+                },
+                "seed": {
+                    "type": "integer"
+                },
+                "sourceCreator": {
+                    "type": "string"
+                },
+                "sourceID": {
+                    "type": "string"
+                },
+                "sourceLicense": {
+                    "type": "string"
+                },
+                "sourceTitle": {
+                    "type": "string"
+                },
+                "sourceURL": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "variantNo": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ReviewQueueRsp": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ReviewItemRsp"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ScreeningSetting": {
+            "type": "object",
+            "properties": {
+                "aestheticThreshold": {
+                    "description": "AestheticThreshold 美学阈值，0 表示不按分淘汰",
+                    "type": "number"
+                },
+                "dedupDistance": {
+                    "description": "DedupDistance 感知指纹判重距离",
+                    "type": "integer"
+                },
+                "profile": {
+                    "description": "Profile score 类 profile 名；空表示初筛关闭",
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.SendAgentMessageReq": {
+            "type": "object",
+            "required": [
+                "content"
+            ],
+            "properties": {
+                "chatID": {
+                    "description": "ChatID URI 参数（24 位 ObjectID hex），由 gin 层从路径注入，不属于请求体字段",
+                    "type": "string"
+                },
+                "content": {
+                    "description": "Content 用户消息正文",
+                    "type": "string",
+                    "maxLength": 8000,
+                    "example": "帮我找一张可商用的日落照片"
+                },
+                "selection": {
+                    "description": "Selection 勾选素材（可省）",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AgentSelection"
+                        }
+                    ]
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.SourceMaterialListRsp": {
+            "type": "object",
+            "properties": {
+                "collectedAt": {
+                    "type": "string"
+                },
+                "creator": {
+                    "type": "string"
+                },
+                "keyword": {
+                    "type": "string"
+                },
+                "license": {
+                    "type": "string"
+                },
+                "mediaType": {
+                    "type": "string"
+                },
+                "refineError": {
+                    "type": "string"
+                },
+                "sourceID": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "taskID": {
+                    "type": "string"
+                },
+                "thumbnailURL": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.SourceMaterialRsp": {
+            "type": "object",
+            "properties": {
+                "attribution": {
+                    "type": "string",
+                    "example": "Sunset over the bay by Jane Doe, CC0"
+                },
+                "caption": {
+                    "type": "string"
+                },
+                "collectedAt": {
+                    "type": "string"
+                },
+                "creator": {
+                    "type": "string",
+                    "example": "Jane Doe"
+                },
+                "creatorURL": {
+                    "type": "string",
+                    "example": "https://example.org/~jane"
+                },
+                "foreignLandingURL": {
+                    "type": "string",
+                    "example": "https://example.org/photos/sunset"
+                },
+                "license": {
+                    "type": "string",
+                    "example": "cc0"
+                },
+                "licenseURL": {
+                    "type": "string",
+                    "example": "https://creativecommons.org/publicdomain/zero/1.0/"
+                },
+                "licenseVersion": {
+                    "type": "string",
+                    "example": "1.0"
+                },
+                "mediaType": {
+                    "type": "string",
+                    "example": "image"
+                },
+                "refineError": {
+                    "type": "string"
+                },
+                "sourceID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819293"
+                },
+                "sourceURL": {
+                    "type": "string",
+                    "example": "https://example.org/images/sunset.jpg"
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "collected",
+                        "refining",
+                        "pending_review"
+                    ],
+                    "example": "collected"
+                },
+                "title": {
+                    "type": "string",
+                    "example": "Sunset over the bay"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.TriggerRefinementReq": {
+            "type": "object",
+            "required": [
+                "captionProfile",
+                "generateProfile",
+                "sourceIDs",
+                "variantCount"
+            ],
+            "properties": {
+                "captionProfile": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "example": "caption-default"
+                },
+                "generateProfile": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "example": "gen-default"
+                },
+                "sourceIDs": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "minItems": 1,
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "665f1a2b3c4d5e6f70819293"
+                    ]
+                },
+                "variantCount": {
+                    "type": "integer",
+                    "maximum": 8,
+                    "minimum": 4,
+                    "example": 4
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.TriggerRefinementRsp": {
+            "type": "object",
+            "properties": {
+                "taskID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819293"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "description": "Code 0 表示成功；错误响应为 HTTP 状态码（校验失败）或 errcode 枚举值",
+                    "type": "integer",
+                    "example": 0
+                },
+                "data": {
+                    "description": "Data 业务载荷（各端点 @Success 注解的 wrap 目标）"
+                },
+                "module": {
+                    "description": "Module 端点标识（如 \"material/createCollectTask\"），便于定位",
+                    "type": "string",
+                    "example": "material/createCollectTask"
+                },
+                "msg": {
+                    "description": "Msg 成功为语言包 \"success\" 键文案；错误为语言包按 errcode 翻译的说明（ADR-0009）",
+                    "type": "string",
+                    "example": "Success"
+                }
+            }
+        }
+    },
+    "securityDefinitions": {
+        "BearerAuth": {
+            "description": "管理端 JWT 鉴权（ADR-0006）：请求头 `Authorization: Bearer \u003cjwt\u003e`，\n由 POST /v1/collector/manager/admin/auth/login 签发（HS256）。",
+            "type": "apiKey",
+            "name": "Authorization",
+            "in": "header"
+        }
+    }
+}
