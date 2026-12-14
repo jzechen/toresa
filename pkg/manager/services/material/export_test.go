@@ -47,7 +47,7 @@ func postExport(t *testing.T, h http.Handler, assetIDs []string) (int, map[strin
 	h.ServeHTTP(rec, req)
 
 	var envelope struct {
-		Code int                 `json:"code"`
+		Code int                    `json:"code"`
 		Data map[string]interface{} `json:"data"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &envelope)

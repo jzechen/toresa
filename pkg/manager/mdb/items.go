@@ -148,7 +148,7 @@ type CollectTask struct {
 // 素材文件与 zip 产物都在 MinIO，这里只存任务状态与产物指针（ADR-0004）。
 type Export struct {
 	Id_       string    `bson:"_id"`
-	AssetIDs  []string  `bson:"asset_ids"`   // 本次导出的素材（已上架）
+	AssetIDs  []string  `bson:"asset_ids"` // 本次导出的素材（已上架）
 	Status    string    `bson:"status"`
 	ObjectKey string    `bson:"object_key,omitempty"` // zip 产物的 MinIO key（ready 后有效）
 	SizeBytes int64     `bson:"size_bytes"`           // zip 字节数（ready 后有效）

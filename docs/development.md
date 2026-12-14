@@ -15,7 +15,9 @@ docker compose up -d   # MongoDB(27017) + MinIO(9000/9001)，自动创建 toresa
 
 ## 跑集成测试
 
-MVP 集成测试（`pkg/manager/services/material` 等）基于 testcontainers，需要 Docker：
+MVP 集成测试（`pkg/manager/services/material` 等）基于 testcontainers，需要 Docker。**统一入口是 `make test`**——自动探测 Colima 环境并带上所需变量与 `-p 1`，与 CI 同一套检查（`make fmt` = gofmt 检查，`make test-web` = 前端构建）。
+
+手动等价命令（Windows/Podman 等无 make 环境用这个）：
 
 ```bash
 # Docker 走 Colima 的机器（如作者本机）需要显式指定 socket：
@@ -68,4 +70,4 @@ go test -p 1 ./...
 
 ## CI
 
-`.github/workflows/ci.yml`：`go build ./...` + `go vet ./...` + `go test -p 1 ./...`（testcontainers 用 runner 自带 Docker）。推送与 PR 均触发。
+`.github/workflows/ci.yml`：`go build ./...` + `go vet ./...` + gofmt 检查 + `go test -p 1 ./...`（testcontainers 用 runner 自带 Docker），另有独立 `web-build` job（`npm ci && npm run build`）。本地等价入口：`make test` / `make fmt` / `make test-web`。推送与 PR 均触发。

@@ -28,6 +28,9 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Gofmt
+        run: test -z "$(gofmt -l pkg cmd)" || { gofmt -l pkg cmd; exit 1; }
+
       # minio/minio 归档镜像已从 Docker Hub/quay 下架（docs/development.md），
       # testcontainers 只认本地 store：用官方 release 二进制（sha256 校验）自建同名镜像。
       # 注意用 Dockerfile 名：docker build 不认 podman 惯用的 Containerfile。
@@ -45,3 +48,20 @@ jobs:
       # 对应环境变量时自动跳过（见各 TestMain/测试内 guard）。
       - name: Test
         run: go test -p 1 -timeout 20m ./...
+
+  # web/ SPA（toresa-shop）：类型检查 + 构建是前端唯一自动检查（spec 决定不引入
+  # 前端测试框架），必须进 CI 才算 guardrail。
+  web-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web (tsc --noEmit + vite)
+        working-directory: web
+        run: npm ci && npm run build
