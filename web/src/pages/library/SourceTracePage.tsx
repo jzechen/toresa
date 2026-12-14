@@ -1,12 +1,21 @@
 /**
- * 源素材全过程详情页（票 #34，spec §7.4）：
+ * 源素材全过程详情页（票 #34、#53，spec §7.4）：
  * 素材库列表点开源素材进入，单请求 GET /material/trace/:sourceID 渲染全过程：
  * 源素材信息 → 采集任务 → 各改造任务（含失败与重试）→ 全部变体（含被拒）
  * → 终审裁决状态。被拒变体保留记录但不可通过文件端点访问。
+ * 变体区数据来自变体列表端点 GET /material/sources/:sourceID/variants（票 #53），
+ * 按改造批次（taskID）分组，便于比较一次改造批的多个再生成结果。
  */
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { MaterialTraceRsp, assetFileURL, getMaterialTrace, sourceThumbnailURL } from '../../api/library'
+import {
+  AssetRsp,
+  MaterialTraceRsp,
+  assetFileURL,
+  getMaterialTrace,
+  listVariants,
+  sourceThumbnailURL,
+} from '../../api/library'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -55,6 +64,7 @@ function KV({ label, children }: { label: string; children: React.ReactNode }) {
 export default function SourceTracePage() {
   const { sourceID = '' } = useParams()
   const [trace, setTrace] = useState<MaterialTraceRsp | null>(null)
+  const [variants, setVariants] = useState<AssetRsp[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -63,7 +73,10 @@ export default function SourceTracePage() {
     setLoading(true)
     setError('')
     try {
-      setTrace(await getMaterialTrace(sourceID))
+      // 全过程聚合与变体列表并行拉取（票 #53：变体区数据源为变体列表端点）
+      const [t, v] = await Promise.all([getMaterialTrace(sourceID), listVariants(sourceID)])
+      setTrace(t)
+      setVariants(v.assets)
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载全过程详情失败')
     } finally {
@@ -110,25 +123,47 @@ export default function SourceTracePage() {
           </CardContent>
         </Card>
       )}
-      {trace && <TraceView trace={trace} />}
+      {trace && <TraceView trace={trace} variants={variants} />}
     </div>
   )
 }
 
-function TraceView({ trace }: { trace: MaterialTraceRsp }) {
-  const { collect, refinements, assets } = trace
+function TraceView({ trace, variants }: { trace: MaterialTraceRsp; variants: AssetRsp[] }) {
+  const { collect, refinements } = trace
   return (
     <>
       <SourceCard trace={trace} />
       <CollectCard trace={trace} />
       <RefinementsCard refinements={refinements} />
-      <AssetsCard assets={assets} />
+      <VariantsCard batches={groupByBatch(variants)} refinements={refinements} />
       <p className="mt-3 text-xs text-muted-foreground">
-        全过程共 {refinements.length} 个改造任务 · {assets.length} 个变体
+        全过程共 {refinements.length} 个改造任务 · {variants.length} 个变体
         {collect ? ` · 采集任务 ${collect.taskID}` : ''}
       </p>
     </>
   )
+}
+
+/** 一次改造批产出的全部变体：同一改造任务（taskID）下的变体为一组 */
+interface VariantBatch {
+  taskID: string
+  assets: AssetRsp[]
+}
+
+/** 按改造批次分组，保持变体列表端点的 variantNo 升序与批次首现顺序 */
+function groupByBatch(assets: AssetRsp[]): VariantBatch[] {
+  const batches: VariantBatch[] = []
+  const byTask = new Map<string, VariantBatch>()
+  for (const a of assets) {
+    let batch = byTask.get(a.taskID)
+    if (!batch) {
+      batch = { taskID: a.taskID, assets: [] }
+      byTask.set(a.taskID, batch)
+      batches.push(batch)
+    }
+    batch.assets.push(a)
+  }
+  return batches
 }
 
 /** 源素材信息：缩略图、署名义务（license/attribution）、Caption 与状态 */
@@ -278,24 +313,51 @@ function RefinementsCard({ refinements }: { refinements: MaterialTraceRsp['refin
   )
 }
 
-/** 全部变体（含被拒）：终审裁决状态与生成参数；被拒变体无预览图 */
-function AssetsCard({ assets }: { assets: MaterialTraceRsp['assets'] }) {
+/** 全部变体（含被拒，来自变体列表端点，票 #53）：按改造批次分组展示，
+ * 每批标注该次改造的生成配置，便于比较同一批的多个再生成结果 */
+function VariantsCard({
+  batches,
+  refinements,
+}: {
+  batches: VariantBatch[]
+  refinements: MaterialTraceRsp['refinements']
+}) {
+  const total = batches.reduce((n, b) => n + b.assets.length, 0)
   return (
     <Card className="mb-4" data-testid="trace-assets">
       <CardContent>
-        <h3 className="mb-2 text-base font-semibold">变体（{assets.length}）</h3>
-        {assets.length === 0 && <div className="text-xs text-muted-foreground">尚无变体。</div>}
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
-          {assets.map((a) => (
-            <AssetCard key={a.assetID} asset={a} />
-          ))}
-        </div>
+        <h3 className="mb-2 text-base font-semibold">变体（{total}）</h3>
+        {batches.length === 0 && <div className="text-xs text-muted-foreground">尚无变体。</div>}
+        {batches.map((batch, i) => {
+          // 批次可能找不到对应改造任务记录（历史数据），配置信息缺省不显示
+          const refinement = refinements.find((r) => r.taskID === batch.taskID)
+          return (
+            <div
+              key={batch.taskID}
+              className={`py-2.5 ${i > 0 ? 'border-t' : ''} ${i === 0 ? 'pt-0' : ''}`}
+            >
+              <div className="mb-2 flex items-center gap-2">
+                <b className="text-sm">批次 {batch.taskID}</b>
+                <span className="text-xs text-muted-foreground">
+                  {refinement
+                    ? `Caption: ${refinement.captionProfile} · 生成: ${refinement.generateProfile} · 计划变体数 ${refinement.variantCount}`
+                    : `产出 ${batch.assets.length} 个变体`}
+                </span>
+              </div>
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
+                {batch.assets.map((a) => (
+                  <AssetCard key={a.assetID} asset={a} />
+                ))}
+              </div>
+            </div>
+          )
+        })}
       </CardContent>
     </Card>
   )
 }
 
-function AssetCard({ asset }: { asset: MaterialTraceRsp['assets'][number] }) {
+function AssetCard({ asset }: { asset: AssetRsp }) {
   const label = ASSET_STATUS_LABELS[asset.status] ?? asset.status
   const previewable = asset.status !== 'rejected'
   return (
