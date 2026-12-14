@@ -9,7 +9,6 @@ package gin
 
 import (
 	"io"
-	"net/http"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jzechen/toresa/pkg/manager/dto"
@@ -42,13 +41,13 @@ import (
 func (g *Engine) uploadAudioSource(ctx *gin.Context) {
 	fileHeader, err := ctx.FormFile("file")
 	if err != nil {
-		// 缺 file 字段或 multipart 解析失败：客户端错误
-		response.CheckError(ctx, http.StatusBadRequest, "material/uploadAudioSource", "validate", err)
+		// 缺 file 字段或 multipart 解析失败：客户端错误，统一 400 InvalidArgument
+		ctx.Error(errcode.InvalidArgument)
 		return
 	}
 	f, err := fileHeader.Open()
 	if err != nil {
-		response.CheckError(ctx, http.StatusBadRequest, "material/uploadAudioSource", "validate", err)
+		ctx.Error(errcode.InvalidArgument)
 		return
 	}
 	defer f.Close()
