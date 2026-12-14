@@ -113,6 +113,14 @@ func TestDecodeWavErrors(t *testing.T) {
 	_, err = DecodeWav(eight)
 	require.Error(t, err)
 
+	// 采样率为 0 的畸形 fmt 块：拒绝而非留到 Stats()/指纹层除零 panic
+	zero := wavBytes(t, pcm, 44100, 1, false)
+	for i := 24; i < 28; i++ { // fmt 块 body 的 sample_rate 字段（body 起点 20 + 4）
+		zero[i] = 0
+	}
+	_, err = DecodeWav(zero)
+	require.ErrorContains(t, err, "sample rate")
+
 	_ = good
 }
 

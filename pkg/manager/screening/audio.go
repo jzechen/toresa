@@ -18,8 +18,8 @@ import (
 // 音频规则检测的样本级常量（#84）：规则阈值（时长范围、静音占比、削波占比）
 // 由初筛配置下发，这里的常量只定义"什么算静音/削波"的样本级判定基准。
 const (
-	// silenceThreshold 线性 16bit 采样幅值低于该值视为静音样本（约 -48 dBFS，
-	// 覆盖数字静音与底噪以下的近静音段）。
+	// silenceThreshold 线性 16bit 采样幅值低于该值视为静音样本（256/32768
+	// ≈ -42 dBFS，覆盖数字静音与底噪以下的近静音段）。
 	silenceThreshold = 256
 	// clipThreshold 线性 16bit 采样幅值达到该值视为削波样本（已顶满或接近
 	// 满幅；int16 满幅为 32767）。
@@ -96,6 +96,10 @@ func DecodeWav(data []byte) (*WavAudio, error) {
 	}
 	if channels != 1 && channels != 2 {
 		return nil, fmt.Errorf("unsupported channel count %d", channels)
+	}
+	// 采样率为 0 的畸形 fmt 块：拒绝而非留到 Stats()/指纹层除零 panic
+	if rate <= 0 {
+		return nil, fmt.Errorf("wav sample rate 0")
 	}
 
 	samples, err := decodeSamples(PCM, format, bits)
