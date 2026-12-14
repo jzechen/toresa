@@ -15,7 +15,7 @@ docker compose up -d   # MongoDB(27017) + MinIO(9000/9001)，自动创建 toresa
 
 ## 跑集成测试
 
-MVP 集成测试（`pkg/manager/services/material` 等）基于 testcontainers，需要 Docker。**统一入口是 `make test`**——自动探测 Colima 环境并带上所需变量与 `-p 1`，与 CI 同一套检查（`make fmt` = gofmt 检查，`make test-web` = 前端构建）。
+MVP 集成测试（`pkg/manager/services/material` 等）基于 testcontainers，需要 Docker。**统一入口是 `make test`**——自动探测 Colima 环境并带上所需变量与 `-p 1`（并用目录锁串行化本机并发测试，见 Makefile 注释）；**完整门禁是 `make check`** = `fmt`（gofmt 检查）+ `test` + `test-web`（前端构建）一条命令跑完，推送/合并前用它，勿只跑 `test`。
 
 手动等价命令（Windows/Podman 等无 make 环境用这个）：
 
@@ -56,6 +56,20 @@ go test -p 1 ./...
 
 **新增测试不得硬编码机器特定路径或主机地址**（CODING_STANDARDS.md 规则），用 testcontainers 或上述环境变量开关。
 
+## AI 助手真实端点冒烟
+
+自动化测试用 httptest 假服务驱动 agent 循环（行为平价验收，见 ADR-0008）；真实模型端点的手动冒烟按此清单执行（合并 agent 协议层改动后做一次）：
+
+1. 起依赖与管理进程：`docker compose up -d`，然后 `go run ./cmd/manager`（`cmd/manager/config.yaml` 默认参数即可）
+2. 起前端：开发期 `cd web && npm run dev`（vite dev + CORS 放行）；或 `npm run build` 后把 `config.yaml` 的 `server.webRoot` 指向 `web/dist`，用 manager 同进程托管
+3. 管理端登录 → 设置页：配置 agent 端点与密钥（保存即热生效；端点须 HTTPS，openai-go 仅 loopback 允许明文，见 ADR-0008）
+4. 任意页面唤起右下角 AI 助手抽屉，逐项过：
+   - **读工具直答**：问"查一下来源/浏览素材"类指令——不经确认卡直接执行并流式回复
+   - **写工具确认卡**：让它建采集任务或触发改造批——必须先出确认卡，二次确认后才执行
+   - **流式回复**：回复逐字出现，含工具调用期间的状态提示
+   - **轮数护栏**：复杂多轮指令跑到上限时收到固定收尾文案，而非静默中断
+5. 异常路径（可选）：把主端点地址改错触发失败——未开始流式输出时自动切备用端点；已输出后不再重跑
+
 ## 代码陷阱备忘
 
 - **mongo-driver 全局设置了 `BSONOptions{UseJSONStructTags: true}`**：缺 bson tag 时回退 json tag；但 `mdb/items.go` 的模型一律显式写 bson tag，新模型照做（`_id` 字段命名 `Id_`）
@@ -70,4 +84,4 @@ go test -p 1 ./...
 
 ## CI
 
-`.github/workflows/ci.yml`：`go build ./...` + `go vet ./...` + gofmt 检查 + `go test -p 1 ./...`（testcontainers 用 runner 自带 Docker），另有独立 `web-build` job（`npm ci && npm run build`）。本地等价入口：`make test` / `make fmt` / `make test-web`。推送与 PR 均触发。
+`.github/workflows/ci.yml`：`go build ./...` + `go vet ./...` + gofmt 检查 + `go test -p 1 ./...`（testcontainers 用 runner 自带 Docker），另有独立 `web-build` job（`npm ci && npm run build`）。本地完整等价入口：`make check`（= `fmt` + `test` + `test-web`）。推送与 PR 均触发。

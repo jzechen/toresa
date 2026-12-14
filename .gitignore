@@ -45,3 +45,6 @@ docker-compose.override.yml
 # web 前端（Vite + React）
 web/node_modules/
 web/dist/
+
+# Vite 依赖优化缓存（node_modules 外的临时产物）
+web/.vite/
