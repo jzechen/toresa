@@ -62,6 +62,10 @@ type ServerConfig struct {
 	// CORSOrigins 跨域白名单：为空时不启用 CORS（生产同源托管）；
 	// 开发期配置 vite dev 来源（如 http://localhost:5173）
 	CORSOrigins []string `yaml:"corsOrigins"`
+	// WebRoot 前端构建产物目录（如 web/dist）：非空时 gin 同进程托管前端并
+	// 提供 SPA fallback（深链/刷新不 404，票 #54）；留空 = API-only
+	// （开发期前端由 vite dev server 提供）。目录不存在时启动告警并退回 API-only。
+	WebRoot string `yaml:"webRoot"`
 }
 
 type MongoConfig struct {
@@ -182,6 +186,21 @@ func (conf *CollectorManager) SetDefaultConfig() {
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		conf.Drive.Path = path.Join(utils.ExecPath, conf.Drive.Path)
+	}
+
+	// webRoot（票 #54）：先按工作目录解析相对路径，不存在再退回可执行文件目录
+	// （与 drive.path 同套路）；最终仍不是有效目录（含 ENOTDIR/EACCES 等异常
+	// stat 错误）则告警并退回 API-only——前端托管不可用不应阻塞 manager 启动
+	if conf.Server.WebRoot != "" {
+		info, statErr := os.Stat(conf.Server.WebRoot)
+		if errors.Is(statErr, os.ErrNotExist) {
+			conf.Server.WebRoot = path.Join(utils.ExecPath, conf.Server.WebRoot)
+			info, statErr = os.Stat(conf.Server.WebRoot)
+		}
+		if statErr != nil || !info.IsDir() {
+			klog.Warningf("server.webRoot %q not usable, serving API only: %v", conf.Server.WebRoot, statErr)
+			conf.Server.WebRoot = ""
+		}
 	}
 
 	// admin（ADR-0006）：jwtSecret 留空则启动期随机生成（会话不跨重启），

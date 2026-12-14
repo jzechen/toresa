@@ -16,6 +16,11 @@ import {
 import { EXPORT_COUNT_LIMIT, createExport, pollExportUntilDone } from '../../api/exports'
 import { resolveAPIURL } from '../../api/client'
 import { AgentSelectionItem, setAgentSelection } from '../../state/agentSelection'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 
 /** Openverse 许可代码（与采集页一致） */
 const LICENSE_OPTIONS: Array<{ code: string; label: string }> = [
@@ -30,6 +35,13 @@ const LICENSE_OPTIONS: Array<{ code: string; label: string }> = [
 ]
 
 const PAGE_SIZE = 24
+
+/** 下拉框统一观感（原生 select + token 化边框/圆角，shadcn 暂未引入 Select 组件） */
+const SELECT_CLS =
+  'h-9 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50'
+
+/** 复选框统一观感 */
+const CHECK_CLS = 'size-4 cursor-pointer accent-[var(--primary)]'
 
 export default function PublishedGridPage() {
   const [keywordInput, setKeywordInput] = useState('')
@@ -162,71 +174,99 @@ export default function PublishedGridPage() {
   const assets = rsp?.assets ?? []
 
   return (
-    <div className="page page-wide">
-      <h2>已上架素材</h2>
+    <div className="mx-auto w-full max-w-5xl">
+      <h2 className="mb-4 text-xl font-semibold">已上架素材</h2>
 
-      <div className="card filter-card">
-        <form className="row" onSubmit={submitKeyword}>
-          <input
-            className="keyword-input"
-            value={keywordInput}
-            placeholder="搜索 prompt / 标题…"
-            maxLength={200}
-            onChange={(e) => setKeywordInput(e.target.value)}
-          />
-          <button type="submit" className="pri" disabled={loading}>
-            搜索
-          </button>
-        </form>
-        <div className="row filter-row">
-          <label className="dim small">媒体类型</label>
-          <select value={mediaType} onChange={(e) => setMediaType(e.target.value)}>
-            <option value="">全部</option>
-            <option value="image">图片</option>
-          </select>
-          <label className="dim small">排序</label>
-          <select value={sortBy} onChange={(e) => setSortBy(e.target.value as 'createdAt' | 'score')}>
-            <option value="createdAt">上架时间</option>
-            <option value="score">美学评分</option>
-          </select>
-          <select value={order} onChange={(e) => setOrder(e.target.value as 'asc' | 'desc')}>
-            <option value="desc">降序</option>
-            <option value="asc">升序</option>
-          </select>
-          <span className="spacer" />
-          <span className="dim small">共 {total} 件</span>
-        </div>
-        <div className="row filter-row license-row">
-          <label className="dim small">许可</label>
-          {LICENSE_OPTIONS.map((opt) => (
-            <label key={opt.code} className="license-item">
-              <input type="checkbox" checked={licenses.includes(opt.code)} onChange={() => toggleLicense(opt.code)} />
-              {opt.label}
-            </label>
-          ))}
-        </div>
-      </div>
+      <Card className="mb-4">
+        <CardContent className="flex flex-col gap-2">
+          <form className="flex items-center gap-2" onSubmit={submitKeyword}>
+            <Input
+              className="w-80"
+              value={keywordInput}
+              placeholder="搜索 prompt / 标题…"
+              maxLength={200}
+              onChange={(e) => setKeywordInput(e.target.value)}
+            />
+            <Button type="submit" disabled={loading}>
+              搜索
+            </Button>
+          </form>
+          <div className="flex flex-wrap items-center gap-2">
+            <Label className="text-xs font-normal text-muted-foreground">媒体类型</Label>
+            <select className={SELECT_CLS} value={mediaType} onChange={(e) => setMediaType(e.target.value)}>
+              <option value="">全部</option>
+              <option value="image">图片</option>
+            </select>
+            <Label className="text-xs font-normal text-muted-foreground">排序</Label>
+            <select className={SELECT_CLS} value={sortBy} onChange={(e) => setSortBy(e.target.value as 'createdAt' | 'score')}>
+              <option value="createdAt">上架时间</option>
+              <option value="score">美学评分</option>
+            </select>
+            <select className={SELECT_CLS} value={order} onChange={(e) => setOrder(e.target.value as 'asc' | 'desc')}>
+              <option value="desc">降序</option>
+              <option value="asc">升序</option>
+            </select>
+            <span className="flex-1" />
+            <span className="text-xs text-muted-foreground">共 {total} 件</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <Label className="text-xs font-normal text-muted-foreground">许可</Label>
+            {LICENSE_OPTIONS.map((opt) => (
+              <Label key={opt.code} className="cursor-pointer gap-1.5 text-[13px] font-normal">
+                <input
+                  type="checkbox"
+                  className={CHECK_CLS}
+                  checked={licenses.includes(opt.code)}
+                  onChange={() => toggleLicense(opt.code)}
+                />
+                {opt.label}
+              </Label>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
 
-      {error && <div className="error-text">{error}</div>}
+      {error && (
+        <p className="text-sm text-destructive" role="alert">
+          {error}
+        </p>
+      )}
       {!error && !loading && assets.length === 0 && (
-        <div className="dim pub-empty">暂无已上架素材。可在管理端「终审队列」通过待审素材上架。</div>
+        <p className="my-6 text-muted-foreground">
+          暂无已上架素材。可在管理端「终审队列」通过待审素材上架。
+        </p>
       )}
 
-      <div className="pub-grid" data-testid="published-grid">
+      <div
+        className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-3"
+        data-testid="published-grid"
+      >
         {assets.map((a) => (
-          <div key={a.assetID} className="pub-cell-wrap">
+          <div key={a.assetID} className="relative">
             <input
               type="checkbox"
-              className="pub-check"
+              className={`absolute top-1.5 left-1.5 z-2 ${CHECK_CLS}`}
               aria-label={`选择素材 ${a.assetID}`}
               checked={checked.has(a.assetID)}
               onChange={() => toggleCheck(a.assetID)}
             />
-            <button type="button" className="pub-cell" onClick={() => setSelected(a)} title={a.caption || a.prompt}>
-              <img src={assetFileURL(a.assetID)} alt={a.caption || a.prompt} loading="lazy" />
-              <div className="pub-cell-meta">
-                <span className="dim small">{a.license.toUpperCase()}</span>
-                {typeof a.score === 'number' && <span className="dim small">★ {a.score.toFixed(1)}</span>}
+            <button
+              type="button"
+              className="flex w-full cursor-pointer flex-col overflow-hidden rounded-md border text-left transition-colors hover:border-primary"
+              onClick={() => setSelected(a)}
+              title={a.caption || a.prompt}
+            >
+              <img
+                src={assetFileURL(a.assetID)}
+                alt={a.caption || a.prompt}
+                loading="lazy"
+                className="block aspect-square w-full bg-muted object-cover"
+              />
+              <div className="flex w-full items-center justify-between px-2 py-1">
+                <span className="text-xs text-muted-foreground">{a.license.toUpperCase()}</span>
+                {typeof a.score === 'number' && (
+                  <span className="text-xs text-muted-foreground">★ {a.score.toFixed(1)}</span>
+                )}
               </div>
             </button>
           </div>
@@ -234,42 +274,56 @@ export default function PublishedGridPage() {
       </div>
 
       {checked.size > 0 && (
-        <div className="card row export-bar">
-          <span>
-            已选 {checked.size} 件
-            {checked.size > EXPORT_COUNT_LIMIT && (
-              <span className="error-text">（超出单包 {EXPORT_COUNT_LIMIT} 条上限）</span>
+        <Card className="mt-4">
+          <CardContent className="flex flex-wrap items-center gap-3">
+            <span className="text-sm">
+              已选 {checked.size} 件
+              {checked.size > EXPORT_COUNT_LIMIT && (
+                <span className="text-destructive">（超出单包 {EXPORT_COUNT_LIMIT} 条上限）</span>
+              )}
+            </span>
+            <Button disabled={exporting || checked.size > EXPORT_COUNT_LIMIT} onClick={startExport}>
+              导出选中素材
+            </Button>
+            <Button type="button" variant="outline" onClick={checkAllOnPage} disabled={exporting}>
+              全选本页
+            </Button>
+            <Button type="button" variant="outline" onClick={clearChecked} disabled={exporting}>
+              清除选择
+            </Button>
+            <Button type="button" variant="outline" onClick={sendToAgent} data-testid="send-to-agent">
+              发给 agent
+            </Button>
+            {exportMsg && (
+              <span className={`text-xs ${exportMsgIsError.current ? 'text-destructive' : 'text-muted-foreground'}`}>
+                {exportMsg}
+              </span>
             )}
-          </span>
-          <button className="pri" disabled={exporting || checked.size > EXPORT_COUNT_LIMIT} onClick={startExport}>
-            导出选中素材
-          </button>
-          <button type="button" onClick={checkAllOnPage} disabled={exporting}>
-            全选本页
-          </button>
-          <button type="button" onClick={clearChecked} disabled={exporting}>
-            清除选择
-          </button>
-          <button type="button" onClick={sendToAgent} data-testid="send-to-agent">
-            发给 agent
-          </button>
-          {exportMsg && (
-            <span className={`small ${exportMsgIsError.current ? 'error-text' : 'dim'}`}>{exportMsg}</span>
-          )}
-        </div>
+          </CardContent>
+        </Card>
       )}
 
       {total > PAGE_SIZE && (
-        <div className="row pager">
-          <button disabled={offset === 0 || loading} onClick={() => { const next = Math.max(0, offset - PAGE_SIZE); setOffset(next); load(next) }}>
+        <div className="mt-3 flex items-center justify-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={offset === 0 || loading}
+            onClick={() => { const next = Math.max(0, offset - PAGE_SIZE); setOffset(next); load(next) }}
+          >
             上一页
-          </button>
-          <span className="dim small">
+          </Button>
+          <span className="text-xs text-muted-foreground">
             第 {offset / PAGE_SIZE + 1} 页 / 共 {Math.ceil(total / PAGE_SIZE)} 页
           </span>
-          <button disabled={offset + PAGE_SIZE >= total || loading} onClick={() => { const next = offset + PAGE_SIZE; setOffset(next); load(next) }}>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={offset + PAGE_SIZE >= total || loading}
+            onClick={() => { const next = offset + PAGE_SIZE; setOffset(next); load(next) }}
+          >
             下一页
-          </button>
+          </Button>
         </div>
       )}
 
@@ -278,67 +332,92 @@ export default function PublishedGridPage() {
   )
 }
 
-/** 单张详情：大图 + Caption + 署名 + 生成参数 */
+/** 单张详情：大图 + Caption + 署名 + 生成参数（轻量 modal：遮罩点击关闭，不引 radix-dialog） */
 function AssetDetail({ asset, onClose }: { asset: PublishedAsset; onClose: () => void }) {
   return (
-    <div className="modal-mask" onClick={onClose}>
-      <div className="card pub-detail" onClick={(e) => e.stopPropagation()}>
-        <div className="row">
-          <b>素材详情</b>
-          <span className="tag">{asset.mediaType}</span>
-          <span className="tag">{asset.license.toUpperCase()}{asset.licenseVersion ? ` ${asset.licenseVersion}` : ''}</span>
-          <span className="spacer" />
-          <button onClick={onClose}>关闭</button>
-        </div>
-        <img className="pub-detail-img" src={assetFileURL(asset.assetID)} alt={asset.caption || asset.prompt} />
-        <dl className="pub-kv">
-          {asset.caption && (
-            <>
-              <dt>Caption</dt>
-              <dd>{asset.caption}</dd>
-            </>
-          )}
-          <dt>生成参数</dt>
-          <dd>
-            <span className="tag">{asset.profile}</span> <span className="tag">{asset.model}</span>{' '}
-            <span className="tag">seed {asset.seed}</span>
-            {typeof asset.score === 'number' && <span className="tag">★ {asset.score.toFixed(1)}</span>}
-          </dd>
-          <dt>Prompt</dt>
-          <dd>{asset.prompt}</dd>
-          <dt>署名</dt>
-          <dd>
-            {asset.attribution || asset.creator || '—'}
-            {asset.creatorURL && (
+    <div
+      className="fixed inset-0 z-20 flex items-center justify-center bg-foreground/45 p-4"
+      onClick={onClose}
+    >
+      <Card
+        className="max-h-[88vh] w-[min(720px,92vw)] overflow-auto gap-3 py-4"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <CardContent className="flex flex-col gap-3">
+          <div className="flex items-center gap-2">
+            <b>素材详情</b>
+            <Badge variant="outline">{asset.mediaType}</Badge>
+            <Badge variant="outline">
+              {asset.license.toUpperCase()}
+              {asset.licenseVersion ? ` ${asset.licenseVersion}` : ''}
+            </Badge>
+            <span className="flex-1" />
+            <Button variant="outline" size="sm" onClick={onClose}>
+              关闭
+            </Button>
+          </div>
+          <img
+            className="max-h-[420px] w-full max-w-full rounded-md bg-muted object-contain"
+            src={assetFileURL(asset.assetID)}
+            alt={asset.caption || asset.prompt}
+          />
+          <dl className="text-sm">
+            {asset.caption && (
               <>
-                {' '}
-                <a href={asset.creatorURL} target="_blank" rel="noreferrer">作者主页</a>
+                <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">Caption</dt>
+                <dd className="m-0">{asset.caption}</dd>
               </>
             )}
-          </dd>
-          <dt>来源</dt>
-          <dd>
-            {asset.foreignLandingURL ? (
-              <a href={asset.foreignLandingURL} target="_blank" rel="noreferrer">源站落地页</a>
-            ) : (
-              '—'
-            )}
-            {asset.licenseURL && (
-              <>
-                {' · '}
-                <a href={asset.licenseURL} target="_blank" rel="noreferrer">许可证文本</a>
-              </>
-            )}
-          </dd>
-          <dt>上架时间</dt>
-          <dd>{new Date(asset.createdAt).toLocaleString()}</dd>
-        </dl>
-        <div className="row">
-          <a href={resolveAPIURL(asset.downloadURL)} download>
-            <button className="pri">下载</button>
-          </a>
-        </div>
-      </div>
+            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">生成参数</dt>
+            <dd className="m-0 flex flex-wrap gap-1">
+              <Badge variant="secondary">{asset.profile}</Badge> <Badge variant="secondary">{asset.model}</Badge>{' '}
+              <Badge variant="secondary">seed {asset.seed}</Badge>
+              {typeof asset.score === 'number' && <Badge variant="secondary">★ {asset.score.toFixed(1)}</Badge>}
+            </dd>
+            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">Prompt</dt>
+            <dd className="m-0">{asset.prompt}</dd>
+            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">署名</dt>
+            <dd className="m-0">
+              {asset.attribution || asset.creator || '—'}
+              {asset.creatorURL && (
+                <>
+                  {' '}
+                  <a className="break-all text-primary hover:underline" href={asset.creatorURL} target="_blank" rel="noreferrer">
+                    作者主页
+                  </a>
+                </>
+              )}
+            </dd>
+            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">来源</dt>
+            <dd className="m-0">
+              {asset.foreignLandingURL ? (
+                <a className="break-all text-primary hover:underline" href={asset.foreignLandingURL} target="_blank" rel="noreferrer">
+                  源站落地页
+                </a>
+              ) : (
+                '—'
+              )}
+              {asset.licenseURL && (
+                <>
+                  {' · '}
+                  <a className="break-all text-primary hover:underline" href={asset.licenseURL} target="_blank" rel="noreferrer">
+                    许可证文本
+                  </a>
+                </>
+              )}
+            </dd>
+            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">上架时间</dt>
+            <dd className="m-0">{new Date(asset.createdAt).toLocaleString()}</dd>
+          </dl>
+          <div className="flex items-center gap-2">
+            <Button asChild>
+              <a href={resolveAPIURL(asset.downloadURL)} download>
+                下载
+              </a>
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
     </div>
   )
 }

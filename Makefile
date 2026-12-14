@@ -9,10 +9,27 @@ endif
 endif
 
 # -p 1 必带：并行起多个 testcontainer 会被资源受限的 Docker（如 Colima）OOM kill。
-.PHONY: test test-web fmt
+# 另外用目录锁把本机所有 make test 串行化：多 agent 会话并发跑 Go 测试时容器互相
+# 打挂（Colima 实测抖动）。锁内记录持锁 pid，进程死亡自动清锁。CI 直跑 go test，
+# 不经此处，不受影响。
+TORESA_TEST_LOCK := /tmp/toresa-go-test.lock
+
+.PHONY: test test-web fmt check
+
+# 完整门禁 = fmt + test + test-web，一条命令（推送/合并前用这个，勿只跑 test）
+check: fmt test test-web
 
 test:
-	go test -p 1 -timeout 20m ./...
+	@sh -c 'lock="$(TORESA_TEST_LOCK)"; \
+	  while ! mkdir "$$lock" 2>/dev/null; do \
+	    pid="$$(cat "$$lock/pid" 2>/dev/null || true)"; \
+	    if [ -n "$$pid" ] && ! kill -0 "$$pid" 2>/dev/null; then rm -rf "$$lock"; continue; fi; \
+	    echo "make test: 等待另一个 Go 测试运行（pid $${pid:-?}）释放锁..."; \
+	    sleep 2; \
+	  done; \
+	  echo "$$$$" > "$$lock/pid"; \
+	  trap "rm -rf \"$${lock}\"" EXIT INT TERM; \
+	  go test -p 1 -timeout 20m ./...'
 
 test-web:
 	cd web && npm ci && npm run build

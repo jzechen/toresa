@@ -8,6 +8,10 @@ Go project (`cmd/manager`, `cmd/spider`).
 
 Issues are tracked in GitHub Issues (jzechen/toresa) via the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
+### Pull requests
+
+PR 正文格式（Summary / Evidence / Merge Danger / Closes）与规则: `docs/agents/pr.md`.
+
 ### Triage labels
 
 Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.

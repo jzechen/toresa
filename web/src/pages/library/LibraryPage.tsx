@@ -19,6 +19,11 @@ import {
 } from '../../api/library'
 import { ApiError } from '../../api/client'
 import { AgentSelectionItem, setAgentSelection } from '../../state/agentSelection'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 
 const PAGE_SIZE = 20
 const POLL_INTERVAL_MS = 1000
@@ -50,6 +55,13 @@ const STATUS_LABELS: Record<string, string> = {
   refining: '改造中',
   pending_review: '待审',
 }
+
+/** 下拉框统一观感（原生 select + token 化边框/圆角，shadcn 暂未引入 Select 组件） */
+const SELECT_CLS =
+  'h-9 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50'
+
+/** 复选框统一观感 */
+const CHECK_CLS = 'size-4 cursor-pointer accent-[var(--primary)]'
 
 export default function LibraryPage() {
   const navigate = useNavigate()
@@ -219,118 +231,140 @@ export default function LibraryPage() {
   const curPage = Math.floor(offset / PAGE_SIZE) + 1
 
   return (
-    <div className="page page-wide">
-      <div className="row">
-        <h2>素材库</h2>
-        <span className="spacer" />
-        <Link to="/lib/published" className="dim small">
+    <div className="mx-auto w-full max-w-5xl">
+      <div className="mb-4 flex items-center gap-2">
+        <h2 className="text-xl font-semibold">素材库</h2>
+        <span className="flex-1" />
+        <Link
+          to="/lib/published"
+          className="text-sm text-muted-foreground hover:text-foreground hover:underline"
+        >
           已上架网格 →
         </Link>
       </div>
 
       <FilterCard filters={filters} setFilters={setFilters} onApply={applyFilters} loading={loading} />
 
-      <div className="card refine-bar" data-testid="refine-bar">
-        <div className="row">
-          <span>
+      <Card className="mb-4" data-testid="refine-bar">
+        <CardContent className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm">
             已选 <b data-testid="selected-count">{selected.size}</b> 项
           </span>
-          <button className="small-btn" onClick={toggleSelectAll} disabled={list.sources.length === 0}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={toggleSelectAll}
+            disabled={list.sources.length === 0}
+          >
             全选可改造
-          </button>
-          <span className="spacer" />
-          <label>
+          </Button>
+          <span className="flex-1" />
+          <Label className="whitespace-nowrap text-muted-foreground">
             Caption Profile{' '}
-            <input
-              className="profile-input"
+            <Input
+              className="w-40"
               value={refineParams.captionProfile}
               placeholder="如 vlm-caption"
               onChange={(e) => setRefineParams((p) => ({ ...p, captionProfile: e.target.value }))}
             />
-          </label>
-          <label>
+          </Label>
+          <Label className="whitespace-nowrap text-muted-foreground">
             生成 Profile{' '}
-            <input
-              className="profile-input"
+            <Input
+              className="w-40"
               value={refineParams.generateProfile}
               placeholder="如 image-gen"
               onChange={(e) => setRefineParams((p) => ({ ...p, generateProfile: e.target.value }))}
             />
-          </label>
-          <label>
+          </Label>
+          <Label className="whitespace-nowrap text-muted-foreground">
             变体数{' '}
-            <input
+            <Input
               type="number"
               min={4}
               max={8}
+              className="w-16"
               value={refineParams.variantCount}
-              style={{ width: 64 }}
               onChange={(e) =>
                 setRefineParams((p) => ({ ...p, variantCount: Number(e.target.value) }))
               }
             />
-          </label>
-          <button className="pri" onClick={triggerSelected} disabled={selected.size === 0}>
+          </Label>
+          <Button onClick={triggerSelected} disabled={selected.size === 0}>
             批量改造
-          </button>
-          <button onClick={sendToAgent} disabled={selected.size === 0} data-testid="send-to-agent">
+          </Button>
+          <Button variant="outline" onClick={sendToAgent} disabled={selected.size === 0} data-testid="send-to-agent">
             发给 agent
-          </button>
+          </Button>
         </div>
-        {triggerError && <div className="error-text">{triggerError}</div>}
-        <div className="dim small form-hint-row">
+        {triggerError && (
+          <p className="text-sm text-destructive" role="alert">
+            {triggerError}
+          </p>
+        )}
+        <p className="text-xs text-muted-foreground">
           待审素材不可重复改造；改造失败的素材可勾选后再次触发（同参重发）。
-        </div>
-      </div>
+        </p>
+        </CardContent>
+      </Card>
 
       {task && (
         <RefineProgress task={task} pollError={pollError} onRetryFailed={retryFailed} />
       )}
 
-      <div className="card source-table-card">
-        {loadError && <div className="error-text">{loadError}</div>}
-        <table className="source-table" data-testid="source-table">
-          <thead>
-            <tr>
-              <th />
-              <th>缩略图</th>
-              <th>标题 / 作者</th>
-              <th>状态</th>
-              <th>许可</th>
-              <th>关键词</th>
-            </tr>
-          </thead>
-          <tbody>
-            {list.sources.map((s) => (
-              <SourceRow
-                key={s.sourceID}
-                source={s}
-                picked={selected.has(s.sourceID)}
-                onToggle={() => toggleSelect(s.sourceID)}
-                onOpen={() => navigate(`/lib/trace/${encodeURIComponent(s.sourceID)}`)}
-              />
-            ))}
-            {list.sources.length === 0 && !loading && (
-              <tr>
-                <td colSpan={6} className="dim" style={{ textAlign: 'center', padding: 20 }}>
-                  暂无源素材，先到「采集工作台」创建采集任务。
-                </td>
+      <Card>
+        <CardContent className="flex flex-col gap-3">
+        {loadError && (
+          <p className="text-sm text-destructive" role="alert">
+            {loadError}
+          </p>
+        )}
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm" data-testid="source-table">
+            <thead>
+              <tr className="border-b text-left text-muted-foreground">
+                <th className="px-1.5 py-2 font-medium" />
+                <th className="px-1.5 py-2 font-medium">缩略图</th>
+                <th className="px-1.5 py-2 font-medium">标题 / 作者</th>
+                <th className="px-1.5 py-2 font-medium">状态</th>
+                <th className="px-1.5 py-2 font-medium">许可</th>
+                <th className="px-1.5 py-2 font-medium">关键词</th>
               </tr>
-            )}
-          </tbody>
-        </table>
-        <div className="row pager">
-          <button onClick={() => gotoPage(curPage - 1)} disabled={curPage <= 1 || loading}>
+            </thead>
+            <tbody>
+              {list.sources.map((s) => (
+                <SourceRow
+                  key={s.sourceID}
+                  source={s}
+                  picked={selected.has(s.sourceID)}
+                  onToggle={() => toggleSelect(s.sourceID)}
+                  onOpen={() => navigate(`/lib/trace/${encodeURIComponent(s.sourceID)}`)}
+                />
+              ))}
+              {list.sources.length === 0 && !loading && (
+                <tr>
+                  <td colSpan={6} className="py-6 text-center text-muted-foreground">
+                    暂无源素材，先到「采集工作台」创建采集任务。
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+        <div className="mt-3 flex items-center justify-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => gotoPage(curPage - 1)} disabled={curPage <= 1 || loading}>
             上一页
-          </button>
-          <span className="dim small">
+          </Button>
+          <span className="text-xs text-muted-foreground">
             共 {list.total} 条 · 第 {curPage} / {pageCount} 页
           </span>
-          <button onClick={() => gotoPage(curPage + 1)} disabled={curPage >= pageCount || loading}>
+          <Button variant="outline" size="sm" onClick={() => gotoPage(curPage + 1)} disabled={curPage >= pageCount || loading}>
             下一页
-          </button>
+          </Button>
         </div>
-      </div>
+        </CardContent>
+      </Card>
     </div>
   )
 }
@@ -347,27 +381,31 @@ function FilterCard({
   loading: boolean
 }) {
   return (
-    <div className="card filter-card">
-      <div className="row filter-row">
-        <label>
+    <Card className="mb-4">
+      <CardContent>
+      <div className="flex flex-wrap items-center gap-3">
+        <Label className="whitespace-nowrap text-muted-foreground">
           任务 ID
-          <input
+          <Input
+            className="w-44"
             value={filters.taskID ?? ''}
             placeholder="按采集任务筛选"
             onChange={(e) => setFilters({ ...filters, taskID: e.target.value })}
           />
-        </label>
-        <label>
+        </Label>
+        <Label className="whitespace-nowrap text-muted-foreground">
           关键词
-          <input
+          <Input
+            className="w-44"
             value={filters.keyword ?? ''}
             placeholder="标题 / 采集关键词"
             onChange={(e) => setFilters({ ...filters, keyword: e.target.value })}
           />
-        </label>
-        <label>
+        </Label>
+        <Label className="whitespace-nowrap text-muted-foreground">
           状态
           <select
+            className={SELECT_CLS}
             value={filters.status ?? ''}
             onChange={(e) => setFilters({ ...filters, status: e.target.value })}
           >
@@ -376,32 +414,35 @@ function FilterCard({
             <option value="refining">改造中</option>
             <option value="pending_review">待审</option>
           </select>
-        </label>
-        <label>
+        </Label>
+        <Label className="whitespace-nowrap text-muted-foreground">
           类型
           <select
+            className={SELECT_CLS}
             value={filters.mediaType ?? ''}
             onChange={(e) => setFilters({ ...filters, mediaType: e.target.value })}
           >
             <option value="">全部</option>
             <option value="image">图片</option>
           </select>
-        </label>
-        <label>
+        </Label>
+        <Label className="whitespace-nowrap text-muted-foreground">
           排序
           <select
+            className={SELECT_CLS}
             value={filters.order ?? 'desc'}
             onChange={(e) => setFilters({ ...filters, order: e.target.value })}
           >
             <option value="desc">最新优先</option>
             <option value="asc">最早优先</option>
           </select>
-        </label>
-        <button className="pri" onClick={onApply} disabled={loading}>
+        </Label>
+        <Button onClick={onApply} disabled={loading}>
           {loading ? '查询中…' : '查询'}
-        </button>
+        </Button>
       </div>
-    </div>
+      </CardContent>
+    </Card>
   )
 }
 
@@ -417,25 +458,31 @@ function SourceRow({
   onOpen: () => void
 }) {
   const label = STATUS_LABELS[source.status] ?? source.status
-  const cls = source.status === 'pending_review' ? 'tag ok' : 'tag'
+  const pendingReview = source.status === 'pending_review'
   const failed = isRefineFailed(source)
   return (
-    <tr className={failed ? 'row-failed' : ''}>
-      <td>
-        <input type="checkbox" checked={picked} onChange={onToggle} aria-label={`选择 ${source.title}`} />
+    <tr className={`border-b border-border/50 align-top ${failed ? 'bg-destructive/5' : ''}`}>
+      <td className="px-1.5 py-2">
+        <input
+          type="checkbox"
+          className={CHECK_CLS}
+          checked={picked}
+          onChange={onToggle}
+          aria-label={`选择 ${source.title}`}
+        />
       </td>
-      <td>
+      <td className="px-1.5 py-2">
         <img
-          className="thumb thumb-clickable"
+          className="block h-[54px] w-[72px] cursor-pointer rounded object-cover bg-muted"
           src={sourceThumbnailURL(source.sourceID)}
           alt={source.title}
           loading="lazy"
           onClick={onOpen}
         />
       </td>
-      <td>
+      <td className="px-1.5 py-2">
         <div
-          className="source-title source-title-clickable"
+          className="max-w-72 cursor-pointer truncate hover:text-primary"
           title={source.title}
           onClick={onOpen}
           role="button"
@@ -446,14 +493,18 @@ function SourceRow({
         >
           {source.title || '（无标题）'}
         </div>
-        <div className="dim small">{source.creator}</div>
+        <div className="text-xs text-muted-foreground">{source.creator}</div>
       </td>
-      <td>
-        <span className={cls}>{label}</span>
-        {failed && <div className="error-text small refine-error">{source.refineError}</div>}
+      <td className="px-1.5 py-2">
+        <Badge variant={pendingReview ? 'default' : 'outline'}>{label}</Badge>
+        {failed && (
+          <div className="mt-0.5 max-w-64 truncate text-xs text-destructive" title={source.refineError}>
+            {source.refineError}
+          </div>
+        )}
       </td>
-      <td className="dim small">{source.license}</td>
-      <td className="dim small">{source.keyword}</td>
+      <td className="px-1.5 py-2 text-xs text-muted-foreground">{source.license}</td>
+      <td className="px-1.5 py-2 text-xs text-muted-foreground">{source.keyword}</td>
     </tr>
   )
 }
@@ -470,41 +521,44 @@ function RefineProgress({
   const done = isRefineTerminal(task.status)
   const percent = task.total > 0 ? Math.min(100, Math.round((task.doneCount / task.total) * 100)) : 0
   const label = { pending: '排队中', running: '改造中', succeeded: '已完成', failed: '存在失败' }[task.status] ?? task.status
-  const statusClass = task.status === 'succeeded' ? 'tag ok' : task.status === 'failed' ? 'tag bad' : 'tag'
 
   return (
-    <div className="card progress-card" data-testid="refine-progress">
-      <div className="row">
+    <Card className="mb-4" data-testid="refine-progress">
+      <CardContent className="flex flex-col gap-2">
+      <div className="flex items-center gap-2">
         <b>改造任务 {task.taskID}</b>
-        <span className={statusClass}>{label}</span>
-        <span className="spacer" />
-        <span className="dim small">
+        <Badge variant={task.status === 'succeeded' ? 'default' : task.status === 'failed' ? 'destructive' : 'outline'}>
+          {label}
+        </Badge>
+        <span className="flex-1" />
+        <span className="text-xs text-muted-foreground">
           Caption: {task.captionProfile} · 生成: {task.generateProfile} · 变体数 {task.variantCount}
         </span>
       </div>
-      <div className="progress-track">
-        <div className="progress-fill" style={{ width: `${percent}%` }} />
+      <div className="my-3 h-2 w-full overflow-hidden rounded bg-muted">
+        <div className="h-full bg-primary transition-[width] duration-300" style={{ width: `${percent}%` }} />
       </div>
-      <div className="row progress-meta">
+      <div className="flex flex-wrap items-center gap-4 text-sm">
         <span>
           进度 {task.doneCount} / {task.total}
         </span>
-        <span className="ok-text">成功 {task.succeededCount}</span>
-        <span className={task.failedCount > 0 ? 'error-text' : ''}>失败 {task.failedCount}</span>
-        <span className="spacer" />
+        <span className="text-emerald-600 dark:text-emerald-400">成功 {task.succeededCount}</span>
+        <span className={task.failedCount > 0 ? 'text-destructive' : ''}>失败 {task.failedCount}</span>
+        <span className="flex-1" />
         {done && task.failedCount > 0 && (
-          <button className="pri" onClick={onRetryFailed}>
+          <Button size="sm" onClick={onRetryFailed}>
             失败素材同参重发
-          </button>
+          </Button>
         )}
       </div>
       {done && task.status === 'succeeded' && (
-        <div className="ok-text">改造完成，变体已进入待审队列。</div>
+        <p className="text-sm text-emerald-600 dark:text-emerald-400">改造完成，变体已进入待审队列。</p>
       )}
       {done && task.status === 'failed' && (
-        <div className="error-text">{task.error ?? '部分素材改造失败，可同参重发。'}</div>
+        <p className="text-sm text-destructive">{task.error ?? '部分素材改造失败，可同参重发。'}</p>
       )}
-      {pollError && <div className="dim small">进度查询异常：{pollError}</div>}
-    </div>
+      {pollError && <p className="text-xs text-muted-foreground">进度查询异常：{pollError}</p>}
+      </CardContent>
+    </Card>
   )
 }
