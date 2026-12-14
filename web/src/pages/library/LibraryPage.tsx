@@ -182,6 +182,8 @@ export default function LibraryPage() {
       setTask({
         taskID: rsp.taskID,
         status: 'pending',
+        mediaType: 'image',
+        mode: 'regeneration',
         captionProfile: params.captionProfile,
         generateProfile: params.generateProfile,
         variantCount: params.variantCount,
