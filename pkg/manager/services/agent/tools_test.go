@@ -774,9 +774,9 @@ func TestAgentSecondCollectRefused(t *testing.T) {
 	require.EqualValues(t, 1, countDocs(t, mgo, mdb.CollectTaskCollection))
 }
 
-// ---- A-T8：工具集恒为 5 个业务工具，管理端能力不进工具集 ----
+// ---- A-T8：工具集恒为 6 个业务工具，管理端能力不进工具集 ----
 
-func TestAgentToolsetExactlyFiveBusinessTools(t *testing.T) {
+func TestAgentToolsetExactlySixBusinessTools(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	llm := newToolLLM(t, func(seq int, req toolLLMRequest) toolLLMStep {
@@ -789,7 +789,8 @@ func TestAgentToolsetExactlyFiveBusinessTools(t *testing.T) {
 	postMessage(t, h, chatID, map[string]string{"content": "你好"})
 
 	require.Equal(t, []string{
-		"create_collect_task", "trigger_refinement", "list_sources", "browse_assets", "get_material_detail",
+		"create_collect_task", "trigger_refinement", "trigger_audio_refinement",
+		"list_sources", "browse_assets", "get_material_detail",
 	}, llm.toolNamesOf(0))
 
 	// 管理端能力不进工具集（终审/settings/review-queue/下载）
@@ -859,4 +860,84 @@ func TestAgentSelectionInjectedAndDetailTool(t *testing.T) {
 	// 详情工具结果回灌
 	toolResults := llm.toolResultContents(1)
 	require.NotEmpty(t, toolResults, "详情工具结果应回灌")
+}
+
+// ---- A-T11：音频改造工具（#87）：链路未就绪即时拒绝，不出确认卡 ----
+
+func TestAgentAudioRefineLinkNotReadyRefused(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	llm := newToolLLM(t, func(seq int, req toolLLMRequest) toolLLMStep {
+		if seq == 0 {
+			return toolLLMStep{ToolCalls: []toolLLMCall{{
+				// mode/variantCount 缺省（transform/4 由服务端解析补齐）
+				ID: "call-a", Name: "trigger_audio_refinement",
+				Args: `{"sourceIDs":["s1","s2"]}`,
+			}}}
+		}
+		return toolLLMStep{Content: "音频改造链路还未就绪，已向用户说明。"}
+	})
+	h, mgo := newToolEngine(t, llm, fakeOV, fakeGen, 0, 0)
+
+	d := doJSON(t, h, http.MethodPost, agentBase+"/chats", nil)
+	chatID, _ := d["chatID"].(string)
+	frames, _ := postMessage(t, h, chatID, map[string]string{"content": "把这段音频改造成 4 个变体"})
+	_, hasPending := frameOf(t, frames, "pending_confirm")
+	require.False(t, hasPending, "链路未就绪不应出示确认卡（即时失败不静默）")
+	_, hasDone := frameOf(t, frames, "done")
+	require.True(t, hasDone)
+
+	// 拒绝原因回灌给模型（role=tool 消息含未就绪说明）
+	results := llm.toolResultContents(1)
+	require.NotEmpty(t, results)
+	require.Contains(t, results[0], "未就绪")
+	require.EqualValues(t, 0, countDocs(t, mgo, mdb.RefineTaskCollection), "不应产生改造任务")
+}
+
+// ---- A-T12：音频改造拒绝不占用单轮改造配额（refines 计数不因拒绝消耗） ----
+
+func TestAgentAudioRefineRefusalKeepsRefineQuota(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	llm := newToolLLM(t, func(seq int, req toolLLMRequest) toolLLMStep {
+		switch seq {
+		case 0:
+			// 第 1 次尝试音频改造：链路未就绪被拒
+			return toolLLMStep{ToolCalls: []toolLLMCall{{
+				ID: "call-a", Name: "trigger_audio_refinement",
+				Args: `{"sourceIDs":["s1"],"mode":"regeneration"}`,
+			}}}
+		case 1:
+			// 改口触发图像改造：同轮内应仍可发起（拒绝不消耗 refines 配额）
+			return toolLLMStep{ToolCalls: []toolLLMCall{{
+				ID: "call-i", Name: "trigger_refinement",
+				Args: fmt.Sprintf(`{"sourceIDs":["%s"],"captionProfile":"vlm-caption","generateProfile":"image-gen","variantCount":4}`, preCollected[0]),
+			}}}
+		default:
+			return toolLLMStep{Content: "音频暂不可用，图像改造任务已发起。"}
+		}
+	})
+	h, mgo := newToolEngine(t, llm, fakeOV, fakeGen, 0, 0)
+
+	preCollected = collectSomeSources(t, h, "dog", 1)
+
+	d := doJSON(t, h, http.MethodPost, agentBase+"/chats", nil)
+	chatID, _ := d["chatID"].(string)
+	frames, _ := postMessage(t, h, chatID, map[string]string{"content": "先试试音频，不行就图像"})
+
+	// 音频拒绝原因已回灌；随后图像改造正常出示确认卡（refines 配额未被拒绝消耗）
+	audioResults := llm.toolResultContents(1)
+	require.NotEmpty(t, audioResults)
+	require.Contains(t, audioResults[0], "未就绪")
+	cf, ok := frameOf(t, frames, "pending_confirm")
+	require.True(t, ok, "音频拒绝后同轮图像改造应出确认卡，实际帧: %+v", frames)
+	cid, tool, _, _ := confirmPayload(t, cf)
+	require.Equal(t, "trigger_refinement", tool)
+	require.EqualValues(t, 0, countDocs(t, mgo, mdb.RefineTaskCollection), "确认前不落任务")
+
+	// 确认后图像改造真实执行
+	frames, _ = postConfirm(t, h, chatID, fmt.Sprintf(`{"confirmID":%q,"action":"confirm"}`, cid))
+	_, hasDone := frameOf(t, frames, "done")
+	require.True(t, hasDone)
+	require.EqualValues(t, 1, countDocs(t, mgo, mdb.RefineTaskCollection))
 }
