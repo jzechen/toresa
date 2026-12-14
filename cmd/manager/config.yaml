@@ -99,11 +99,28 @@ generation:
       apiKey: ""
       model: "qwen3-vl-plus"
       # adapter: "local-score"   # 本地评分模型（LAION aesthetic predictor 一类）时启用
+    # 音频初筛评分（#84）：云端 omni（与 audio caption 同款模型形态），
+    # 启用 screening.audio 时配置；音频不支持本地 aesthetic Adapter
+    # - name: "audio-score"
+    #   type: "score"
+    #   baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    #   apiKey: ""
+    #   model: "qwen3.8-omni-flash"
   # 初筛：变体进入待审前自动评分与感知指纹判重；profile 为空表示关闭初筛
   screening:
     profile: "aesthetic"        # score 类 profile 名
     aestheticThreshold: 5.0     # 评分低于该值淘汰；0 表示不按分数淘汰（评分仍持久化）
     dedupDistance: 8            # 感知指纹汉明距离 ≤ 该值判为雷同淘汰；0 表示仅完全相同判重
+    # 音频初筛三件套（#84：本地规则 + 云端打分 + chromaprint 判重）；
+    # profile 为空表示音频初筛整体关闭（与图像链路行为一致）
+    # audio:
+    #   profile: "audio-score"    # score 类 profile 名（云端 omni）
+    #   scoreThreshold: 6.0       # 打分低于该值淘汰；0 表示不按分数淘汰（评分仍持久化）
+    #   minDurationMs: 3000       # 时长下限（毫秒），低于即淘汰；0 表示不设下限
+    #   maxDurationMs: 240000     # 时长上限（毫秒），超出即淘汰；0 表示不设上限（兼兜 omni 载荷上限）
+    #   maxSilenceRatio: 0.6      # 静音样本占比上限，超出即淘汰；0 表示不检测
+    #   maxClipRatio: 0.02        # 削波样本占比上限，超出即淘汰；0 表示不检测
+    #   dedupDistance: 6          # chromaprint 汉明距离 ≤ 该值判为雷同淘汰；0 表示仅完全相同判重
 # 对象存储（MinIO，S3 兼容）：素材文件入桶，MongoDB 只存元数据（ADR-0004）
 storage:
   endpoint: "127.0.0.1:9000"

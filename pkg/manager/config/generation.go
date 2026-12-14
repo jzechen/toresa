@@ -51,6 +51,32 @@ type ScreeningConfig struct {
 	// DedupDistance 感知指纹判重距离（汉明距离 ≤ 该值判为雷同并淘汰）；
 	// 0 表示仅完全相同的指纹判重
 	DedupDistance int `yaml:"dedupDistance"`
+	// Audio 音频初筛配置（#84 三件套：规则 + 云端打分 + chromaprint 判重）；
+	// Profile 未配置时音频初筛整体关闭（与图像链路行为一致）
+	Audio AudioScreeningConfig `yaml:"audio"`
+}
+
+// AudioScreeningConfig 音频初筛配置（#84）。规则层与打分层的淘汰原因统一
+// 记 score_below_threshold，判重记 duplicate（复用图像初筛的既有枚举）。
+type AudioScreeningConfig struct {
+	// Profile score 类 profile 名（云端 omni 模型，与 audio caption 同款
+	// 模型形态）；为空表示音频初筛整体关闭
+	Profile string `yaml:"profile"`
+	// ScoreThreshold 打分阈值：评分低于该值的变体自动淘汰；
+	// 0 表示不按分数淘汰（评分仍持久化，供终审对照）
+	ScoreThreshold float64 `yaml:"scoreThreshold"`
+	// MinDurationMs 时长下限（毫秒），低于即淘汰；0 表示不设下限
+	MinDurationMs int `yaml:"minDurationMs"`
+	// MaxDurationMs 时长上限（毫秒），超出即淘汰；0 表示不设上限。
+	// 上限同时为云端 omni 的 base64 载荷兜底（input_audio 有 10MB 编码上限）
+	MaxDurationMs int `yaml:"maxDurationMs"`
+	// MaxSilenceRatio 静音样本占比上限，超出即淘汰；0 表示不做静音检测
+	MaxSilenceRatio float64 `yaml:"maxSilenceRatio"`
+	// MaxClipRatio 削波样本占比上限，超出即淘汰；0 表示不做削波检测
+	MaxClipRatio float64 `yaml:"maxClipRatio"`
+	// DedupDistance chromaprint 指纹判重距离（汉明距离 ≤ 该值判为雷同
+	// 并淘汰）；0 表示仅完全相同的指纹判重
+	DedupDistance int `yaml:"dedupDistance"`
 }
 
 // GenerationConfig 生成配置段：多个 Provider Profile 的集合与初筛配置。

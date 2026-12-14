@@ -20,6 +20,7 @@ import (
 	"github.com/jzechen/toresa/pkg/manager/dto"
 	"github.com/jzechen/toresa/pkg/manager/generation"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
+	"github.com/jzechen/toresa/pkg/manager/screening"
 	"github.com/jzechen/toresa/pkg/manager/utils/errcode"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -358,21 +359,24 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 		audioGenerator = ag
 	}
 
-	// 初筛策略：未配置 score 类 profile 时为 nil（变体直接进入待审）。
-	// 音频变体不走图像初筛（美学评分/感知指纹只对图像有意义；音频初筛
-	// 三件套见 #61 第 8 条，独立范围）
+	// 初筛策略按任务媒体类型分流（#81/#84）：图像走美学评分 + pHash；
+	// 音频走三件套（规则 + 云端打分 + chromaprint）。未配置对应 score 类
+	// profile 时为 nil（变体直接进入待审，链路不中断）
 	var policy *screeningPolicy
-	if task.MediaType != mdb.MediaTypeAudio {
+	var audioPolicy *audioScreeningPolicy
+	if task.MediaType == mdb.MediaTypeAudio {
+		audioPolicy, err = h.buildAudioScreeningPolicy()
+	} else {
 		policy, err = h.buildScreeningPolicy()
-		if err != nil {
-			h.failRefinement(task, err)
-			return
-		}
+	}
+	if err != nil {
+		h.failRefinement(task, err)
+		return
 	}
 
 	done, succeeded, failed := int32(0), int32(0), int32(0)
 	for _, sourceID := range task.SourceIDs {
-		if err := h.refineOneSource(ctx, task, sourceID, captionClient, generateClient, audioGenerator, generateProfile.Model, policy); err != nil {
+		if err := h.refineOneSource(ctx, task, sourceID, captionClient, generateClient, audioGenerator, generateProfile.Model, policy, audioPolicy); err != nil {
 			klog.ErrorS(err, "refine source material failed", "taskID", task.Id_, "sourceID", sourceID)
 			failed++
 		} else {
@@ -400,10 +404,11 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 		"succeeded", succeeded, "failed", failed)
 }
 
-// refineOneSource 改造单条源素材：Caption → N 个变体 → MinIO → 初筛（图像）→
+// refineOneSource 改造单条源素材：Caption → N 个变体 → MinIO → 初筛 →
 // 变体入库。生成端按任务媒体类型走：图像 GenerateImage、音频 GenerateAudio
-// （#81 t2a，Caption 驱动文生音乐/音效，变体 key assets/{id}/v{n}.{ext}）。
-// 返回 error 时源素材停留"改造中"并已记录 refine_error。
+// （#81 t2a，Caption 驱动文生音乐/音效，变体 key assets/{id}/v{n}.{ext}）；
+// 初筛同样按媒体类型分流：图像 policy（美学评分 + pHash）、音频 audioPolicy
+// （#84 三件套）。返回 error 时源素材停留"改造中"并已记录 refine_error。
 func (h *Handler) refineOneSource(
 	ctx context.Context,
 	task mdb.RefineTask,
@@ -413,6 +418,7 @@ func (h *Handler) refineOneSource(
 	audioGenerator generation.AudioGenerator,
 	generateModel string,
 	policy *screeningPolicy,
+	audioPolicy *audioScreeningPolicy,
 ) error {
 	var sm mdb.SourceMaterial
 	err := h.source.FindOne(ctx, bson.D{{Key: "_id", Value: sourceID}}).Decode(&sm)
@@ -441,6 +447,20 @@ func (h *Handler) refineOneSource(
 		return h.failSource(sourceID, err)
 	}
 
+	// 1.5 音频初筛的源对照基线（#84 判重"与源素材间"）：源素材可本地解码时
+	//    预先取指纹，逐变体对照；mp3 等不可解码的源素材为 0（跳过源对照，
+	//    变体间判重不受影响）。caption 字节已在手，不重复拉取对象
+	var sourceFP uint64
+	if audioPolicy != nil && len(captionReq.AudioData) > 0 {
+		if w, fpErr := screening.DecodeWav(captionReq.AudioData); fpErr != nil {
+			klog.V(4).InfoS("skip source audio fingerprint", "sourceID", sourceID, "reason", fpErr)
+		} else if fp, fpErr := screening.AudioFingerprint(w); fpErr != nil {
+			klog.V(4).InfoS("skip source audio fingerprint", "sourceID", sourceID, "reason", fpErr)
+		} else {
+			sourceFP = fp
+		}
+	}
+
 	// 2. 再生成：按变体数批量产出，每个变体独立 seed（可追溯可复现，ADR-0003）；
 	// Caption 即生成提示词，保证参数可追溯。生成端按任务媒体类型分流（#81）：
 	// 音频走 GenerateAudio（t2a 文生，transform 变换在触发侧已拒，#82），
@@ -450,6 +470,7 @@ func (h *Handler) refineOneSource(
 
 		var key, contentType string
 		var imageData []byte
+		var variantFormat string // 音频变体容器格式（图像恒为空）
 		if task.MediaType == mdb.MediaTypeAudio {
 			audio, err := audioGenerator.GenerateAudio(ctx, &generation.GenerateAudioRequest{
 				Prompt: caption,
@@ -461,6 +482,7 @@ func (h *Handler) refineOneSource(
 			key = fmt.Sprintf("assets/%s/v%d.%s", sourceID, i, audio.Format)
 			contentType = audioContentType(audio.Format)
 			imageData = audio.Data
+			variantFormat = audio.Format
 		} else {
 			img, err := generateClient.GenerateImage(ctx, &generation.GenerateRequest{
 				Prompt: caption,
@@ -480,13 +502,21 @@ func (h *Handler) refineOneSource(
 			return h.failSource(sourceID, fmt.Errorf("store variant %d: %w", i, err))
 		}
 
-		// 4. 初筛：美学评分 + 感知指纹判重（未配置初筛时直接进入待审；
-		//    音频任务不建初筛策略，见 runRefinement）
+		// 4. 初筛：图像走美学评分 + 感知指纹判重，音频走三件套（#84：规则 +
+		//    云端打分 + chromaprint 判重）；未配置对应初筛时直接进入待审
 		status := mdb.AssetPendingReview
 		var score float64
 		var phash int64
+		var afp int64
 		var rejectReason string
-		if policy != nil {
+		switch {
+		case audioPolicy != nil:
+			var screenErr error
+			status, score, afp, rejectReason, screenErr = h.screenAudioVariant(ctx, audioPolicy, imageData, variantFormat, sourceFP)
+			if screenErr != nil {
+				return h.failSource(sourceID, fmt.Errorf("screen variant %d: %w", i, screenErr))
+			}
+		case policy != nil:
 			var screenErr error
 			status, score, phash, rejectReason, screenErr = h.screenVariant(ctx, policy, imageData)
 			if screenErr != nil {
@@ -511,6 +541,7 @@ func (h *Handler) refineOneSource(
 			Seed:         seed,
 			Score:        score,
 			Phash:        phash,
+			Afp:          afp,
 			RejectReason: rejectReason,
 			CreatedAt:    time.Now(),
 		}

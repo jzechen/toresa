@@ -152,6 +152,7 @@ type Asset struct {
 	Seed         int64     `bson:"seed"`                    // 随机种子，可追溯可复现
 	Score        float64   `bson:"score"`                   // 初筛美学分（未启用初筛时为 0）
 	Phash        int64     `bson:"phash"`                   // 感知指纹（64 位 pHash，位型保存在 int64 中）
+	Afp          int64     `bson:"afp"`                     // 音频指纹（#84，chromaprint 64 位规约，位型保存在 int64 中，0 表示无指纹）
 	RejectReason string    `bson:"reject_reason,omitempty"` // 淘汰原因（未淘汰为空）
 	CreatedAt    time.Time `bson:"created_at"`
 }

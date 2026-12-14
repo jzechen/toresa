@@ -26,13 +26,16 @@ import (
 // fakeACEStep ACE-Step 官方 Gradio（7865）simple API 异步队列协议的最小假
 // 服务端（material 链路测试用）：POST /gradio_api/call/__call__ 受理并记录
 // data 数组，GET 同路径/{event_id} 输出 SSE 事件流，GET /gradio_api/file=
-// 返回音频字节；可注入提交失败/任务执行失败。
+// 返回音频字节；可注入提交失败/任务执行失败。payload 非空时按下载调用序
+// 返回自定义音频字节（音频初筛 #84：需要可解码、内容可控的变体）。
 type fakeACEStep struct {
 	mu         sync.Mutex
 	server     *httptest.Server
-	requests   [][]interface{} // 提交的 data 数组
-	failSubmit int             // >0 时提交返回该状态码（服务不可用/故障）
-	sseError   bool            // 事件流返回 event: error（任务执行失败）
+	requests   [][]interface{}       // 提交的 data 数组
+	failSubmit int                   // >0 时提交返回该状态码（服务不可用/故障）
+	sseError   bool                  // 事件流返回 event: error（任务执行失败）
+	payload    func(call int) []byte // 第 n 次音频下载返回的字节（nil 用默认夹具）
+	downloads  int                   // 音频下载调用计数
 }
 
 func newFakeACEStep(t *testing.T) *fakeACEStep {
@@ -81,8 +84,17 @@ func newFakeACEStep(t *testing.T) *fakeACEStep {
 			http.NotFound(w, r)
 			return
 		}
+		f.mu.Lock()
+		f.downloads++
+		call := f.downloads
+		payloadFn := f.payload
+		f.mu.Unlock()
+		body := fakeAudioClip
+		if payloadFn != nil {
+			body = payloadFn(call)
+		}
 		w.Header().Set("Content-Type", "audio/wav")
-		_, _ = w.Write(fakeAudioClip)
+		_, _ = w.Write(body)
 	})
 
 	f.server = httptest.NewServer(mux)
