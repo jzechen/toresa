@@ -206,6 +206,10 @@ select {
   font-size: 11px;
   color: var(--dim);
   padding: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 .main {
   flex: 1;
@@ -575,30 +579,8 @@ select {
   font-size: 13px;
 }
 
-.admin-shell {
-  display: flex;
-  min-height: 100vh;
-}
-.admin-sidebar {
-  width: 200px;
-  background: #fff;
-  border-right: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  padding: 14px 10px;
-  gap: 2px;
-  flex-shrink: 0;
-}
-.admin-brand {
-  font-weight: 700;
-  padding: 0 10px 6px;
-}
-.admin-sidebar nav {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-}
+/* 旧管理端独立壳（AdminShell）已由统一 AppShell 取代（票 #50），
+   .nav-item 系列保留给侧栏「退出登录」 */
 .nav-item {
   text-align: left;
   background: none;
@@ -620,21 +602,8 @@ select {
 .nav-item.logout {
   color: var(--dim);
 }
-.admin-main {
-  flex: 1;
-  padding: 20px 24px;
-}
 .admin-page h2 {
   margin: 0 0 14px;
-}
-.placeholder {
-  color: var(--dim);
-  font-size: 13px;
-  border: 1px dashed var(--line);
-  border-radius: 8px;
-  padding: 18px;
-  background: var(--panel);
-  max-width: 560px;
 }
 
 /* ---- 密钥设置页（票 #30）---- */
@@ -719,9 +688,15 @@ select {
   opacity: 0.85;
 }
 
-/* ---- agent 右抽屉（票 #37）---- */
-.agent-page {
-  max-width: none;
+/* ---- agent 右抽屉（票 #37；票 #50 起由 AppShell 全局挂载）---- */
+/* 壳层唤起按钮：固定右下角，抽屉打开时由 AgentDrawer 覆盖同侧 */
+.agent-fab {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 20;
+  padding: 8px 16px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
 }
 .agent-drawer {
   position: fixed;
