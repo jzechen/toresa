@@ -69,6 +69,10 @@ _Avoid_: MD5、校验和
 
 ### toresa-shop
 
+**Shop 前端（Shop Web）**:
+仓库中唯一的前端应用，同时承载业务端与管理端；日常口语说"shop 页面"时通常指它，而非仅指业务端。
+_Avoid_: shop 页面、商店页
+
 **管理端（Admin Console）**:
 toresa-shop 中供管理员使用的端：密钥与生成配置管理、终审裁决。
 _Avoid_: 后台、运营端
