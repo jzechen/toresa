@@ -4,6 +4,7 @@
  * → 失败素材同参一键重发（重发语义 = 同参 POST /refinements，spec §7.2）。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   ListSourcesReq,
@@ -50,10 +51,10 @@ function loadRefineParams(): RefineParams {
   return { captionProfile: '', generateProfile: '', variantCount: 4 }
 }
 
-const STATUS_LABELS: Record<string, string> = {
-  collected: '已采集',
-  refining: '改造中',
-  pending_review: '待审',
+const STATUS_KEYS: Record<string, string> = {
+  collected: 'status.source.collected',
+  refining: 'status.source.refining',
+  pending_review: 'status.source.pending_review',
 }
 
 /** 下拉框统一观感（原生 select + token 化边框/圆角，shadcn 暂未引入 Select 组件） */
@@ -65,6 +66,7 @@ const CHECK_CLS = 'size-4 cursor-pointer accent-[var(--primary)]'
 
 export default function LibraryPage() {
   const navigate = useNavigate()
+  const { t } = useTranslation()
   // 筛选条件（输入态）与生效态（点「查询」后应用）分离，避免边输边刷
   const [filters, setFilters] = useState<ListSourcesReq>({})
   const [list, setList] = useState<ListSourcesRsp>({ total: 0, sources: [] })
@@ -89,7 +91,7 @@ export default function LibraryPage() {
         // 翻页/筛选后清掉已不在当前页的选择，避免幽灵勾选
         setSelected(new Set())
       } catch (err) {
-        setLoadError(err instanceof Error ? err.message : '加载素材列表失败')
+        setLoadError(err instanceof Error ? err.message : t('library.errLoad'))
       } finally {
         setLoading(false)
       }
@@ -125,7 +127,7 @@ export default function LibraryPage() {
           }
         } catch (err) {
           // 单次轮询失败不终止任务，保留上一次进度继续轮询
-          setPollError(err instanceof Error ? err.message : '查询改造进度失败')
+          setPollError(err instanceof Error ? err.message : t('library.errPoll'))
         }
       }, POLL_INTERVAL_MS)
     },
@@ -192,7 +194,7 @@ export default function LibraryPage() {
       poll(rsp.taskID)
       return true
     } catch (err) {
-      setTriggerError(err instanceof ApiError ? err.message : '触发改造失败')
+      setTriggerError(err instanceof ApiError ? err.message : t('library.errTrigger'))
       return false
     }
   }
@@ -200,7 +202,7 @@ export default function LibraryPage() {
   const triggerSelected = async () => {
     if (selected.size === 0) return
     if (!refineParams.captionProfile.trim() || !refineParams.generateProfile.trim()) {
-      setTriggerError('请填写 Caption 与生成模型的 Profile 名称（在管理端「密钥 / Profile」中配置）')
+      setTriggerError(t('library.errParams'))
       return
     }
     await trigger([...selected], refineParams)
@@ -233,13 +235,13 @@ export default function LibraryPage() {
   return (
     <div className="mx-auto w-full max-w-5xl">
       <div className="mb-4 flex items-center gap-2">
-        <h2 className="text-xl font-semibold">素材库</h2>
+        <h2 className="text-xl font-semibold">{t('library.title')}</h2>
         <span className="flex-1" />
         <Link
           to="/lib/published"
           className="text-sm text-muted-foreground hover:text-foreground hover:underline"
         >
-          已上架网格 →
+          {t('library.publishedLink')}
         </Link>
       </div>
 
@@ -249,7 +251,7 @@ export default function LibraryPage() {
         <CardContent className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm">
-            已选 <b data-testid="selected-count">{selected.size}</b> 项
+            {t('library.selectedCount', { count: selected.size })}
           </span>
           <Button
             variant="outline"
@@ -257,7 +259,7 @@ export default function LibraryPage() {
             onClick={toggleSelectAll}
             disabled={list.sources.length === 0}
           >
-            全选可改造
+            {t('library.selectAllEligible')}
           </Button>
           <span className="flex-1" />
           <Label className="whitespace-nowrap text-muted-foreground">
@@ -265,21 +267,21 @@ export default function LibraryPage() {
             <Input
               className="w-40"
               value={refineParams.captionProfile}
-              placeholder="如 vlm-caption"
+              placeholder={t('library.captionProfilePlaceholder')}
               onChange={(e) => setRefineParams((p) => ({ ...p, captionProfile: e.target.value }))}
             />
           </Label>
           <Label className="whitespace-nowrap text-muted-foreground">
-            生成 Profile{' '}
+            {t('library.generateProfile')}{' '}
             <Input
               className="w-40"
               value={refineParams.generateProfile}
-              placeholder="如 image-gen"
+              placeholder={t('library.generateProfilePlaceholder')}
               onChange={(e) => setRefineParams((p) => ({ ...p, generateProfile: e.target.value }))}
             />
           </Label>
           <Label className="whitespace-nowrap text-muted-foreground">
-            变体数{' '}
+            {t('library.variantCount')}{' '}
             <Input
               type="number"
               min={4}
@@ -292,10 +294,10 @@ export default function LibraryPage() {
             />
           </Label>
           <Button onClick={triggerSelected} disabled={selected.size === 0}>
-            批量改造
+            {t('library.refineSelected')}
           </Button>
           <Button variant="outline" onClick={sendToAgent} disabled={selected.size === 0} data-testid="send-to-agent">
-            发给 agent
+            {t('common.sendToAgent')}
           </Button>
         </div>
         {triggerError && (
@@ -304,7 +306,7 @@ export default function LibraryPage() {
           </p>
         )}
         <p className="text-xs text-muted-foreground">
-          待审素材不可重复改造；改造失败的素材可勾选后再次触发（同参重发）。
+          {t('library.refineHint')}
         </p>
         </CardContent>
       </Card>
@@ -325,11 +327,11 @@ export default function LibraryPage() {
             <thead>
               <tr className="border-b text-left text-muted-foreground">
                 <th className="px-1.5 py-2 font-medium" />
-                <th className="px-1.5 py-2 font-medium">缩略图</th>
-                <th className="px-1.5 py-2 font-medium">标题 / 作者</th>
-                <th className="px-1.5 py-2 font-medium">状态</th>
-                <th className="px-1.5 py-2 font-medium">许可</th>
-                <th className="px-1.5 py-2 font-medium">关键词</th>
+                <th className="px-1.5 py-2 font-medium">{t('library.thThumbnail')}</th>
+                <th className="px-1.5 py-2 font-medium">{t('library.thTitleAuthor')}</th>
+                <th className="px-1.5 py-2 font-medium">{t('library.thStatus')}</th>
+                <th className="px-1.5 py-2 font-medium">{t('library.thLicense')}</th>
+                <th className="px-1.5 py-2 font-medium">{t('library.thKeyword')}</th>
               </tr>
             </thead>
             <tbody>
@@ -345,7 +347,7 @@ export default function LibraryPage() {
               {list.sources.length === 0 && !loading && (
                 <tr>
                   <td colSpan={6} className="py-6 text-center text-muted-foreground">
-                    暂无源素材，先到「采集工作台」创建采集任务。
+                    {t('library.empty')}
                   </td>
                 </tr>
               )}
@@ -354,13 +356,13 @@ export default function LibraryPage() {
         </div>
         <div className="mt-3 flex items-center justify-center gap-2">
           <Button variant="outline" size="sm" onClick={() => gotoPage(curPage - 1)} disabled={curPage <= 1 || loading}>
-            上一页
+            {t('common.prevPage')}
           </Button>
           <span className="text-xs text-muted-foreground">
-            共 {list.total} 条 · 第 {curPage} / {pageCount} 页
+            {t('library.pageInfo', { total: list.total, page: curPage, pages: pageCount })}
           </span>
           <Button variant="outline" size="sm" onClick={() => gotoPage(curPage + 1)} disabled={curPage >= pageCount || loading}>
-            下一页
+            {t('common.nextPage')}
           </Button>
         </div>
         </CardContent>
@@ -380,65 +382,66 @@ function FilterCard({
   onApply: () => void
   loading: boolean
 }) {
+  const { t } = useTranslation()
   return (
     <Card className="mb-4">
       <CardContent>
       <div className="flex flex-wrap items-center gap-3">
         <Label className="whitespace-nowrap text-muted-foreground">
-          任务 ID
+          {t('library.filterTaskID')}
           <Input
             className="w-44"
             value={filters.taskID ?? ''}
-            placeholder="按采集任务筛选"
+            placeholder={t('library.filterTaskIDPlaceholder')}
             onChange={(e) => setFilters({ ...filters, taskID: e.target.value })}
           />
         </Label>
         <Label className="whitespace-nowrap text-muted-foreground">
-          关键词
+          {t('library.filterKeyword')}
           <Input
             className="w-44"
             value={filters.keyword ?? ''}
-            placeholder="标题 / 采集关键词"
+            placeholder={t('library.filterKeywordPlaceholder')}
             onChange={(e) => setFilters({ ...filters, keyword: e.target.value })}
           />
         </Label>
         <Label className="whitespace-nowrap text-muted-foreground">
-          状态
+          {t('library.filterStatus')}
           <select
             className={SELECT_CLS}
             value={filters.status ?? ''}
             onChange={(e) => setFilters({ ...filters, status: e.target.value })}
           >
-            <option value="">全部</option>
-            <option value="collected">已采集</option>
-            <option value="refining">改造中</option>
-            <option value="pending_review">待审</option>
+            <option value="">{t('common.all')}</option>
+            <option value="collected">{t('status.source.collected')}</option>
+            <option value="refining">{t('status.source.refining')}</option>
+            <option value="pending_review">{t('status.source.pending_review')}</option>
           </select>
         </Label>
         <Label className="whitespace-nowrap text-muted-foreground">
-          类型
+          {t('library.filterType')}
           <select
             className={SELECT_CLS}
             value={filters.mediaType ?? ''}
             onChange={(e) => setFilters({ ...filters, mediaType: e.target.value })}
           >
-            <option value="">全部</option>
-            <option value="image">图片</option>
+            <option value="">{t('common.all')}</option>
+            <option value="image">{t('common.image')}</option>
           </select>
         </Label>
         <Label className="whitespace-nowrap text-muted-foreground">
-          排序
+          {t('common.sort')}
           <select
             className={SELECT_CLS}
             value={filters.order ?? 'desc'}
             onChange={(e) => setFilters({ ...filters, order: e.target.value })}
           >
-            <option value="desc">最新优先</option>
-            <option value="asc">最早优先</option>
+            <option value="desc">{t('library.sortNewest')}</option>
+            <option value="asc">{t('library.sortOldest')}</option>
           </select>
         </Label>
         <Button onClick={onApply} disabled={loading}>
-          {loading ? '查询中…' : '查询'}
+          {loading ? t('library.querying') : t('library.query')}
         </Button>
       </div>
       </CardContent>
@@ -457,7 +460,9 @@ function SourceRow({
   onToggle: () => void
   onOpen: () => void
 }) {
-  const label = STATUS_LABELS[source.status] ?? source.status
+  const { t } = useTranslation()
+  const statusKey = STATUS_KEYS[source.status]
+  const label = statusKey ? t(statusKey) : source.status
   const pendingReview = source.status === 'pending_review'
   const failed = isRefineFailed(source)
   return (
@@ -468,7 +473,7 @@ function SourceRow({
           className={CHECK_CLS}
           checked={picked}
           onChange={onToggle}
-          aria-label={`选择 ${source.title}`}
+          aria-label={t('library.selectAria', { title: source.title })}
         />
       </td>
       <td className="px-1.5 py-2">
@@ -491,7 +496,7 @@ function SourceRow({
             if (e.key === 'Enter' || e.key === ' ') onOpen()
           }}
         >
-          {source.title || '（无标题）'}
+          {source.title || t('common.untitled')}
         </div>
         <div className="text-xs text-muted-foreground">{source.creator}</div>
       </td>
@@ -520,44 +525,54 @@ function RefineProgress({
 }) {
   const done = isRefineTerminal(task.status)
   const percent = task.total > 0 ? Math.min(100, Math.round((task.doneCount / task.total) * 100)) : 0
-  const label = { pending: '排队中', running: '改造中', succeeded: '已完成', failed: '存在失败' }[task.status] ?? task.status
+  const { t } = useTranslation()
+  const refineStatusKeys = ['pending', 'running', 'succeeded', 'failed']
+  const label = refineStatusKeys.includes(task.status)
+    ? t(`status.refine.${task.status}`)
+    : task.status
 
   return (
     <Card className="mb-4" data-testid="refine-progress">
       <CardContent className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
-        <b>改造任务 {task.taskID}</b>
+        <b>{t('library.refineTask', { id: task.taskID })}</b>
         <Badge variant={task.status === 'succeeded' ? 'default' : task.status === 'failed' ? 'destructive' : 'outline'}>
           {label}
         </Badge>
         <span className="flex-1" />
         <span className="text-xs text-muted-foreground">
-          Caption: {task.captionProfile} · 生成: {task.generateProfile} · 变体数 {task.variantCount}
+          {t('library.refineMeta', {
+            caption: task.captionProfile,
+            generate: task.generateProfile,
+            variants: task.variantCount,
+          })}
         </span>
       </div>
       <div className="my-3 h-2 w-full overflow-hidden rounded bg-muted">
         <div className="h-full bg-primary transition-[width] duration-300" style={{ width: `${percent}%` }} />
       </div>
       <div className="flex flex-wrap items-center gap-4 text-sm">
-        <span>
-          进度 {task.doneCount} / {task.total}
+        <span>{t('common.progressCount', { done: task.doneCount, total: task.total })}</span>
+        <span className="text-emerald-600 dark:text-emerald-400">
+          {t('common.succeededCount', { n: task.succeededCount })}
         </span>
-        <span className="text-emerald-600 dark:text-emerald-400">成功 {task.succeededCount}</span>
-        <span className={task.failedCount > 0 ? 'text-destructive' : ''}>失败 {task.failedCount}</span>
+        <span className={task.failedCount > 0 ? 'text-destructive' : ''}>
+          {t('common.failedCount', { n: task.failedCount })}
+        </span>
         <span className="flex-1" />
         {done && task.failedCount > 0 && (
           <Button size="sm" onClick={onRetryFailed}>
-            失败素材同参重发
+            {t('library.retryFailed')}
           </Button>
         )}
       </div>
       {done && task.status === 'succeeded' && (
-        <p className="text-sm text-emerald-600 dark:text-emerald-400">改造完成，变体已进入待审队列。</p>
+        <p className="text-sm text-emerald-600 dark:text-emerald-400">{t('library.doneMsg')}</p>
       )}
       {done && task.status === 'failed' && (
-        <p className="text-sm text-destructive">{task.error ?? '部分素材改造失败，可同参重发。'}</p>
+        <p className="text-sm text-destructive">{task.error ?? t('library.partialFailMsg')}</p>
       )}
-      {pollError && <p className="text-xs text-muted-foreground">进度查询异常：{pollError}</p>}
+      {pollError && <p className="text-xs text-muted-foreground">{t('common.pollError', { msg: pollError })}</p>}
       </CardContent>
     </Card>
   )

@@ -262,8 +262,8 @@ type AssetURIReq struct {
 // DecideAssetReq 终审裁决：publish（通过 → 上架）或 reject（淘汰）。
 // 同时接受 JSON 与表单编码（审核页按钮为表单 POST）；路径参数经 AssetURIReq 绑定。
 type DecideAssetReq struct {
-	AssetID  string `uri:"assetID" binding:"required,max=64"`
-	Decision string `json:"decision" form:"decision" binding:"required,oneof=publish reject"`
+	AssetID  string `uri:"assetID" binding:"required,max=64" example:"665f1a2b3c4d5e6f70819999"`
+	Decision string `json:"decision" form:"decision" binding:"required,oneof=publish reject" example:"publish" enums:"publish,reject"`
 }
 
 // BrowseAssetsReq 浏览已上架素材。
@@ -342,12 +342,12 @@ type DownloadAssetRsp struct {
 // CreateExportReq 发起批量导出（spec §7.4，票 #36）：勾选的已上架素材。
 // 单包上限 500 条且 1 GiB（条数绑定层校验；体积由服务层对素材对象 Head 真实大小求和校验）。
 type CreateExportReq struct {
-	AssetIDs []string `json:"assetIDs" binding:"required,min=1,max=500"`
+	AssetIDs []string `json:"assetIDs" binding:"required,min=1,max=500" example:"665f1a2b3c4d5e6f70819999,665f1a2b3c4d5e6f70819998"`
 }
 
 // CreateExportRsp 发起导出的返回：导出包 ID，状态经轮询端点查询。
 type CreateExportRsp struct {
-	ExportID string `json:"exportID"`
+	ExportID string `json:"exportID" example:"665f1a2b3c4d5e6f70819777"`
 }
 
 // GetExportReq 查询导出包状态。
