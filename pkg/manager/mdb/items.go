@@ -106,9 +106,9 @@ type SourceMaterial struct {
 	Source            string    `bson:"source"`
 	Width             int32     `bson:"width"`
 	Height            int32     `bson:"height"`
-	Duration          int32     `bson:"duration"`    // 音频时长（毫秒，#63）；图像恒为 0
-	Filetype          string    `bson:"filetype"`    // 音频容器格式（mp3/ogg/wav…，#63）
-	Caption           string    `bson:"caption"`     // 特征描述：改造阶段生成（ADR-0003）
+	Duration          int32     `bson:"duration"`     // 音频时长（毫秒，#63）；图像恒为 0
+	Filetype          string    `bson:"filetype"`     // 音频容器格式（mp3/ogg/wav…，#63）
+	Caption           string    `bson:"caption"`      // 特征描述：改造阶段生成（ADR-0003）
 	RefineError       string    `bson:"refine_error"` // 最近一次改造失败的错误，成功后清空
 	Status            string    `bson:"status"`
 	CollectedAt       time.Time `bson:"collected_at"`
