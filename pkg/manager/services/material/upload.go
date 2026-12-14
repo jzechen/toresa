@@ -53,7 +53,7 @@ func (h *Handler) UploadAudioSource(ctx context.Context, req *dto.UploadAudioSou
 		return nil, errcode.ServerErr
 	}
 
-	// 非音频文件拒绝：按扩展名白名单判定（400 InvalidArgument，验收四）
+	// 非音频文件拒绝：按扩展名白名单判定（400 InvalidArgument，验收三）
 	ext := strings.ToLower(path.Ext(req.Filename))
 	contentType, ok := audioExtContentTypes[ext]
 	if !ok {
