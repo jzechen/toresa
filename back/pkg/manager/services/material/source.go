@@ -170,9 +170,9 @@ func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceM
 	return &dto.SourceFileRsp{Data: data, ContentType: contentType}, nil
 }
 
-// getStoredSourceFile 读取已落本地对象存储的源素材文件：音频采集素材（#63，
-// 按 filetype 容器格式推导 Content-Type）与自有素材（#79，file_type 已落库）。
-// 对象缺失按 404 处理（存储被清理属于数据缺失，非服务端故障）。
+// getStoredSourceFile 读取已落本地对象存储的源素材文件：音频/视频采集素材
+// （#63/#74，按 filetype 容器格式推导 Content-Type）与自有素材（#79，
+// file_type 已落库）。对象缺失按 404 处理（存储被清理属于数据缺失，非服务端故障）。
 func (h *Handler) getStoredSourceFile(ctx context.Context, sm *mdb.SourceMaterial) (*dto.SourceFileRsp, error) {
 	if h.store == nil {
 		return nil, errcode.ServerErr // 未配置对象存储属服务端故障（评审规则 2）
@@ -184,10 +184,11 @@ func (h *Handler) getStoredSourceFile(ctx context.Context, sm *mdb.SourceMateria
 		}
 		return nil, fmt.Errorf("read stored source file failed with %w", err)
 	}
-	// 自有素材（#79）直接落 file_type；采集音频（#63）按 filetype 容器推导
+	// 自有素材（#79）直接落 file_type；采集音频（#63）/视频（#74）按 filetype
+	// 容器推导
 	contentType := sm.FileType
 	if contentType == "" {
-		contentType = audioContentType(sm.Filetype)
+		contentType = mediaContentType(sm.Filetype)
 	}
 	return &dto.SourceFileRsp{Data: data, ContentType: contentType}, nil
 }

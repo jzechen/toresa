@@ -31,6 +31,9 @@ type ProviderProfileSetting struct {
 	RefAudioDir string `json:"refAudioDir,omitempty" bson:"refAudioDir,omitempty"`
 	// RefAudioRemote 共享目录在 GPT-SoVITS 服务端可见的路径前缀（gpt-sovits Adapter）
 	RefAudioRemote string `json:"refAudioRemote,omitempty" bson:"refAudioRemote,omitempty"`
+	// WaitTimeout comfyui Adapter 的产物等待上限，秒（选填，ADR-0010）：覆盖
+	// ComfyUI 队列等待（视频 profile 配 1800–3600）；0 表示缺省 600（10 分钟）
+	WaitTimeout int `json:"waitTimeout,omitempty" bson:"waitTimeout,omitempty"`
 }
 
 // ScreeningSetting 初筛参数：config.ScreeningConfig 的 settings/API 形状。
@@ -41,11 +44,29 @@ type ScreeningSetting struct {
 	AestheticThreshold float64 `json:"aestheticThreshold" bson:"aestheticThreshold"`
 	// DedupDistance 感知指纹判重距离
 	DedupDistance int `json:"dedupDistance" bson:"dedupDistance"`
-	// Audio 音频初筛参数（#84）；Profile 空表示音频初筛整体关闭。
-	// settings 是 generation 节的整段替换语义（PUT/落库/重启加载都走同一
-	// 形状），audio 缺席即被清零——必须与 config.ScreeningConfig 字段一一
-	// 对应，否则 yaml 配好的音频初筛会被一次 PUT（或重启叠加）静默关闭
+	// Audio 音频初筛参数（#84）；Video 视频初筛参数（#74）；Model 3D 初筛
+	// 参数（#75）。三者同样受整段替换语义约束——必须与 config.ScreeningConfig
+	// 字段一一对应，否则 yaml 配好的段会被一次 PUT（或重启叠加）静默清零
 	Audio AudioScreeningSetting `json:"audio" bson:"audio"`
+	// Video 视频初筛参数（#74）；Profile 空表示视频初筛整体关闭。
+	Video VideoScreeningSetting `json:"video" bson:"video"`
+	// Model 3D 初筛参数（#75）；Profile 空表示 3D 初筛整体关闭
+	Model ModelScreeningSetting `json:"model" bson:"model"`
+}
+
+// ModelScreeningSetting 3D 初筛参数：config.ModelScreeningConfig 的
+// settings/API 形状（字段与 config 层一一对应，零值语义同 config 层）。
+type ModelScreeningSetting struct {
+	// Profile score 类 profile 名（云端 vl 模型）；空表示 3D 初筛整体关闭
+	Profile string `json:"profile" bson:"profile"`
+	// ScoreThreshold 快照打分阈值，0 表示不按分数淘汰
+	ScoreThreshold float64 `json:"scoreThreshold" bson:"scoreThreshold"`
+	// MinTriangles 面数下限，0 表示不设下限
+	MinTriangles int `json:"minTriangles" bson:"minTriangles"`
+	// MaxTriangles 面数上限，0 表示不设上限
+	MaxTriangles int `json:"maxTriangles" bson:"maxTriangles"`
+	// MaxFileMB 模型文件大小上限（MB），0 表示不设上限
+	MaxFileMB int `json:"maxFileMB" bson:"maxFileMB"`
 }
 
 // AudioScreeningSetting 音频初筛参数：config.AudioScreeningConfig 的
@@ -65,6 +86,23 @@ type AudioScreeningSetting struct {
 	MaxClipRatio float64 `json:"maxClipRatio" bson:"maxClipRatio"`
 	// DedupDistance chromaprint 指纹判重距离
 	DedupDistance int `json:"dedupDistance" bson:"dedupDistance"`
+}
+
+// VideoScreeningSetting 视频初筛参数：config.VideoScreeningConfig 的
+// settings/API 形状（字段与 config 层一一对应，零值语义同 config 层）。
+type VideoScreeningSetting struct {
+	// Profile score 类 profile 名（云端 vl）；空表示视频初筛整体关闭
+	Profile string `json:"profile" bson:"profile"`
+	// ScoreThreshold 打分阈值，0 表示不按分数淘汰
+	ScoreThreshold float64 `json:"scoreThreshold" bson:"scoreThreshold"`
+	// MinDurationMs 时长下限（毫秒），0 表示不设下限
+	MinDurationMs int `json:"minDurationMs" bson:"minDurationMs"`
+	// MaxDurationMs 时长上限（毫秒），0 表示不设上限
+	MaxDurationMs int `json:"maxDurationMs" bson:"maxDurationMs"`
+	// MaxWidth 分辨率上限（宽，像素），0 表示不检查
+	MaxWidth int `json:"maxWidth" bson:"maxWidth"`
+	// MaxHeight 分辨率上限（高，像素），0 表示不检查
+	MaxHeight int `json:"maxHeight" bson:"maxHeight"`
 }
 
 // GenerationSettings generation 配置节（settings 集合 `_id: "generation"`）。

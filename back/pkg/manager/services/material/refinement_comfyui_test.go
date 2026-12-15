@@ -22,16 +22,23 @@ import (
 	managergin "github.com/jzechen/toresa/pkg/manager/server/engine/gin"
 	"github.com/jzechen/toresa/pkg/manager/services"
 	"github.com/stretchr/testify/require"
+	"go.mongodb.org/mongo-driver/bson"
 )
 
 // fakeLocalComfyUI ComfyUI workflow 异步协议的最小假服务端（material 链路
 // 测试用）：/prompt 受理，/history 按 gate 放行产出，可注入执行失败。
+// enableVideo 切换视频形态：产物记在 VHS 的 gifs 键、/view 返回视频字节
+// （payload 可按 /view 调用序注入），/upload/image 记录 i2v 源上传（#74）。
 type fakeLocalComfyUI struct {
 	mu        sync.Mutex
 	server    *httptest.Server
 	workflows []map[string]interface{}
 	gate      bool // false 时 history 不产出（任务挂起，占住 GPU 互斥）
 	execErr   bool // true 时 history 返回执行失败
+	video     bool // true 时 history 产物在 gifs 键，/view 返回视频字节
+	payload   func(call int) []byte
+	viewCalls int
+	uploads   [][]byte
 }
 
 func newFakeLocalComfyUI(t *testing.T) *fakeLocalComfyUI {
@@ -51,7 +58,7 @@ func newFakeLocalComfyUI(t *testing.T) *fakeLocalComfyUI {
 	})
 	mux.HandleFunc("/history/", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		gate, execErr := f.gate, f.execErr
+		gate, execErr, video := f.gate, f.execErr, f.video
 		f.mu.Unlock()
 		if !gate {
 			_, _ = w.Write([]byte(`{}`))
@@ -61,16 +68,70 @@ func newFakeLocalComfyUI(t *testing.T) *fakeLocalComfyUI {
 		if execErr {
 			status = "error"
 		}
+		outputKey, filename := "images", "out.png"
+		if video {
+			outputKey, filename = "gifs", "out.mp4"
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"p1": {"status": {"status_str": "` + status + `", "completed": true, "messages": []}, "outputs": {"9": {"images": [{"filename": "out.png", "subfolder": "", "type": "output"}]}}}}`))
+		_, _ = w.Write([]byte(`{"p1": {"status": {"status_str": "` + status + `", "completed": true, "messages": []}, "outputs": {"9": {"` + outputKey + `": [{"filename": "` + filename + `", "subfolder": "", "type": "output"}]}}}}`))
 	})
 	mux.HandleFunc("/view", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		call, video, payload := f.viewCalls+1, f.video, f.payload
+		f.viewCalls++
+		f.mu.Unlock()
+		if video {
+			w.Header().Set("Content-Type", "video/mp4")
+			data := testVideoClip(t)
+			if payload != nil {
+				data = payload(call)
+			}
+			_, _ = w.Write(data)
+			return
+		}
 		w.Header().Set("Content-Type", "image/png")
 		_, _ = w.Write(testPNG(t))
+	})
+	// /upload/image ComfyUI 文件上传端点（i2v 源视频注入，#74；图像链路不触发）
+	mux.HandleFunc("/upload/image", func(w http.ResponseWriter, r *http.Request) {
+		file, _, err := r.FormFile("image")
+		if err != nil {
+			http.Error(w, "missing image field", http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+		data := make([]byte, 0, 1024)
+		buf := make([]byte, 1024)
+		for {
+			n, err := file.Read(buf)
+			data = append(data, buf[:n]...)
+			if err != nil {
+				break
+			}
+		}
+		f.mu.Lock()
+		f.uploads = append(f.uploads, data)
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"name": "ComfyUI_toresa_source.mp4", "subfolder": "", "type": "input"}`))
 	})
 	f.server = httptest.NewServer(mux)
 	t.Cleanup(f.server.Close)
 	return f
+}
+
+// enableVideo 切换视频产物形态（gifs 键 + /view 返回视频字节，#74）。
+func (f *fakeLocalComfyUI) enableVideo() {
+	f.mu.Lock()
+	f.video = true
+	f.mu.Unlock()
+}
+
+// uploadCount 已收到的 /upload/image 上传次数（i2v 源视频注入断言）。
+func (f *fakeLocalComfyUI) uploadCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.uploads)
 }
 
 func (f *fakeLocalComfyUI) open() {
@@ -86,8 +147,9 @@ func (f *fakeLocalComfyUI) count() int {
 }
 
 // newComfyRefineEngine 组装 comfyui adapter 改造链路测试环境：caption 走
-// OpenAI 兼容假服务端，generate 走 comfyui Adapter。
-func newComfyRefineEngine(t *testing.T, fakeOV *fakeOpenverse, fakeGen *fakeGeneration, comfy *fakeLocalComfyUI, storageCfg config.StorageConfig) (http.Handler, mdb.Interface) {
+// OpenAI 兼容假服务端，generate 走 comfyui Adapter；传入 ace 假服务端时
+// 另配 omni-caption + ace-step-local profile（跨域互斥测试，ADR-0010）。
+func newComfyRefineEngine(t *testing.T, fakeOV *fakeOpenverse, fakeGen *fakeGeneration, comfy *fakeLocalComfyUI, storageCfg config.StorageConfig, fakes ...*fakeACEStep) (http.Handler, mdb.Interface) {
 	t.Helper()
 	mgo := startMongo(t)
 	cfg := newTestConfig(fakeOV.baseURL())
@@ -98,6 +160,13 @@ func newComfyRefineEngine(t *testing.T, fakeOV *fakeOpenverse, fakeGen *fakeGene
 			// 缺 workflow 模板的 comfyui profile：触发即拒（400），不进异步流程
 			{Name: "comfyui-local-nowf", Type: "generate", BaseURL: comfy.server.URL, Model: "flux2_klein_4b_fp8.safetensors", Adapter: "comfyui"},
 		},
+	}
+	if len(fakes) > 0 && fakes[0] != nil {
+		ace := fakes[0]
+		cfg.Generation.Profiles = append(cfg.Generation.Profiles,
+			config.ProviderProfile{Name: "omni-caption", Type: "audio-caption", BaseURL: fakeGen.server.URL, APIKey: "sk-omni", Model: "qwen3.8-omni-flash"},
+			config.ProviderProfile{Name: "ace-step-local", Type: "generate", BaseURL: ace.server.URL, Model: "ACE-Step-v1-3.5B", Adapter: "ace-step"},
+		)
 	}
 	cfg.Storage = storageCfg
 	svc := services.NewHandler(cfg, mgo)
@@ -166,9 +235,10 @@ func TestRefinementFlowComfyUIAdapter(t *testing.T) {
 	require.Equal(t, "A watercolor painting of a golden retriever running in a sunny meadow.", text["text"])
 }
 
-// TestRefinementLocalGPUBusy 本地 GPU 互斥（#62/#64）：本地 adapter 任务
-// 运行中再触发 → 409 Conflict；任务终态后信号量释放可再次触发。
-func TestRefinementLocalGPUBusy(t *testing.T) {
+// TestRefinementSameDomainConcurrent 同域不互斥（ADR-0010）：comfyui 域任务
+// 运行中再触发同域（comfyui）任务照常受理——域内并发提交入队，串行由
+// ComfyUI 自身任务队列保证；两个任务都能走完。
+func TestRefinementSameDomainConcurrent(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	comfy := newFakeLocalComfyUI(t)
@@ -178,30 +248,79 @@ func TestRefinementLocalGPUBusy(t *testing.T) {
 	sourceIDs := collectSomeSources(t, h, mgo, "dog", 1)
 
 	// 缺 workflow 模板的 comfyui profile：触发即拒（400 InvalidArgument），
-	// 不进异步流程、不占本地 GPU 互斥
+	// 不进异步流程、不占模态域槽
 	codeBad, taskBad := doTrigger(t, h, sourceIDs, "comfyui-local-nowf")
 	require.Equal(t, http.StatusBadRequest, codeBad)
 	require.Empty(t, taskBad)
 
-	// 任务 1：gate 关闭，ComfyUI 迟迟不产出 → 任务持有本地 GPU 信号量
+	// 任务 1：gate 关闭，ComfyUI 迟迟不产出 → 任务持有 comfyui 域槽
 	_, task1 := doTrigger(t, h, sourceIDs[:1])
 	require.NotEmpty(t, task1)
 	waitRefineStatus(t, h, task1, mdb.RefineTaskRunning)
 
-	// 任务 2：占用中被拒绝（409 Conflict），不产生新任务
+	// 任务 2：同域占用中不被拒绝（ADR-0010 域内不互斥），照常受理
 	code2, task2 := doTrigger(t, h, sourceIDs[1:])
-	require.Equal(t, http.StatusConflict, code2)
-	require.Empty(t, task2)
+	require.Equal(t, http.StatusOK, code2)
+	require.NotEmpty(t, task2)
 
-	// 放行后任务 1 完成，信号量释放：任务 3（另一条源素材）可正常触发并完成
+	// 放行后两个任务都完成
+	comfy.open()
+	require.Equal(t, mdb.RefineTaskSucceeded, waitRefinementTerminal(t, h, task1)["status"])
+	require.Equal(t, mdb.RefineTaskSucceeded, waitRefinementTerminal(t, h, task2)["status"])
+}
+
+// TestRefinementCrossDomainConflict 跨域互斥（ADR-0010）：comfyui 域任务
+// 运行中触发 ace-step 域任务 → 409 Conflict（语义为「目标域被另一域占用」，
+// 不产生任务记录、源素材不被置"改造中"）；占用方终态释放后同批可幂等恢复。
+func TestRefinementCrossDomainConflict(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	comfy := newFakeLocalComfyUI(t)
+	ace := newFakeACEStep(t)
+	store, storageCfg := startMinIOStorage(t)
+	h, mgo := newComfyRefineEngine(t, fakeOV, fakeGen, comfy, storageCfg, ace)
+
+	sourceIDs := collectSomeSources(t, h, mgo, "dog", 1)
+	audioID := insertAudioSource(t, mgo, store, "tune")
+
+	// 任务 1：comfyui 域任务持有域槽（gate 关闭不产出）
+	_, task1 := doTrigger(t, h, sourceIDs[:1])
+	require.NotEmpty(t, task1)
+	waitRefineStatus(t, h, task1, mdb.RefineTaskRunning)
+
+	// ace-step 域触发被拒：409，不产生任务记录、源素材不被置"改造中"
+	code2 := doJSONStatus(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
+		"sourceIDs":       []string{audioID},
+		"mediaType":       mdb.MediaTypeAudio,
+		"mode":            mdb.ModeRegeneration,
+		"captionProfile":  "omni-caption",
+		"generateProfile": "ace-step-local",
+		"variantCount":    4,
+	})
+	require.Equal(t, http.StatusConflict, code2)
+	refineColl, err := mgo.GetCollection("toresa_test", mdb.RefineTaskCollection)
+	require.NoError(t, err)
+	count, err := refineColl.CountDocuments(context.Background(), bson.D{
+		{Key: "generate_profile", Value: "ace-step-local"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(0), count, "被拒触发不产生任务记录")
+
+	// 占用方终态释放域槽后：ace-step 同批重触发幂等恢复（#62 失败语义）
 	comfy.open()
 	terminal := waitRefinementTerminal(t, h, task1)
 	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"])
-	code3, task3 := doTrigger(t, h, sourceIDs[1:])
-	require.Equal(t, http.StatusOK, code3)
-	require.NotEmpty(t, task3)
-	comfy.open()
-	waitRefinementTerminal(t, h, task3)
+	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
+		"sourceIDs":       []string{audioID},
+		"mediaType":       mdb.MediaTypeAudio,
+		"mode":            mdb.ModeRegeneration,
+		"captionProfile":  "omni-caption",
+		"generateProfile": "ace-step-local",
+		"variantCount":    4,
+	})
+	taskID, _ := data["taskID"].(string)
+	require.NotEmpty(t, taskID)
+	require.Equal(t, mdb.RefineTaskSucceeded, waitRefinementTerminal(t, h, taskID)["status"])
 }
 
 // triggerBody 改造触发请求体（generateProfile 可覆盖）。

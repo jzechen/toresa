@@ -171,8 +171,10 @@ func (h *Handler) downloadAudio(ctx context.Context, url string) ([]byte, string
 	return data, contentType, nil
 }
 
-// audioContentType 按音频扩展名给出 HTTP Content-Type，未识别回退通用二进制。
-func audioContentType(filetype string) string {
+// mediaContentType 按容器扩展名查 mime 表给出 HTTP Content-Type（音频/视频
+// 通用；#74 变体入库存档与 file 端点回放：mp4 → video/mp4 等），未识别
+// 回退通用二进制。
+func mediaContentType(filetype string) string {
 	if ct := mime.TypeByExtension("." + filetype); ct != "" {
 		return ct
 	}
