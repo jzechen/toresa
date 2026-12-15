@@ -6,7 +6,7 @@
  *   GET  /material/refinements/:taskID    改造进度轮询（复用端点）
  *   GET  /material/trace/:sourceID        全过程详情聚合（票 #34）
  *   GET  /material/sources/:sourceID/variants  变体列表（票 #53）
- * DTO 与 pkg/manager/dto/define.go 保持一致。
+ * DTO 与 back/pkg/manager/dto/define.go 保持一致。
  */
 import { MATERIAL_BASE, getJSON, postJSON } from './client'
 import { CollectTaskRsp } from './collect'

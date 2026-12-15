@@ -1,6 +1,6 @@
 # toresa
 
-Go project (`cmd/manager`, `cmd/spider`).
+Go 后端在 `back/`（`back/cmd/manager`，可选的 `back/cmd/spider`），与前端 `web/` 平级。
 
 ## Agent skills
 

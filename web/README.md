@@ -20,7 +20,7 @@ bun run check:locales  # 校验中英语言包键位一致（ADR-0009）
 
 - 用户可见文案一律出自 `src/locales/{zh,en}.json`（单 namespace），代码内不写用户文案。
 - 默认中文，header 右上角「中/EN」切换，偏好存 localStorage（key `toresa.lang`）。
-- 接口错误直接展示后端按 Accept-Language 返回的 `msg`（后端语言包见 `pkg/manager/utils/lang/`），前端不按 errcode 自译。
+- 接口错误直接展示后端按 Accept-Language 返回的 `msg`（后端语言包见 `back/pkg/manager/utils/lang/`），前端不按 errcode 自译。
 
 ## 现状（票 #29）
 

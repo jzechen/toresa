@@ -2,7 +2,7 @@
  * 采集任务端点（现有能力复用，无后端新增）：
  *   POST /material/collections        创建采集任务
  *   GET  /material/collections/:taskID 查询任务进度
- * DTO 与 pkg/manager/dto/define.go 保持一致。
+ * DTO 与 back/pkg/manager/dto/define.go 保持一致。
  */
 import { MATERIAL_BASE, getJSON, postJSON } from './client'
 

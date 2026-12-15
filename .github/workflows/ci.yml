@@ -13,7 +13,7 @@ jobs:
 
       # tasks.json 的 flag 必须空格传值：裸 "-c=x" 会被 PowerShell（5.x/7）在 = 处
       # 拆开，且 VSCode 经 pwsh -Command 传输会剥引号，引号包裹救不了
-      # （见 docs/development.md 与 CODING_STANDARDS 规则 6）。
+      # （见 docs/development.md 与 docs/CODING_STANDARDS.md 规则 6）。
       - name: Lint .vscode task commands (PowerShell-safe flag form)
         run: |
           ! grep -nE '"command":[[:space:]]*".*-[a-zA-Z]+=' .vscode/tasks.json
@@ -22,18 +22,23 @@ jobs:
         with:
           go-version: '1.27'
 
+      # Go 模块根在 back/（go.mod 在 back/，模块名仍为 github.com/jzechen/toresa）。
       - name: Build
+        working-directory: back
         run: go build ./...
 
       - name: Vet
+        working-directory: back
         run: go vet ./...
 
       - name: Gofmt
+        working-directory: back
         run: test -z "$(gofmt -l pkg cmd)" || { gofmt -l pkg cmd; exit 1; }
 
       # errcode stringer 新鲜度：新增错误码忘跑 go generate、或给常量写
       # linecomment 改变 String() 输出（ADR-0009 翻译键漂移）都会红
       - name: Check errcode stringer freshness
+        working-directory: back
         run: |
           go install golang.org/x/tools/cmd/stringer@latest
           go generate ./pkg/manager/utils/errcode/
@@ -41,12 +46,14 @@ jobs:
 
       # OpenAPI spec 新鲜度校验：handler 注解改了但没跑 `make openapi` 就会红。
       # swag CLI 与 go.mod 的 swaggo/swag v1.16.6 版本对齐。
+      # make openapi 需在仓库根执行（Makefile 在根、swag 在 back/ 内运行），
+      # 产物 swagger.json 在 back/、提交副本在仓库根 docs/。
       - name: Check OpenAPI spec freshness
         run: |
           go install github.com/swaggo/swag/cmd/swag@v1.16.6
           PATH=$PATH:$(go env GOPATH)/bin make openapi
-          diff -q pkg/manager/server/engine/gin/docsapi/swagger.json docs/openapi.json
-          git diff --exit-code docs/openapi.json pkg/manager/server/engine/gin/docsapi/docs.go
+          diff -q back/pkg/manager/server/engine/gin/docsapi/swagger.json docs/openapi.json
+          git diff --exit-code docs/openapi.json back/pkg/manager/server/engine/gin/docsapi/docs.go
 
       # minio/minio 归档镜像已从 Docker Hub/quay 下架（docs/development.md），
       # testcontainers 只认本地 store：用官方 release 二进制（sha256 校验）自建同名镜像。
@@ -64,6 +71,7 @@ jobs:
       # -p 1 串行起容器，避免资源不足；sina/mdb 的环境依赖测试未设置
       # 对应环境变量时自动跳过（见各 TestMain/测试内 guard）。
       - name: Test
+        working-directory: back
         run: go test -p 1 -timeout 20m ./...
 
   # web/ SPA（toresa-shop）：类型检查 + 构建是前端唯一自动检查（spec 决定不引入

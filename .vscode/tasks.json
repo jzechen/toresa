@@ -5,23 +5,22 @@
       "label": "env: doctor（环境自检）",
       "type": "shell",
       "command": "go run ./cmd/envcheck",
-      "options": {"cwd": "${workspaceFolder}"},
+      "options": {"cwd": "${workspaceFolder}/back"},
       "problemMatcher": []
     },
     {
       "label": "deps: up（MongoDB+MinIO 自启动）",
       "type": "shell",
-      "command": "docker compose up -d",
-      "windows": {"command": "podman compose up -d"},
+      "command": "docker compose -f deploy/docker-compose.yml up -d mongo minio",
+      "windows": {"command": "podman compose -f deploy/docker-compose.yml up -d mongo minio"},
       "options": {"cwd": "${workspaceFolder}"},
-      "problemMatcher": [],
-      "dependsOn": ["env: doctor（环境自检）"]
+      "problemMatcher": []
     },
     {
       "label": "deps: down",
       "type": "shell",
-      "command": "docker compose down",
-      "windows": {"command": "podman compose down"},
+      "command": "docker compose -f deploy/docker-compose.yml down",
+      "windows": {"command": "podman compose -f deploy/docker-compose.yml down"},
       "options": {"cwd": "${workspaceFolder}"},
       "problemMatcher": []
     },
@@ -29,7 +28,7 @@
       "label": "run: manager",
       "type": "shell",
       "command": "go run ./cmd/manager/main.go -c ./cmd/manager/config.yaml --v 4",
-      "options": {"cwd": "${workspaceFolder}"},
+      "options": {"cwd": "${workspaceFolder}/back"},
       "isBackground": true,
       "problemMatcher": [],
       "dependsOn": ["deps: up（MongoDB+MinIO 自启动）"]
@@ -46,7 +45,7 @@
       "label": "test: 全量（集成，包清单用 ./... 防过时）",
       "type": "shell",
       "command": "go test -p 1 -timeout 20m ./...",
-      "options": {"cwd": "${workspaceFolder}"},
+      "options": {"cwd": "${workspaceFolder}/back"},
       "windows": {
         "options": {
           "env": {
@@ -79,14 +78,14 @@
       "label": "fmt: gofmt 检查（CI 同款）",
       "type": "shell",
       "command": "gofmt -l pkg cmd",
-      "options": {"cwd": "${workspaceFolder}"},
+      "options": {"cwd": "${workspaceFolder}/back"},
       "problemMatcher": []
     },
     {
       "label": "build: manager",
       "type": "shell",
       "command": "go build ./cmd/manager/...",
-      "options": {"cwd": "${workspaceFolder}"},
+      "options": {"cwd": "${workspaceFolder}/back"},
       "group": {"kind": "build", "isDefault": true},
       "problemMatcher": ["$go"]
     }

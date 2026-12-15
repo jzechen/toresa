@@ -5,17 +5,17 @@
 ## 本地依赖自启动
 
 ```bash
-go run ./cmd/envcheck  # 环境自检：CLI/compose provider/归档镜像/服务健康，任一失败退出码 1
-docker compose up -d   # MongoDB(27017) + MinIO(9000/9001)，自动创建 toresa 桶
+go -C back run ./cmd/envcheck  # 环境自检：CLI/compose provider/归档镜像/服务健康，任一失败退出码 1
+docker compose -f deploy/docker-compose.yml up -d   # MongoDB(27017) + MinIO(9000/9001)，自动创建 toresa 桶
 ```
 
 自检失败时按各项提示修复（Windows/podman 的完整注意事项见下方专节）；`.vscode` 的 `deps: up` 任务已把自检挂为首环。
 
-连接参数与 `cmd/manager/config.yaml` 默认值一致。
+连接参数与 `back/cmd/manager/config.yaml` 默认值一致。
 
 ## 跑集成测试
 
-MVP 集成测试（`pkg/manager/services/material` 等）基于 testcontainers，需要 Docker。**统一入口是 `make test`**——自动探测 Colima 环境并带上所需变量与 `-p 1`（并用目录锁串行化本机并发测试，见 Makefile 注释）；**定向跑单个包用 `make test-one`**（与全量共用同一把锁：多 agent 会话里定向测试与全量并发同样会 OOM 互杀，裸 `go test` 绕过锁是踩过坑的）：
+MVP 集成测试（`back/pkg/manager/services/material` 等）基于 testcontainers，需要 Docker。**统一入口是 `make test`**——自动探测 Colima 环境并带上所需变量与 `-p 1`（并用目录锁串行化本机并发测试，见 Makefile 注释）；**定向跑单个包用 `make test-one`**（与全量共用同一把锁：多 agent 会话里定向测试与全量并发同样会 OOM 互杀，裸 `go test` 绕过锁是踩过坑的）：
 
 ```bash
 make test-one PKG=./pkg/manager/services/material/
@@ -56,17 +56,17 @@ go test -p 1 ./...
 
 ## 环境依赖型测试的约定
 
-- `pkg/manager/mdb`：需要真实 MongoDB，环境变量 `TORESA_TEST_MONGO` 提供地址（如 `mongodb://root:root@127.0.0.1:27017`），未设置自动跳过
-- `pkg/manager/services/sina`：需要本机浏览器驱动目录，`TORESA_TEST_DRIVE` 指向有效路径，未设置自动跳过
+- `back/pkg/manager/mdb`：需要真实 MongoDB，环境变量 `TORESA_TEST_MONGO` 提供地址（如 `mongodb://root:root@127.0.0.1:27017`），未设置自动跳过
+- `back/pkg/manager/services/sina`：需要本机浏览器驱动目录，`TORESA_TEST_DRIVE` 指向有效路径，未设置自动跳过
 - 其余包（config/generation/screening/storage/openverse/material）用 testcontainers + httptest 假服务，任何环境可跑
 
-**新增测试不得硬编码机器特定路径或主机地址**（CODING_STANDARDS.md 规则），用 testcontainers 或上述环境变量开关。
+**新增测试不得硬编码机器特定路径或主机地址**（docs/CODING_STANDARDS.md 规则），用 testcontainers 或上述环境变量开关。
 
 ## AI 助手真实端点冒烟
 
 自动化测试用 httptest 假服务驱动 agent 循环（行为平价验收，见 ADR-0008）；真实模型端点的手动冒烟按此清单执行（合并 agent 协议层改动后做一次）：
 
-1. 起依赖与管理进程：`docker compose up -d`，然后 `go run ./cmd/manager`（`cmd/manager/config.yaml` 默认参数即可）
+1. 起依赖与管理进程：`docker compose -f deploy/docker-compose.yml up -d`，然后 `go -C back run ./cmd/manager`（`back/cmd/manager/config.yaml` 默认参数即可）
 2. 起前端：开发期 `cd web && bun run dev`（vite dev + CORS 放行）；或 `bun run build` 后把 `config.yaml` 的 `server.webRoot` 指向 `web/dist`，用 manager 同进程托管
 3. 管理端登录 → 设置页：配置 agent 端点与密钥（保存即热生效；端点须 HTTPS，openai-go 仅 loopback 允许明文，见 ADR-0008）
 4. 任意页面唤起右下角 AI 助手抽屉，逐项过：
@@ -79,8 +79,8 @@ go test -p 1 ./...
 ## 代码陷阱备忘
 
 - **mongo-driver 全局设置了 `BSONOptions{UseJSONStructTags: true}`**：缺 bson tag 时回退 json tag；但 `mdb/items.go` 的模型一律显式写 bson tag，新模型照做（`_id` 字段命名 `Id_`）
-- **内联（inline）bson 结构体中不得出现与被内联结构体重复的 key**：驱动静默取外层字段，另一方永远是零值（见 CODING_STANDARDS.md）
-- **errcode**：新增错误码后运行 `go generate ./...` 重新生成 stringer；service 返回的错误必须是 `errcode.ErrCode` 才能被 gin 中间件映射为对应 HTTP 状态码。errcode 常量**不要写 linecomment 充当文案**（会改变 `String()` 输出、漂移翻译键）；新增错误码须同步补 `pkg/manager/utils/lang/locales/{zh,en}.json`（有单测覆盖强制），用户文案见 ADR-0009
+- **内联（inline）bson 结构体中不得出现与被内联结构体重复的 key**：驱动静默取外层字段，另一方永远是零值（见 docs/CODING_STANDARDS.md）
+- **errcode**：新增错误码后运行 `go -C back generate ./...` 重新生成 stringer；service 返回的错误必须是 `errcode.ErrCode` 才能被 gin 中间件映射为对应 HTTP 状态码。errcode 常量**不要写 linecomment 充当文案**（会改变 `String()` 输出、漂移翻译键）；新增错误码须同步补 `back/pkg/manager/utils/lang/locales/{zh,en}.json`（有单测覆盖强制），用户文案见 ADR-0009
 - **Go 工具二进制装在 `~/work/go/bin`（GOBIN 非默认 `~/go/bin`）**：stringer、swag 等装到那里，不在 PATH 时用 `PATH=$PATH:$(go env GOPATH)/bin` 调用；CI 里 `go install` 后同样拼 PATH
 - **mdb `GetCollection` 每次调用会 Ping**：在服务构造期缓存 collection（见 sina/material service），不要在请求路径反复调用
 - Openverse 采集器注意：匿名 `page_size≤20`、单 query 总可见结果 ≤240 条，需要多关键词/多许可分桶而非深翻页（详见 `docs/integrations/openverse.md`）
