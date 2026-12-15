@@ -2012,6 +2012,39 @@
                 }
             }
         },
+        "github_com_jzechen_toresa_pkg_manager_dto.AudioScreeningSetting": {
+            "type": "object",
+            "properties": {
+                "dedupDistance": {
+                    "description": "DedupDistance chromaprint 指纹判重距离",
+                    "type": "integer"
+                },
+                "maxClipRatio": {
+                    "description": "MaxClipRatio 削波样本占比上限，0 表示不检测",
+                    "type": "number"
+                },
+                "maxDurationMs": {
+                    "description": "MaxDurationMs 时长上限（毫秒），0 表示不设上限",
+                    "type": "integer"
+                },
+                "maxSilenceRatio": {
+                    "description": "MaxSilenceRatio 静音样本占比上限，0 表示不检测",
+                    "type": "number"
+                },
+                "minDurationMs": {
+                    "description": "MinDurationMs 时长下限（毫秒），0 表示不设下限",
+                    "type": "integer"
+                },
+                "profile": {
+                    "description": "Profile score 类 profile 名（云端 omni）；空表示音频初筛整体关闭",
+                    "type": "string"
+                },
+                "scoreThreshold": {
+                    "description": "ScoreThreshold 打分阈值，0 表示不按分数淘汰",
+                    "type": "number"
+                }
+            }
+        },
         "github_com_jzechen_toresa_pkg_manager_dto.BrowseAssetsRsp": {
             "type": "object",
             "properties": {
@@ -2381,6 +2414,14 @@
                     "type": "string",
                     "example": "gen-default"
                 },
+                "refAudioDir": {
+                    "description": "RefAudioDir 语音克隆参考音频的 manager 侧导出目录（gpt-sovits Adapter，\n与 GPT-SoVITS 侧 bind mount 同一宿主目录）",
+                    "type": "string"
+                },
+                "refAudioRemote": {
+                    "description": "RefAudioRemote 共享目录在 GPT-SoVITS 服务端可见的路径前缀（gpt-sovits Adapter）",
+                    "type": "string"
+                },
                 "type": {
                     "type": "string",
                     "example": "image-generation"
@@ -2620,6 +2661,14 @@
                     "description": "AestheticThreshold 美学阈值，0 表示不按分淘汰",
                     "type": "number"
                 },
+                "audio": {
+                    "description": "Audio 音频初筛参数（#84）；Profile 空表示音频初筛整体关闭。\nsettings 是 generation 节的整段替换语义（PUT/落库/重启加载都走同一\n形状），audio 缺席即被清零——必须与 config.ScreeningConfig 字段一一\n对应，否则 yaml 配好的音频初筛会被一次 PUT（或重启叠加）静默关闭",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AudioScreeningSetting"
+                        }
+                    ]
+                },
                 "dedupDistance": {
                     "description": "DedupDistance 感知指纹判重距离",
                     "type": "integer"
@@ -2856,6 +2905,11 @@
                 "storageKey": {
                     "type": "string",
                     "example": "sources/665f1a2b3c4d5e6f70819293/audio.wav"
+                },
+                "warning": {
+                    "description": "Warning 超过 caption/评分载荷能力的提示（不拒绝上传，#79 上限语义\n保留；该音频的改造任务会因载荷超限失败，建议压缩后重传）",
+                    "type": "string",
+                    "example": ""
                 }
             }
         },
