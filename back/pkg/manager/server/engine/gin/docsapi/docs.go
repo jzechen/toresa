@@ -920,7 +920,7 @@ const docTemplate = `{
         },
         "/v1/collector/manager/material/collections": {
             "post": {
-                "description": "按关键词发起 Openverse 采集任务（异步执行）；mediaType 缺省 image，audio 走音频端点并在采集时下载入 MinIO（缺存储配置 400）。页数上限 12（Openverse 单 query 最多可见约 12 页结果）。",
+                "description": "按关键词发起采集任务（异步执行）。mediaType 缺省 image；audio 走 Openverse 音频端点并在采集时下载入 MinIO（缺存储配置 400）；video 走开放许可源 source=nasa|archive|commons（缺省 nasa），model 仅 source=polyhaven，两类均采集即下载入 MinIO（缺存储配置 400，#73）。licenses 仅 openverse 任务生效。页数上限 12。",
                 "consumes": [
                     "application/json"
                 ],
@@ -2141,7 +2141,9 @@ const docTemplate = `{
                     "type": "string",
                     "enum": [
                         "image",
-                        "audio"
+                        "audio",
+                        "video",
+                        "model"
                     ],
                     "example": "image"
                 },
@@ -2152,6 +2154,17 @@ const docTemplate = `{
                 "savedCount": {
                     "type": "integer",
                     "example": 96
+                },
+                "source": {
+                    "type": "string",
+                    "enum": [
+                        "openverse",
+                        "nasa",
+                        "archive",
+                        "commons",
+                        "polyhaven"
+                    ],
+                    "example": "openverse"
                 },
                 "status": {
                     "type": "string",
@@ -2209,7 +2222,6 @@ const docTemplate = `{
             "type": "object",
             "required": [
                 "keyword",
-                "licenses",
                 "pages"
             ],
             "properties": {
@@ -2221,7 +2233,6 @@ const docTemplate = `{
                 "licenses": {
                     "type": "array",
                     "maxItems": 16,
-                    "minItems": 1,
                     "items": {
                         "type": "string"
                     },
@@ -2234,7 +2245,9 @@ const docTemplate = `{
                     "type": "string",
                     "enum": [
                         "image",
-                        "audio"
+                        "audio",
+                        "video",
+                        "model"
                     ],
                     "example": "image"
                 },
@@ -2243,6 +2256,18 @@ const docTemplate = `{
                     "maximum": 12,
                     "minimum": 1,
                     "example": 3
+                },
+                "source": {
+                    "type": "string",
+                    "maxLength": 16,
+                    "enum": [
+                        "openverse",
+                        "nasa",
+                        "archive",
+                        "commons",
+                        "polyhaven"
+                    ],
+                    "example": "nasa"
                 }
             }
         },

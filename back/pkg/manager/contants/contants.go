@@ -27,6 +27,22 @@ const (
 	DefaultOpenversePageSize        = 20
 	DefaultOpenverseRequestInterval = 500 * time.Millisecond
 
+	// 视频/3D 开放许可采集源默认值（#73）：四个源均无鉴权 REST，
+	// 统一保守自限速 1 req/s——Commons 合规 UA 上限 200/min，IA/NASA/PolyHaven
+	// 无官方数字，从紧（来源核验见 docs/integrations/cc-video-3d-sources.md）。
+	// UA 须可识别（Wikimedia UA 政策强制；IA bots 指南同要求）。
+	DefaultSourcesUserAgent       = "toresa-collector/0.1 (+https://github.com/jzechen/toresa)"
+	DefaultSourcesRequestInterval = 1 * time.Second
+	DefaultSourcesPageSize        = 20
+	// 视频/3D 源文件与 3D glTF 打包的下载上限（防御异常大文件；超限按失败
+	// 处理不入库——CODING_STANDARDS 规则 7 限界读取）
+	DefaultSourcesMaxDownloadBytes = 200 << 20 // 200 MiB
+
+	DefaultNASABaseURL      = "https://images-api.nasa.gov"
+	DefaultArchiveBaseURL   = "https://archive.org"
+	DefaultCommonsBaseURL   = "https://commons.wikimedia.org"
+	DefaultPolyHavenBaseURL = "https://api.polyhaven.com"
+
 	// 管理端（ADR-0006）
 	DefaultAdminUsername = "admin"
 	DefaultAdminTokenTTL = 24 * time.Hour

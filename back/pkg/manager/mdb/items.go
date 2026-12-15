@@ -31,6 +31,8 @@ const (
 const (
 	MediaTypeImage = "image" // 图像（现网流水线）
 	MediaTypeAudio = "audio" // 音频（音乐/音效/TTS，#61）
+	MediaTypeVideo = "video" // 视频（≤5s 短片段，#68/#73）
+	MediaTypeModel = "model" // 3D 模型（glTF/STL，#68/#73）
 
 	ModeRegeneration = "regeneration" // 再生成：源素材 → caption → 文生
 	ModeTransform    = "transform"    // 变换：源素材为底 remix/repaint（音频 a2a，#61）
@@ -64,9 +66,13 @@ const (
 	ReviewDecisionReject  = "reject"  // 淘汰 → 淘汰
 )
 
-// 采集任务类型
+// 采集任务类型（openverse 覆盖 image/audio；视频与 3D 走专用开放许可源，#73）
 const (
 	CollectTaskTypeOpenverse = "openverse"
+	CollectTaskTypeNASA      = "nasa"      // NASA Image and Video Library（视频，全库 PD）
+	CollectTaskTypeArchive   = "archive"   // Internet Archive（视频，licenseurl 过滤）
+	CollectTaskTypeCommons   = "commons"   // Wikimedia Commons（视频，extmetadata 过滤）
+	CollectTaskTypePolyHaven = "polyhaven" // Poly Haven（3D，全库 CC0）
 )
 
 // 导出包状态（状态机：pending → packing → ready；失败 failed 并记录错误。
@@ -78,16 +84,19 @@ const (
 	ExportFailed  = "failed"  // 打包失败，错误已记录
 )
 
-// SourceMaterial 源素材：从开放许可聚合 API（Openverse）采集的原始素材元数据。
-// 来源 URL 全局唯一约束保证重复采集不产生重复源素材；
+// SourceMaterial 源素材：从开放许可聚合 API（Openverse）与专用开放许可源
+// （NASA/Internet Archive/Wikimedia Commons/Poly Haven，#73）采集的原始素材
+// 元数据。来源 URL 全局唯一约束保证重复采集不产生重复源素材；
 // license/attribution/creator 字段满足 CC 署名义务。
 // 音频源素材（#63）：采集时即下载文件入 MinIO（duration/filetype 为音频元数据，
 // storage_key 指向 sources/… 对象）；图像链路维持实时代理，storage_key 为空。
+// 视频/3D 源素材（#73）：同音频采集即下载（视频单文件 / 3D 为 glTF 打包 zip），
+// _id 带来源前缀（如 nasa:…/polyhaven:…）防跨源冲突。
 // 自有素材（#79）：业务端上传，License/Source 标记 own，storage_key/file_type
 // 指向本地对象（ADR-0004）。
 type SourceMaterial struct {
-	Id_               string    `bson:"_id"`        // Openverse 素材标识
-	MediaType         string    `bson:"media_type"` // 素材类型：image/audio（#61）
+	Id_               string    `bson:"_id"`        // 源站素材标识（openverse 原样；#73 各源带前缀）
+	MediaType         string    `bson:"media_type"` // 素材类型：image/audio（#61）、video/model（#73）
 	TaskID            string    `bson:"task_id"`    // 采集自哪个任务
 	Keyword           string    `bson:"keyword"`    // 采集关键词
 	Title             string    `bson:"title"`
@@ -107,7 +116,7 @@ type SourceMaterial struct {
 	Width             int32     `bson:"width"`
 	Height            int32     `bson:"height"`
 	Duration          int32     `bson:"duration"`     // 音频时长（毫秒，#63）；图像恒为 0
-	Filetype          string    `bson:"filetype"`     // 音频容器格式（mp3/ogg/wav…，#63）
+	Filetype          string    `bson:"filetype"`     // 容器格式：音频 mp3/ogg/wav…（#63）、视频 mp4/webm、3D 打包 zip（#73）
 	Caption           string    `bson:"caption"`      // 特征描述：改造阶段生成（ADR-0003）
 	RefineError       string    `bson:"refine_error"` // 最近一次改造失败的错误，成功后清空
 	Status            string    `bson:"status"`
@@ -157,11 +166,11 @@ type Asset struct {
 	CreatedAt    time.Time `bson:"created_at"`
 }
 
-// CollectTask 采集任务：一次 Openverse 采集的配置与进度。
+// CollectTask 采集任务：一次 Openverse / 专用开放许可源（#73）采集的配置与进度。
 type CollectTask struct {
 	Id_        string    `bson:"_id"`
 	Type       string    `bson:"type"`
-	MediaType  string    `bson:"media_type"` // 素材类型：image（历史任务缺省）/audio（#63）
+	MediaType  string    `bson:"media_type"` // 素材类型：image（历史任务缺省）/audio（#63）/video、model（#73）
 	Keyword    string    `bson:"keyword"`
 	Pages      int32     `bson:"pages"`
 	Licenses   []string  `bson:"licenses"`

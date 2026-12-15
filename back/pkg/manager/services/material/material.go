@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jzechen/toresa/pkg/manager/ccsources"
 	"github.com/jzechen/toresa/pkg/manager/config"
 	"github.com/jzechen/toresa/pkg/manager/dto"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
@@ -32,12 +33,17 @@ import (
 type Handler struct {
 	conf   *config.CollectorManager
 	client *openverse.Client
-	store  *storage.Client   // 对象存储（MinIO），未配置时为 nil
-	source *mongo.Collection // 源素材集合
-	task   *mongo.Collection // 采集任务集合
-	refine *mongo.Collection // 改造任务集合
-	asset  *mongo.Collection // 素材（变体）集合
-	expo   *mongo.Collection // 导出包集合
+	// 视频/3D 开放许可源客户端（#73）
+	nasa      *ccsources.NASAClient
+	archive   *ccsources.ArchiveClient
+	commons   *ccsources.CommonsClient
+	polyhaven *ccsources.PolyHavenClient
+	store     *storage.Client   // 对象存储（MinIO），未配置时为 nil
+	source    *mongo.Collection // 源素材集合
+	task      *mongo.Collection // 采集任务集合
+	refine    *mongo.Collection // 改造任务集合
+	asset     *mongo.Collection // 素材（变体）集合
+	expo      *mongo.Collection // 导出包集合
 	// localGPU 本地 GPU 池（容量 1，#62/#64）：本地推理 Adapter（comfyui 等）
 	// 的改造任务独占同机单卡，任务级串行换班；云端 Adapter 不经此信号量
 	localGPU chan struct{}
@@ -83,6 +89,10 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 			ClientSecret:    cfg.Openverse.ClientSecret,
 			RequestInterval: cfg.Openverse.RequestInterval,
 		}),
+		nasa: ccsources.NewNASAClient(cfg.Sources.NASABaseURL, cfg.Sources.UserAgent, cfg.Sources.RequestInterval),
+		archive: ccsources.NewArchiveClient(cfg.Sources.ArchiveBaseURL, cfg.Sources.UserAgent, cfg.Sources.RequestInterval),
+		commons: ccsources.NewCommonsClient(cfg.Sources.CommonsBaseURL, cfg.Sources.UserAgent, cfg.Sources.RequestInterval),
+		polyhaven: ccsources.NewPolyHavenClient(cfg.Sources.PolyHavenBaseURL, cfg.Sources.UserAgent, cfg.Sources.RequestInterval),
 		store:    store,
 		source:   source,
 		task:     task,
@@ -164,20 +174,49 @@ func (h *Handler) ensureIndexes() {
 }
 
 // CreateCollectTask 创建采集任务并异步触发执行。
-// audio 任务要求对象存储已配置（采集时即下载入 MinIO，#61/#63），缺配置在创建期拒绝。
+// audio/video/model 任务要求对象存储已配置（采集时即下载入 MinIO，
+// #61/#63/#73），缺配置在创建期拒绝；video/model 的采集源由 mediaType+source
+// 决定（video 缺省 nasa，model 仅 polyhaven，#73）。
 func (h *Handler) CreateCollectTask(ctx context.Context, req *dto.CreateCollectTaskReq) (*dto.CreateCollectTaskRsp, error) {
 	mediaType := req.MediaType
 	if mediaType == "" {
 		mediaType = mdb.MediaTypeImage // 历史行为：缺省图像，实时代理不落盘
 	}
-	if mediaType == mdb.MediaTypeAudio && h.store == nil {
+
+	// 源选择：openverse 覆盖 image/audio；video/model 走专用开放许可源
+	source := req.Source
+	switch mediaType {
+	case mdb.MediaTypeImage, mdb.MediaTypeAudio:
+		if source != "" && source != mdb.CollectTaskTypeOpenverse {
+			return nil, errcode.InvalidArgument
+		}
+		source = mdb.CollectTaskTypeOpenverse
+	case mdb.MediaTypeVideo:
+		if source == "" {
+			source = mdb.CollectTaskTypeNASA // 缺省主力源：全库 PD 零许可歧义（#70）
+		}
+		switch source {
+		case mdb.CollectTaskTypeNASA, mdb.CollectTaskTypeArchive, mdb.CollectTaskTypeCommons:
+		default:
+			return nil, errcode.InvalidArgument
+		}
+	case mdb.MediaTypeModel:
+		if source != "" && source != mdb.CollectTaskTypePolyHaven {
+			return nil, errcode.InvalidArgument
+		}
+		source = mdb.CollectTaskTypePolyHaven
+	default:
+		return nil, errcode.InvalidArgument
+	}
+	if mediaType != mdb.MediaTypeImage && h.store == nil {
+		// audio（#63）与 video/model（#73）采集时即下载入 MinIO，缺存储配置在创建期拒绝
 		return nil, errcode.InvalidArgument
 	}
 
 	now := time.Now()
 	task := mdb.CollectTask{
 		Id_:       primitive.NewObjectID().Hex(),
-		Type:      mdb.CollectTaskTypeOpenverse,
+		Type:      source,
 		MediaType: mediaType,
 		Keyword:   req.Keyword,
 		Pages:     int32(req.Pages),
@@ -193,7 +232,7 @@ func (h *Handler) CreateCollectTask(ctx context.Context, req *dto.CreateCollectT
 	// 异步执行：任务进度通过 GetCollectTask 轮询
 	go h.run(task)
 
-	klog.V(2).InfoS("collect task created", "taskID", task.Id_, "mediaType", task.MediaType, "keyword", task.Keyword, "pages", task.Pages)
+	klog.V(2).InfoS("collect task created", "taskID", task.Id_, "type", task.Type, "mediaType", task.MediaType, "keyword", task.Keyword, "pages", task.Pages)
 	return &dto.CreateCollectTaskRsp{TaskID: task.Id_}, nil
 }
 
@@ -214,6 +253,7 @@ func (h *Handler) GetCollectTask(ctx context.Context, req *dto.GetCollectTaskReq
 	return &dto.CollectTaskRsp{
 		TaskID:     task.Id_,
 		MediaType:  mediaType,
+		Source:     task.Type,
 		Status:     task.Status,
 		Keyword:    task.Keyword,
 		Pages:      task.Pages,
@@ -225,10 +265,11 @@ func (h *Handler) GetCollectTask(ctx context.Context, req *dto.GetCollectTaskReq
 	}, nil
 }
 
-// run 执行采集任务：逐页串行请求 Openverse（遵循使用条款），逐条入库，
+// run 执行采集任务：逐页串行请求源站（遵循各源使用条款），逐条入库，
 // 进度实时落库供查询；失败记录错误并停留在 failed 状态（可重试）。
-// 按任务媒体类型分发：image 走 images 端点实时代理，audio 走 audio 端点
-// 采集即下载（#61/#63 的差异点）。
+// 按任务类型分发：openverse 按 mediaType 走 images（实时代理）/audio
+// （采集即下载，#61/#63）；nasa/archive/commons/polyhaven 为视频/3D
+// 专用源，采集即下载（#73）。
 func (h *Handler) run(task mdb.CollectTask) {
 	ctx := context.Background() // 不随创建任务的请求结束而取消
 
@@ -237,9 +278,8 @@ func (h *Handler) run(task mdb.CollectTask) {
 		return
 	}
 
-	licenses := strings.Join(task.Licenses, ",")
-	if task.MediaType == mdb.MediaTypeAudio {
-		// 音频采集把文件下载入 MinIO（#63）；桶在任务级确保一次
+	if task.MediaType != mdb.MediaTypeImage {
+		// 音频（#63）与视频/3D（#73）采集把文件下载入 MinIO；桶在任务级确保一次
 		if err := h.store.EnsureBucket(ctx); err != nil {
 			h.fail(task.Id_, fmt.Errorf("ensure bucket: %w", err))
 			return
@@ -248,11 +288,22 @@ func (h *Handler) run(task mdb.CollectTask) {
 	found, saved := int32(0), int32(0)
 	for page := int32(1); page <= task.Pages; page++ {
 		var err error
-		switch task.MediaType {
-		case mdb.MediaTypeAudio:
-			found, saved, err = h.collectAudioPage(ctx, task, page, licenses, found, saved)
+		switch task.Type {
+		case mdb.CollectTaskTypeNASA:
+			found, saved, err = h.collectNASAPage(ctx, task, page, found, saved)
+		case mdb.CollectTaskTypeArchive:
+			found, saved, err = h.collectArchivePage(ctx, task, page, found, saved)
+		case mdb.CollectTaskTypeCommons:
+			found, saved, err = h.collectCommonsPage(ctx, task, page, found, saved)
+		case mdb.CollectTaskTypePolyHaven:
+			found, saved, err = h.collectPolyHavenPage(ctx, task, page, found, saved)
 		default:
-			found, saved, err = h.collectImagePage(ctx, task, page, licenses, found, saved)
+			licenses := strings.Join(task.Licenses, ",")
+			if task.MediaType == mdb.MediaTypeAudio {
+				found, saved, err = h.collectAudioPage(ctx, task, page, licenses, found, saved)
+			} else {
+				found, saved, err = h.collectImagePage(ctx, task, page, licenses, found, saved)
+			}
 		}
 		if err != nil {
 			h.fail(task.Id_, err)
