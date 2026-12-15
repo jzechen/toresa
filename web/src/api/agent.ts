@@ -7,7 +7,7 @@
  *   POST /agent/chats/:chatID/confirms     确认/取消确认卡 → SSE 续流
  *
  * SSE 读取：messages/confirms 是 POST，不能用 EventSource，用 fetch 流式读取解析。
- * 帧类型（pkg/manager/dto/agent.go）：
+ * 帧类型（back/pkg/manager/dto/agent.go）：
  *   delta           → { text }                                   增量文本（可能一次性整轮）
  *   pending_confirm → { confirmID, tool, args, summary }          写工具确认卡
  *   done            → { actions, messageID }

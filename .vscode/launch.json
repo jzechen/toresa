@@ -6,8 +6,8 @@
       "type": "go",
       "request": "launch",
       "mode": "debug",
-      "program": "${workspaceFolder}/cmd/manager",
-      "args": ["-c=${workspaceFolder}/cmd/manager/config.yaml", "--v=4"],
+      "program": "${workspaceFolder}/back/cmd/manager",
+      "args": ["-c=${workspaceFolder}/back/cmd/manager/config.yaml", "--v=4"],
       "cwd": "${workspaceFolder}",
       "preLaunchTask": "deps: up（MongoDB+MinIO 自启动）"
     },
@@ -37,7 +37,7 @@
       "type": "go",
       "request": "launch",
       "mode": "test",
-      "program": "${workspaceFolder}/pkg/manager/services/material",
+      "program": "${workspaceFolder}/back/pkg/manager/services/material",
       "windows": {
         "env": {
           "DOCKER_HOST": "npipe:////./pipe/podman-machine-default",
@@ -58,7 +58,7 @@
       "type": "go",
       "request": "launch",
       "mode": "test",
-      "program": "${workspaceFolder}/pkg/manager/services/agent",
+      "program": "${workspaceFolder}/back/pkg/manager/services/agent",
       "windows": {
         "env": {
           "DOCKER_HOST": "npipe:////./pipe/podman-machine-default",

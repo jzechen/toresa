@@ -21,6 +21,7 @@ check: fmt test test-web
 
 # 定向单包测试：与 make test 共用同一把目录锁与 -p 1（多 agent 会话并发跑
 # 定向测试同样会 OOM 互杀，与全量并发时亦然；裸 go test 绕过锁是踩过坑的）。
+# Go 模块根在 back/（go -C back），PKG 用相对 back/ 的包路径。
 # 用法：make test-one PKG=./pkg/manager/services/material/
 test-one:
 	@test -n "$(PKG)" || { echo "用法: make test-one PKG=./pkg/xxx/"; exit 2; }
@@ -33,14 +34,15 @@ test-one:
 	  done; \
 	  echo "$$$$" > "$$lock/pid"; \
 	  trap "rm -rf \"$${lock}\"" EXIT INT TERM; \
-	  go test -p 1 -timeout 20m $(PKG)'
+	  go -C back test -p 1 -timeout 20m $(PKG)'
 
 # 重新生成 OpenAPI spec（swag 注解 → docsapi/swagger.json → docs/openapi.json）；
-# CI 有同款新鲜度校验（重新生成后 diff），改了 handler 注解忘跑这个会红
+# Go 模块根在 back/，swag 在 back/ 内运行、产物落到仓库根 docs/。CI 有同款新鲜度校验
+# （重新生成后 diff），改了 handler 注解忘跑这个会红
 openapi:
-	swag init -g cmd/manager/main.go --output pkg/manager/server/engine/gin/docsapi \
+	cd back && swag init -g cmd/manager/main.go --output pkg/manager/server/engine/gin/docsapi \
 	  --outputTypes go,json --parseDependency --parseInternal
-	cp pkg/manager/server/engine/gin/docsapi/swagger.json docs/openapi.json
+	cp back/pkg/manager/server/engine/gin/docsapi/swagger.json docs/openapi.json
 
 test:
 	@sh -c 'lock="$(TORESA_TEST_LOCK)"; \
@@ -52,11 +54,11 @@ test:
 	  done; \
 	  echo "$$$$" > "$$lock/pid"; \
 	  trap "rm -rf \"$${lock}\"" EXIT INT TERM; \
-	  go test -p 1 -timeout 20m ./...'
+	  go -C back test -p 1 -timeout 20m ./...'
 
 test-web:
 	cd web && bun install --frozen-lockfile && bun run check:locales && bun run build
 
-# CI 同款检查：任何未格式化文件即失败
+# CI 同款检查：任何未格式化文件即失败（Go 模块根在 back/）
 fmt:
-	@out=$$(gofmt -l pkg cmd); if [ -n "$$out" ]; then echo "gofmt 未格式化："; echo "$$out"; exit 1; fi
+	@out=$$(gofmt -l back/pkg back/cmd); if [ -n "$$out" ]; then echo "gofmt 未格式化："; echo "$$out"; exit 1; fi

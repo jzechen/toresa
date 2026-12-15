@@ -3,7 +3,7 @@
  *   POST /material/exports                  发起导出（异步打包，单包 ≤500 条且 ≤1 GiB）
  *   GET  /material/exports/:exportID        轮询打包状态（pending|packing|ready|failed）
  *   GET  /material/exports/:exportID/file   zip 流（素材文件 + metadata.json 清单）
- * 业务端匿名端点，无需登录态。DTO 与 pkg/manager/dto/define.go 保持一致。
+ * 业务端匿名端点，无需登录态。DTO 与 back/pkg/manager/dto/define.go 保持一致。
  */
 import { MATERIAL_BASE, getJSON, postJSON } from './client'
 import i18n from '@/lib/i18n'

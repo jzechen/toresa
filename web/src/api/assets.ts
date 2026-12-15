@@ -2,7 +2,7 @@
  * 已上架素材端点（spec §7.2：GET /material/assets + 排序/搜索扩展）：
  *   GET  /material/assets                  浏览已上架（keyword/mediaType/license/sortBy/order/offset/limit）
  *   GET  /material/assets/:assetID/file    素材文件本体（网格缩略图与详情大图 <img> 直引）
- * DTO 与 pkg/manager/dto/define.go 保持一致。
+ * DTO 与 back/pkg/manager/dto/define.go 保持一致。
  */
 import { MATERIAL_BASE, getJSON } from './client'
 

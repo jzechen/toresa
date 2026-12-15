@@ -43,6 +43,9 @@ docker-compose.override.yml
 /data/
 /ref-audio/
 
+# manager 运行期 Selenium drive 目录（config.yaml drive.path 默认值，由程序自建）
+/browser/
+
 # web 前端（Vite + React）
 web/node_modules/
 web/dist/

@@ -7,7 +7,7 @@
 ## 0. 从零到跑通路线图
 
 1. **装 Podman 与环境**（§5 前置）：`docs/development.md` Windows + Podman 节。
-2. **拉起容器栈**（§5）：clone 仓库 → 建 `config.local.yaml`（可先空文件）→ `container-up.bat` → `/healthz` 探活通过。
+2. **拉起容器栈**（§5）：clone 仓库 → 建 `config.local.yaml`（可先空文件）→ `deploy/windows/container-up.bat` → `/healthz` 探活通过。
 3. **装推理服务**（§6）：GPT-SoVITS 整合包（常驻）→ ComfyUI 便携包 + 模型权重 → ACE-Step（与 ComfyUI 换班，可后装）。
 4. **配置 Profile 与管理员**（§7）：`config.local.yaml` 补 apiKey/admin 引导 → 管理端登录 → PUT settings 配置 4 个 profile。
 5. **端到端验收**（§8）：生图链路（采集→改造→初筛→待审）+ 音频链路（t2a/a2a/TTS）+ 吞吐实测记录。
@@ -18,7 +18,7 @@
 | 服务 | 地址 | 形态 | 探活 |
 |---|---|---|---|
 | manager | `0.0.0.0:9302` | 容器（Containerfile + compose 服务 + `/healthz`，运维基线已落地） | `curl -s http://127.0.0.1:9302/healthz`（compose healthcheck 同源） |
-| MongoDB | `127.0.0.1:27017` | 容器，compose 自带 healthcheck | `docker compose ps` |
+| MongoDB | `127.0.0.1:27017` | 容器，compose 自带 healthcheck | `docker compose -f deploy/docker-compose.yml ps` |
 | MinIO | `127.0.0.1:9000`（API）/ `9001`（控制台） | 容器，scratch 自建镜像**无 healthcheck** | `curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:9000/minio/health/live` |
 | ComfyUI | `127.0.0.1:8188` | 原生，便携包 v0.48.x | `curl -s http://127.0.0.1:8188/system_stats` |
 | ACE-Step | `127.0.0.1:7865` | 原生，官方 Gradio | `curl -s http://127.0.0.1:7865/` |
@@ -28,8 +28,8 @@
 
 ## 2. 启动顺序与自启策略
 
-1. **开机自启（容器侧）**：登录后 `podman machine start` → `docker compose up -d`（mongo → MinIO → manager）。随登录启动项脚本化，见 `scripts/windows/README.md`。
-2. **手动拉起（推理服务）**：`scripts/windows/` 下每服务一个 `.bat`。默认**不自启**；如需自启，按 `scripts/windows/README.md` 的计划任务说明自行注册。
+1. **开机自启（容器侧）**：登录后 `podman machine start` → `docker compose -f deploy/docker-compose.yml up -d`（mongo → MinIO → manager）。随登录启动项脚本化，见 `deploy/windows/README.md`。
+2. **手动拉起（推理服务）**：`deploy/windows/` 下每服务一个 `.bat`。默认**不自启**；如需自启，按 `deploy/windows/README.md` 的计划任务说明自行注册。
 3. manager 启动不依赖推理服务（任务触发时才调用），顺序无强约束；但**触发任务前请确认目标服务已拉起**。
 
 ## 3. 显存预算（8GB）
@@ -52,15 +52,15 @@ GPU 互斥的执行层：manager 触发任务时检查「本地 GPU 池」是否
 
 前置阅读 `docs/development.md` 的 Windows + Podman 节（hyperv machine、`DOCKER_HOST=npipe:////./pipe/podman-machine-default`、compose provider 等）。
 
-日常启停用 `scripts/windows/container-up.bat` / `container-down.bat`（podman machine start → compose up/down，up 末尾自动探活 `/healthz`）；手动等价命令：
+日常启停用 `deploy/windows/container-up.bat` / `deploy/windows/container-down.bat`（podman machine start → compose up/down，up 末尾自动探活 `/healthz`）；手动等价命令：
 
 ```powershell
 podman machine start
-docker compose up -d --build   # mongo + MinIO + manager（manager 首次启动 --build 构建镜像）
+docker compose -f deploy/docker-compose.yml up -d --build   # mongo + MinIO + manager（manager 首次启动 --build 构建镜像）
 ```
 
 - **MinIO 镜像坑**：官方 scratch 镜像在 podman 远端构建会丢可执行位，Windows 侧本地 `FROM scratch` 自建归档镜像，步骤见 `docs/development.md`。
-- **manager 配置**：容器内置 `config.yaml` 缺省值（工作目录 `/app`），容器侧覆盖经 bind mount `cmd/manager/config.local.yaml`（只读，深合并语义不变），不用环境变量（viper 未显式 BindEnv）。**首次部署必须先创建该文件（可为空文件）**——bind mount 对缺文件会建成目录导致 manager 起不来。容器内连 compose 服务名，最小覆盖样例：
+- **manager 配置**：容器内置 `config.yaml` 缺省值（工作目录 `/app`），容器侧覆盖经 bind mount `back/cmd/manager/config.local.yaml`（只读，深合并语义不变），不用环境变量（viper 未显式 BindEnv）。**首次部署必须先创建该文件（可为空文件）**——bind mount 对缺文件会建成目录导致 manager 起不来。容器内连 compose 服务名，最小覆盖样例：
 
   ```yaml
   mongo:
@@ -71,8 +71,8 @@ docker compose up -d --build   # mongo + MinIO + manager（manager 首次启动 
   # baseURL 指宿主机推理服务时用 host.containers.internal，见 §7
   ```
 
-- **manager 镜像**：仓库根 `Containerfile`（golang:1.27-alpine 构建 → alpine 运行，`CGO_ENABLED=0` 静态二进制）；仓库根 `.dockerignore` 已把 `*.local.yaml` 排除在构建上下文外，凭据不会进镜像。
-- **healthcheck**：compose 引用 `GET /healthz`（无 JWT、不探测依赖，进程存活即 ok）；管理页可看健康状态 `docker compose ps`。
+- **manager 镜像**：`deploy/Containerfile`（golang:1.27-alpine 构建 → alpine 运行，`CGO_ENABLED=0` 静态二进制）；仓库根（构建上下文根）`.dockerignore` 已把 `*.local.yaml` 排除在构建上下文外，凭据不会进镜像。
+- **healthcheck**：compose 引用 `GET /healthz`（无 JWT、不探测依赖，进程存活即 ok）；管理页可看健康状态 `docker compose -f deploy/docker-compose.yml ps`。
 
 ## 6. 推理服务安装（从零）
 
@@ -81,7 +81,7 @@ docker compose up -d --build   # mongo + MinIO + manager（manager 首次启动 
 ### 6.1 GPT-SoVITS（TTS，唯一常驻，先装）
 
 1. 下载官方 **Windows 一键整合包**（7z，v2Pro/v5 系列，[Releases 页](https://github.com/RVC-Boss/GPT-SoVITS/releases)），7-Zip 解压到 `D:\ai\GPT-SoVITS`。
-2. 拉起：`scripts/windows/start-gpt-sovits.bat`（内部跑 `runtime\python.exe api_v2.py -a 127.0.0.1 -p 9880`，HTTP + 流式）。
+2. 拉起：`deploy/windows/start-gpt-sovits.bat`（内部跑 `runtime\python.exe api_v2.py -a 127.0.0.1 -p 9880`，HTTP + 流式）。
 3. 探活：`curl http://127.0.0.1:9880/`。首次调用会按请求参数加载 v2Pro/v5 底模，无独立下载步骤（整合包自带）。
 4. **参考音频目录**：manager 容器写源音频到 bind mount 的 `仓库根\ref-audio\`（compose 已挂到容器 `/ref-audio`），GPT-SoVITS 直接读同一目录——profile 的 `refAudioRemote` 填该目录的 Windows 路径（如 `D:/toresa/ref-audio`），见 §7。
 
@@ -93,7 +93,7 @@ docker compose up -d --build   # mongo + MinIO + manager（manager 首次启动 
    - `text_encoders/qwen_3_4b_fp4_flux2.safetensors`（3.85GB，fp4 文本编码器——8GB 卡第一优先手段）
    - `vae/flux2-vae.safetensors`
    - 对照候选：`checkpoints/` 放 `z_image_turbo_int8_convrot.safetensors`（6.2GB，中文字渲染强时切换）
-3. 拉起：`scripts/windows/start-comfyui.bat`（`python_embeded\python.exe main.py --port 8188`）。**不加任何 CLI flags**（默认 DynamicVRAM + async-offload 即最优）；只在显存仍爆时加 `--lowvram` / `--vram-headroom 1.5`；**不要装 GGUF 自定义节点**（原生量化快 2 倍+）。
+3. 拉起：`deploy/windows/start-comfyui.bat`（`python_embeded\python.exe main.py --port 8188`）。**不加任何 CLI flags**（默认 DynamicVRAM + async-offload 即最优）；只在显存仍爆时加 `--lowvram` / `--vram-headroom 1.5`；**不要装 GGUF 自定义节点**（原生量化快 2 倍+）。
 4. 探活：`curl http://127.0.0.1:8188/system_stats`。
 
 ### 6.3 ACE-Step（音乐/音效，与 ComfyUI 换班）
@@ -101,7 +101,7 @@ docker compose up -d --build   # mongo + MinIO + manager（manager 首次启动 
 1. `git clone https://github.com/ACE-Step/ACE-Step` 到 `D:\ai\ACE-Step`，建 Python 3.10+ venv。
 2. 装依赖：`pip install torch --index-url https://download.pytorch.org/whl/cu126`，再 `pip install -r requirements.txt`，最后 `pip install triton-windows`。
 3. 首次启动自动从 HuggingFace 下载 v1-3.5B 权重（国内网络可设 `HF_ENDPOINT=https://hf-mirror.com`）。
-4. 拉起：`scripts/windows/start-ace-step.bat`（`python app.py --port 7865 --cpu_offload true --overlapped_decode true`；入口文件名以所装版本官方 README 为准）。
+4. 拉起：`deploy/windows/start-ace-step.bat`（`python app.py --port 7865 --cpu_offload true --overlapped_decode true`；入口文件名以所装版本官方 README 为准）。
 5. 探活：`curl http://127.0.0.1:7865/`。**显存换班纪律**：与 ComfyUI 互斥，同时只跑一个（§3）。
 
 ### 6.4 各服务要点与坑的完整清单
@@ -181,4 +181,4 @@ curl -s -H "Authorization: Bearer <JWT>" \
 
 本文档随 [#66](https://github.com/jzechen/toresa/issues/66) 定稿：§0 路线图、§6 从零安装、§8 端到端 runbook 为本次新增；§8.4 吞吐表待 Windows 真机实测后回填。
 
-运维基线（#85）已在 macOS Colima（Docker 环境）实测通过：manager 容器内完整构建拉起（低内存宿主需 `-p 1` + `GOGC=30`，见 Containerfile 注释）、`/healthz` 返回 200、compose healthcheck 置 healthy、容器内经服务名连通 mongo/MinIO、经 `host.docker.internal`（Podman 即 `host.containers.internal`，文档与 profile 样例统一用后者）访问宿主机服务。**Windows + Podman 真机复验与开机自启实测按 §0 路线图第 5 步执行，结果记录在 #66。**
+运维基线（#85）已在 macOS Colima（Docker 环境）实测通过：manager 容器内完整构建拉起（低内存宿主需 `-p 1` + `GOGC=30`，见 deploy/Containerfile 注释）、`/healthz` 返回 200、compose healthcheck 置 healthy、容器内经服务名连通 mongo/MinIO、经 `host.docker.internal`（Podman 即 `host.containers.internal`，文档与 profile 样例统一用后者）访问宿主机服务。**Windows + Podman 真机复验与开机自启实测按 §0 路线图第 5 步执行，结果记录在 #66。**

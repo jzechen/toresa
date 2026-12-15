@@ -1,13 +1,17 @@
-# 构建上下文瘦身：manager 镜像只需 Go 源码与 cmd/manager 配置
+# 构建上下文瘦身（context = 仓库根，见 deploy/docker-compose.yml）。
+# manager 镜像只需 back/ 的 Go 源码与其 cmd/manager 配置；根目录其余东西不入上下文。
 web/
 _legacy/
-scripts/
+deploy/
 docs/
-.account/
-browser/
-.git/
 .github/
+.git/
+back/.vscode/
+**/*.local.yaml
 *.local.yaml
 docker-compose*.yml
 Containerfile
 .dockerignore
+browser/
+data/
+ref-audio/

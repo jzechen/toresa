@@ -1,6 +1,6 @@
 # Openverse API 集成参考
 
-采集器（`pkg/manager/openverse`）所依赖的 Openverse API 事实，2026-12-11 对生产 API 实测验证。改采集器前读这里，避免重爬文档。
+采集器（`back/pkg/manager/openverse`）所依赖的 Openverse API 事实，2026-12-11 对生产 API 实测验证。改采集器前读这里，避免重爬文档。
 
 ## 基础
 

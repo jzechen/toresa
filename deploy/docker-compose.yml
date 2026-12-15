@@ -1,28 +1,34 @@
 # 本地开发环境自启动：manager（API 服务）+ MongoDB（元数据）+ MinIO（素材文件，ADR-0004）
 #
-# 用法：
-#   docker compose up -d
+# 用法（compose 文件在 deploy/，从仓库根执行）：
+#   docker compose -f deploy/docker-compose.yml up -d
 #
 #
-# 连接参数与 cmd/manager/config.yaml 默认值一致：
+# 连接参数与 back/cmd/manager/config.yaml 默认值一致：
 #   mongo:  mongodb://root:root@127.0.0.1:27017   （config.yaml 中的 172.17.0.1 是 docker 网桥地址，二者等价）
 #   minio:  127.0.0.1:9000  控制台 http://127.0.0.1:9001  （minioadmin/minioadmin）
 #
 # 说明：
 # - 不需要 mc 初始化容器：manager 的 storage 客户端启动时幂等建桶（BucketExists→MakeBucket），
-#   见 pkg/manager/storage/storage.go
+#   见 back/pkg/manager/storage/storage.go
 # - MinIO 社区镜像已归档（dl.min.io 410、Docker Hub 已下架 minio/* 全部镜像），
 #   不要升级 tag，也不要依赖在线拉取
-# - 本机镜像版本不便改动时，可在 docker-compose.override.yml（已 gitignore）覆盖 image，
+# - 本机镜像版本不便改动时，可在 deploy/docker-compose.override.yml（已 gitignore）覆盖 image，
 #   compose 会自动合并且不影响仓库标准
+
+# 固定项目名为 toresa：compose 文件搬到 deploy/ 后默认项目名会变成 deploy，
+# 会导致旧的 toresa 容器/数据卷（toresa_mongo-data、toresa_minio-data）被孤立、
+# 端口被旧栈占用而新栈起不来。显式钉住项目名即复用原有卷与容器命名。
+name: toresa
 
 services:
   manager:
     # manager 容器（#85）：Containerfile 多阶段构建；连 compose 服务名 mongo/minio，
     # 覆盖配置经 bind mount config.local.yaml（viper 深合并，不用环境变量）
+    # 构建上下文为仓库根（本文件在 deploy/，故 context 取 ..），Go 模块根在 back/。
     build:
-      context: .
-      dockerfile: Containerfile
+      context: ..
+      dockerfile: deploy/Containerfile
     image: toresa-manager:local
     restart: unless-stopped
     ports:
@@ -30,11 +36,11 @@ services:
     # config.local.yaml 被 .gitignore 隔离，首次部署须先创建（可为空文件），
     # 内容样例见 docs/deployment.md §5；缺文件时 bind mount 会被 Docker 建成目录
     volumes:
-      - ./cmd/manager/config.local.yaml:/app/config.local.yaml:ro
+      - ../back/cmd/manager/config.local.yaml:/app/config.local.yaml:ro
       # TTS 语音克隆参考音频导出目录（#83/#66）：manager 写源音频到容器内 /ref-audio，
       # GPT-SoVITS（原生 Windows）经 refAudioRemote 前缀读同一宿主目录
       # （gpt-sovits-local profile 的 refAudioDir 固定填 /ref-audio）
-      - ./ref-audio:/ref-audio
+      - ../ref-audio:/ref-audio
     depends_on:
       mongo:
         condition: service_healthy
