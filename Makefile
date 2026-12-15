@@ -22,6 +22,9 @@ check: fmt test test-web
 # 定向单包测试：与 make test 共用同一把目录锁与 -p 1（多 agent 会话并发跑
 # 定向测试同样会 OOM 互杀，与全量并发时亦然；裸 go test 绕过锁是踩过坑的）。
 # Go 模块根在 back/（go -C back），PKG 用相对 back/ 的包路径。
+# -count=1 禁用测试缓存：定向跑常为验证非 Go 改动（config.yaml 等），
+# cached "ok" 会把改动假绿（#76 merger 实抓）；定向跑量小，值得每次真跑。
+# 全量 make test 保留缓存。
 # 用法：make test-one PKG=./pkg/manager/services/material/
 test-one:
 	@test -n "$(PKG)" || { echo "用法: make test-one PKG=./pkg/xxx/"; exit 2; }
@@ -34,7 +37,7 @@ test-one:
 	  done; \
 	  echo "$$$$" > "$$lock/pid"; \
 	  trap "rm -rf \"$${lock}\"" EXIT INT TERM; \
-	  go -C back test -p 1 -timeout 20m $(PKG)'
+	  go -C back test -count=1 -p 1 -timeout 20m $(PKG)'
 
 # 重新生成 OpenAPI spec（swag 注解 → docsapi/swagger.json → docs/openapi.json）；
 # Go 模块根在 back/，swag 在 back/ 内运行、产物落到仓库根 docs/。CI 有同款新鲜度校验

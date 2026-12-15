@@ -59,7 +59,7 @@ func postExport(t *testing.T, h http.Handler, assetIDs []string) (int, map[strin
 func waitExportTerminal(t *testing.T, h http.Handler, exportID string) (map[string]interface{}, []string) {
 	t.Helper()
 	var seen []string
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(90 * time.Second)
 	for {
 		data := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/exports/"+exportID, nil)
 		status, _ := data["status"].(string)

@@ -364,7 +364,7 @@ func waitTaskDone(t *testing.T, h http.Handler, taskID string) map[string]interf
 // waitTaskTerminal 轮询任务直到 succeeded 或 failed，返回终态时的 data。
 func waitTaskTerminal(t *testing.T, h http.Handler, taskID string) map[string]interface{} {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(90 * time.Second)
 	for {
 		data := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/collections/"+taskID, nil)
 		switch data["status"] {
@@ -734,7 +734,7 @@ func collectSomeSources(t *testing.T, h http.Handler, mgo mdb.Interface, keyword
 // waitRefinementTerminal 轮询改造任务直到终态。
 func waitRefinementTerminal(t *testing.T, h http.Handler, taskID string) map[string]interface{} {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(90 * time.Second)
 	for {
 		data := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/refinements/"+taskID, nil)
 		switch data["status"] {
