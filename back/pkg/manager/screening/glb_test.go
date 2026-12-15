@@ -21,8 +21,8 @@ func buildGLB(t *testing.T, js []byte) []byte {
 	t.Helper()
 	out := make([]byte, 0, 20+len(js))
 	out = append(out, "glTF"...)
-	out = binary.LittleEndian.AppendUint32(out, 2)             // version
-	out = binary.LittleEndian.AppendUint32(out, 0)             // length（占位，末尾回填）
+	out = binary.LittleEndian.AppendUint32(out, 2) // version
+	out = binary.LittleEndian.AppendUint32(out, 0) // length（占位，末尾回填）
 	out = binary.LittleEndian.AppendUint32(out, uint32(len(js)))
 	out = append(out, "JSON"...)
 	out = append(out, js...)
