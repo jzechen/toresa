@@ -33,12 +33,17 @@ type AdminLoginRsp struct {
 
 // CreateCollectTaskReq 创建采集任务：关键词、页数、许可范围。
 // mediaType 缺省 image；audio 走 Openverse 音频端点并在采集时下载入 MinIO（#63）。
+// video/model 走专用开放许可源（#73）：video 可选 source=nasa|archive|commons
+// （缺省 nasa，全库 PD 零许可歧义），model 仅 source=polyhaven（全库 CC0），
+// 两类均采集即下载入 MinIO（缺存储配置 400）；licenses 仅 openverse 任务生效
+// （PD/CC0 源的许可由源侧决定，IA/Commons 在落库侧按 NC/ND 排除硬过滤）。
 // 页数上限 12：Openverse 单 query 最多可见约 12 页结果。
 type CreateCollectTaskReq struct {
 	Keyword   string   `json:"keyword" binding:"required,max=200" example:"sunset"`
 	Pages     int      `json:"pages" binding:"required,min=1,max=12" example:"3"`
-	Licenses  []string `json:"licenses" binding:"required,min=1,max=16" example:"cc0,by"`
-	MediaType string   `json:"mediaType" binding:"omitempty,oneof=image audio" example:"image" enums:"image,audio"`
+	Licenses  []string `json:"licenses" binding:"omitempty,max=16" example:"cc0,by"`
+	MediaType string   `json:"mediaType" binding:"omitempty,oneof=image audio video model" example:"image" enums:"image,audio,video,model"`
+	Source    string   `json:"source" binding:"omitempty,max=16" example:"nasa" enums:"openverse,nasa,archive,commons,polyhaven"`
 }
 
 // CreateCollectTaskRsp 创建采集任务的返回。
@@ -54,7 +59,8 @@ type GetCollectTaskReq struct {
 // CollectTaskRsp 采集任务进度。
 type CollectTaskRsp struct {
 	TaskID     string   `json:"taskID" example:"665f1a2b3c4d5e6f70819293"`
-	MediaType  string   `json:"mediaType" example:"image" enums:"image,audio"`
+	MediaType  string   `json:"mediaType" example:"image" enums:"image,audio,video,model"`
+	Source     string   `json:"source" example:"openverse" enums:"openverse,nasa,archive,commons,polyhaven"`
 	Status     string   `json:"status" example:"running" enums:"running,succeeded,failed"`
 	Keyword    string   `json:"keyword" example:"sunset"`
 	Pages      int32    `json:"pages" example:"3"`

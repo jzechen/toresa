@@ -32,6 +32,7 @@ type CollectorManager struct {
 	Scraper    ScrapeConfig     `yaml:"scraper"`
 	Drive      DriveConfig      `yaml:"drive"`
 	Openverse  OpenverseConfig  `yaml:"openverse"`
+	Sources    SourcesConfig    `yaml:"sources"`
 	Generation GenerationConfig `yaml:"generation"`
 	Storage    StorageConfig    `yaml:"storage"`
 	Admin      AdminConfig      `yaml:"admin"`
@@ -168,6 +169,32 @@ func (conf *CollectorManager) SetDefaultConfig() {
 	}
 	if len(conf.Openverse.Licenses) == 0 {
 		conf.Openverse.Licenses = append(conf.Openverse.Licenses, DefaultOpenverseLicenses...)
+	}
+
+	// 视频/3D 采集源（#73）
+	if conf.Sources.UserAgent == "" {
+		conf.Sources.UserAgent = DefaultSourcesUserAgent
+	}
+	if conf.Sources.RequestInterval <= 0 {
+		conf.Sources.RequestInterval = DefaultSourcesRequestInterval
+	}
+	if conf.Sources.PageSize <= 0 {
+		conf.Sources.PageSize = DefaultSourcesPageSize
+	}
+	if conf.Sources.MaxDownloadBytes <= 0 {
+		conf.Sources.MaxDownloadBytes = DefaultSourcesMaxDownloadBytes
+	}
+	if conf.Sources.NASABaseURL == "" {
+		conf.Sources.NASABaseURL = DefaultNASABaseURL
+	}
+	if conf.Sources.ArchiveBaseURL == "" {
+		conf.Sources.ArchiveBaseURL = DefaultArchiveBaseURL
+	}
+	if conf.Sources.CommonsBaseURL == "" {
+		conf.Sources.CommonsBaseURL = DefaultCommonsBaseURL
+	}
+	if conf.Sources.PolyHavenBaseURL == "" {
+		conf.Sources.PolyHavenBaseURL = DefaultPolyHavenBaseURL
 	}
 
 	// drive
