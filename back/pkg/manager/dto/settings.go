@@ -45,10 +45,27 @@ type ScreeningSetting struct {
 	// DedupDistance 感知指纹判重距离
 	DedupDistance int `json:"dedupDistance" bson:"dedupDistance"`
 	// Audio 音频初筛参数（#84）；Profile 空表示音频初筛整体关闭。
-	// settings 是 generation 节的整段替换语义（PUT/落库/重启加载都走同一
-	// 形状），audio 缺席即被清零——必须与 config.ScreeningConfig 字段一一
-	// 对应，否则 yaml 配好的音频初筛会被一次 PUT（或重启叠加）静默关闭
+	// Model 3D 初筛参数（#75）；两者同样受整段替换语义约束——必须与
+	// config.ScreeningConfig 字段一一对应，否则 yaml 配好的段会被一次 PUT
+	//（或重启叠加）静默清零
 	Audio AudioScreeningSetting `json:"audio" bson:"audio"`
+	// Model 3D 初筛参数（#75）；Profile 空表示 3D 初筛整体关闭
+	Model ModelScreeningSetting `json:"model" bson:"model"`
+}
+
+// ModelScreeningSetting 3D 初筛参数：config.ModelScreeningConfig 的
+// settings/API 形状（字段与 config 层一一对应，零值语义同 config 层）。
+type ModelScreeningSetting struct {
+	// Profile score 类 profile 名（云端 vl 模型）；空表示 3D 初筛整体关闭
+	Profile string `json:"profile" bson:"profile"`
+	// ScoreThreshold 快照打分阈值，0 表示不按分数淘汰
+	ScoreThreshold float64 `json:"scoreThreshold" bson:"scoreThreshold"`
+	// MinTriangles 面数下限，0 表示不设下限
+	MinTriangles int `json:"minTriangles" bson:"minTriangles"`
+	// MaxTriangles 面数上限，0 表示不设上限
+	MaxTriangles int `json:"maxTriangles" bson:"maxTriangles"`
+	// MaxFileMB 模型文件大小上限（MB），0 表示不设上限
+	MaxFileMB int `json:"maxFileMB" bson:"maxFileMB"`
 }
 
 // AudioScreeningSetting 音频初筛参数：config.AudioScreeningConfig 的
