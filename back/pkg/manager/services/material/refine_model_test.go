@@ -9,18 +9,20 @@ package material_test
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jzechen/toresa/pkg/manager/config"
+	"github.com/jzechen/toresa/pkg/manager/mdb"
 	managergin "github.com/jzechen/toresa/pkg/manager/server/engine/gin"
 	"github.com/jzechen/toresa/pkg/manager/services"
-	"github.com/jzechen/toresa/pkg/manager/mdb"
 	"github.com/jzechen/toresa/pkg/manager/storage"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
@@ -328,4 +330,123 @@ func TestRefinementModelTriggerContract(t *testing.T) {
 		"variantCount":    4,
 	})
 	require.Equal(t, http.StatusBadRequest, code)
+}
+
+// ---------------------------------------------------------------------------
+// 3D 初筛（#75：规则层 + 快照 vl 打分，无指纹判重）
+
+// minimalParseableGLB 构造可解析的极小 glb（header + JSON chunk，meshes 空
+// → 面数 0）：面数规则用例的受控输入（testGLB 不可解析，只用于回放断言）。
+func minimalParseableGLB(t *testing.T) []byte {
+	t.Helper()
+	js := []byte(`{"asset": {"version": "2.0"}, "meshes": []}`)
+	out := make([]byte, 0, 20+len(js))
+	out = append(out, "glTF"...)
+	out = binary.LittleEndian.AppendUint32(out, 2)
+	out = binary.LittleEndian.AppendUint32(out, 0)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(js)))
+	out = append(out, "JSON"...)
+	out = append(out, js...)
+	for len(out)%4 != 0 {
+		out = append(out, ' ')
+	}
+	binary.LittleEndian.PutUint32(out[8:12], uint32(len(out)))
+	return out
+}
+
+// TestRefinementModelScreeningRules 面数规则（#75 初筛第一层）：glb 可解析
+// 但面数低于下限的变体被淘汰（原因 score_below_threshold、分数 0），且不再
+// 消耗云端快照评分调用。
+func TestRefinementModelScreeningRules(t *testing.T) {
+	comfy := newFakeLocalComfy3D(t)
+	comfy.open()
+	comfy.mu.Lock()
+	comfy.viewGLB = minimalParseableGLB(t) // 面数 0
+	comfy.mu.Unlock()
+	score := newFakeAudioScore(t, 8)
+	imgSrv := newFakeSourceImageServer(t)
+
+	// 手工装配：MinTriangles=1 的 3D 初筛配置
+	fakeOV := newFakeOpenverse(t)
+	mgo := startMongo(t)
+	cfg := newTestConfig(fakeOV.baseURL())
+	cfg.Generation = config.GenerationConfig{
+		Profiles: []config.ProviderProfile{
+			{Name: "comfyui-3d", Type: "generate", BaseURL: comfy.server.URL, Model: "hunyuan3d-2mini", Adapter: "comfyui", Workflow: modelWorkflow3D},
+			{Name: "model-score", Type: config.ProviderTypeScore, BaseURL: score.server.URL, Model: "qwen3.8-omni-flash"},
+		},
+		Screening: config.ScreeningConfig{Model: config.ModelScreeningConfig{
+			Profile: "model-score", MinTriangles: 1,
+		}},
+	}
+	_, storageCfg := startMinIOStorage(t)
+	cfg.Storage = storageCfg
+	h := managergin.NewGinEngine(services.NewHandler(cfg, mgo)).CreateHandler()
+
+	sourceID := insertImageSource(t, mgo, imgSrv.URL+"/source.png", "thin")
+	terminal := triggerModel3D(t, h, sourceID, nil)
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "task data: %v", terminal)
+
+	for _, a := range variantsOf(t, h, sourceID) {
+		require.Equal(t, mdb.AssetRejected, a["status"])
+		require.Equal(t, mdb.AssetRejectLowScore, a["rejectReason"])
+		require.InDelta(t, 0, a["score"], 0.0001)
+	}
+	require.Equal(t, 0, score.callCount(), "规则淘汰的变体不消耗云端评分调用")
+}
+
+// TestRefinementModelScreeningSnapshotScoring 快照 vl 打分（#75 初筛第二层）：
+// 快照按图像形态（data URL）喂 score 类 profile；低于阈值的变体淘汰、达标
+// 的进入待审；快照分数持久化供终审对照。
+func TestRefinementModelScreeningSnapshotScoring(t *testing.T) {
+	comfy := newFakeLocalComfy3D(t)
+	comfy.open()
+	comfy.mu.Lock()
+	comfy.viewGLB = minimalParseableGLB(t)
+	comfy.mu.Unlock()
+	// 按调用序：v1 达标 8、v2 低分 3、v3 达标 8、v4 低分 3
+	score := newFakeAudioScore(t, 8, 3, 8, 3)
+	imgSrv := newFakeSourceImageServer(t)
+
+	fakeOV := newFakeOpenverse(t)
+	mgo := startMongo(t)
+	cfg := newTestConfig(fakeOV.baseURL())
+	cfg.Generation = config.GenerationConfig{
+		Profiles: []config.ProviderProfile{
+			{Name: "comfyui-3d", Type: "generate", BaseURL: comfy.server.URL, Model: "hunyuan3d-2mini", Adapter: "comfyui", Workflow: modelWorkflow3D},
+			{Name: "model-score", Type: config.ProviderTypeScore, BaseURL: score.server.URL, Model: "qwen3.8-omni-flash"},
+		},
+		Screening: config.ScreeningConfig{Model: config.ModelScreeningConfig{
+			Profile: "model-score", ScoreThreshold: 6,
+		}},
+	}
+	_, storageCfg := startMinIOStorage(t)
+	cfg.Storage = storageCfg
+	h := managergin.NewGinEngine(services.NewHandler(cfg, mgo)).CreateHandler()
+
+	sourceID := insertImageSource(t, mgo, imgSrv.URL+"/source.png", "scored")
+	terminal := triggerModel3D(t, h, sourceID, nil)
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "task data: %v", terminal)
+
+	variants := variantsOf(t, h, sourceID)
+	require.Len(t, variants, 4)
+	require.Equal(t, mdb.AssetPendingReview, variants[0]["status"])
+	require.Equal(t, mdb.AssetRejected, variants[1]["status"])
+	require.Equal(t, mdb.AssetPendingReview, variants[2]["status"])
+	require.Equal(t, mdb.AssetRejected, variants[3]["status"])
+	require.InDelta(t, 8, variants[0]["score"], 0.0001)
+	require.InDelta(t, 3, variants[1]["score"], 0.0001)
+
+	// 打分请求形状：快照 PNG 以 image data URL 内嵌（复用图像评分形状）
+	reqs := score.requests()
+	require.Len(t, reqs, 4)
+	content := reqs[0]["messages"].([]interface{})[0].(map[string]interface{})["content"].([]interface{})
+	var imageURL string
+	for _, block := range content {
+		b := block.(map[string]interface{})
+		if b["type"] == "image_url" {
+			imageURL = b["image_url"].(map[string]interface{})["url"].(string)
+		}
+	}
+	require.True(t, strings.HasPrefix(imageURL, "data:image/png;base64,"), "score input: %q", imageURL)
 }
