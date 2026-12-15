@@ -41,6 +41,7 @@ docker-compose.override.yml
 
 # Local data volumes (docker-compose bind mounts)
 /data/
+/ref-audio/
 
 # web 前端（Vite + React）
 web/node_modules/
