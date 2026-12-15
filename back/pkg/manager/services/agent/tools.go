@@ -40,6 +40,7 @@ const (
 	ToolCreateCollect      = "create_collect_task"
 	ToolTriggerRefine      = "trigger_refinement"
 	ToolTriggerAudioRefine = "trigger_audio_refinement"
+	ToolTriggerModelRefine = "trigger_model_refinement"
 	ToolListSources        = "list_sources"
 	ToolBrowseAssets       = "browse_assets"
 	ToolMaterialDetail     = "get_material_detail"
@@ -108,6 +109,24 @@ func ToolDefs() []agent.ToolDef {
 							"description": "音频源素材 ID 列表"},
 						"mode": {"type": "string", "enum": ["transform", "regeneration"],
 							"description": "改造方式：transform=以源素材为底变换（缺省）/ regeneration=再生成"},
+						"variantCount": {"type": "integer", "description": "每条源素材的变体数 4~8，缺省 4"}
+					}
+				}`),
+			},
+		},
+		{
+			Type: "function",
+			Function: agent.ToolDefFunc{
+				Name: ToolTriggerModelRefine,
+				Description: "对一批图片源素材触发 3D 改造（图生 3D：源图直接驱动生成网格模型，变体进入待审）。" +
+					"这是写操作，需要用户在确认卡上确认后才会真正执行。sourceIDs 可从 list_sources（mediaType=image）结果获取；" +
+					"改造所用的生成配置由系统按服务端设置解析，无需也无法在参数中指定。",
+				Parameters: json.RawMessage(`{
+					"type": "object",
+					"required": ["sourceIDs"],
+					"properties": {
+						"sourceIDs": {"type": "array", "items": {"type": "string"},
+							"description": "图片源素材 ID 列表（图生 3D 以图片为源）"},
 						"variantCount": {"type": "integer", "description": "每条源素材的变体数 4~8，缺省 4"}
 					}
 				}`),
@@ -231,6 +250,27 @@ func (s *turnState) dispatch(ctx context.Context, call agent.ToolCall) agent.Too
 			Summary: audioRefineSummary(args),
 		}}
 
+	case ToolTriggerModelRefine:
+		// 护栏复用 refines 单轮计数（#77/#87：同为一次有成本改造任务，
+		// 与图像/音频改造合计 ≤1 批/轮）
+		if s.refines >= 1 {
+			return toolRefusal("单条消息最多发起 1 批改造任务，本轮已经发起过一次，不能再触发。请向用户说明并建议新起一条消息。")
+		}
+		args, reject := parseModelRefineArgs(call.Function.Arguments, s.maxRefine)
+		if reject != "" {
+			return toolRefusal(reject)
+		}
+		// 3D 生成 profile 由服务端按配置解析（不向模型暴露，#77）；
+		// 链路未就绪时即时拒绝，不出确认卡（#62/#64 失败语义：不静默）
+		if _, _, reject := s.h.resolveModelProfiles(); reject != "" {
+			return toolRefusal(reject)
+		}
+		s.refines++
+		return agent.ToolOutcome{Pause: &agent.PendingWrite{
+			Call:    call,
+			Summary: modelRefineSummary(args),
+		}}
+
 	case ToolListSources:
 		var args struct {
 			Keyword   string `json:"keyword"`
@@ -338,6 +378,30 @@ func (s *turnState) executeConfirmed(ctx context.Context, tool, args string) str
 			MediaType:       mdb.MediaTypeAudio,
 			Mode:            argsv.Mode,
 			CaptionProfile:  captionProfile,
+			GenerateProfile: generateProfile,
+			VariantCount:    argsv.VariantCount,
+		})
+		if err != nil {
+			return writeFailure(err)
+		}
+		return marshalToolResult(rsp)
+
+	case ToolTriggerModelRefine:
+		argsv, reject := parseModelRefineArgs(args, s.maxRefine)
+		if reject != "" {
+			return "执行失败：" + reject
+		}
+		// 确认期间配置可能热更新（ADR-0006），执行时按当次快照解析 profile；
+		// 解析失败以明确错误回灌，不静默（#62/#64）。3D 无 caption 腿（#75），
+		// CaptionProfile 不下发
+		generateProfile, _, reject := s.h.resolveModelProfiles()
+		if reject != "" {
+			return "执行失败：" + reject
+		}
+		rsp, err := s.h.material.TriggerRefinement(ctx, &dto.TriggerRefinementReq{
+			SourceIDs:       argsv.SourceIDs,
+			MediaType:       mdb.MediaTypeModel,
+			Mode:            mdb.ModeTransform, // 图生 3D 只有变换一态（#71）
 			GenerateProfile: generateProfile,
 			VariantCount:    argsv.VariantCount,
 		})
@@ -459,6 +523,47 @@ func parseAudioRefineArgs(raw string, maxSources int) (audioRefineArgs, string) 
 	return out, ""
 }
 
+// modelRefineArgs 3D 改造工具参数（#75）：不暴露 profile，服务端解析；
+// 图生 3D 只有 transform 一态（#71），工具面不设 mode 参数。
+type modelRefineArgs struct {
+	SourceIDs    []string
+	VariantCount int
+}
+
+func parseModelRefineArgs(raw string, maxSources int) (modelRefineArgs, string) {
+	var rawArgs struct {
+		SourceIDs    []string `json:"sourceIDs"`
+		VariantCount int      `json:"variantCount"`
+	}
+	if err := strictUnmarshal(raw, &rawArgs); err != nil {
+		return modelRefineArgs{}, "参数不是合法 JSON 对象：" + err.Error()
+	}
+	if len(rawArgs.SourceIDs) == 0 {
+		return modelRefineArgs{}, "缺少 sourceIDs（源素材 ID 列表）参数"
+	}
+	if maxSources > 0 && len(rawArgs.SourceIDs) > maxSources {
+		return modelRefineArgs{}, fmt.Sprintf("单批改造最多 %d 条源素材（当前 %d 条），请拆分批次", maxSources, len(rawArgs.SourceIDs))
+	}
+	out := modelRefineArgs{
+		SourceIDs:    rawArgs.SourceIDs,
+		VariantCount: rawArgs.VariantCount,
+	}
+	if out.VariantCount == 0 {
+		out.VariantCount = 4
+	}
+	if out.VariantCount < 4 || out.VariantCount > 8 {
+		return out, fmt.Sprintf("variantCount 超出范围 4~8（当前 %d）", out.VariantCount)
+	}
+	return out, ""
+}
+
+// modelRefineSummary 3D 改造确认卡 Summary（与 audioRefineSummary 同一契约：
+// 媒体类型/改造方式/变体数/源素材数，不含 profile 信息）。
+func modelRefineSummary(args modelRefineArgs) string {
+	return fmt.Sprintf("对 %d 条图片源素材触发 3D 改造（图生 3D，每条 %d 个变体）",
+		len(args.SourceIDs), args.VariantCount)
+}
+
 // audioModeText 改造方式的确认卡展示文本（#61：变换优先为缺省）。
 func audioModeText(mode string) string {
 	if mode == mdb.ModeRegeneration {
@@ -503,6 +608,27 @@ func (h *Handler) resolveAudioProfiles() (captionProfile, generateProfile, rejec
 		return "", "", "音频改造链路未就绪：未配置 ace-step 型生成 profile（请先在服务端设置中配置），暂时无法触发音频改造"
 	}
 	return caption, generate, ""
+}
+
+// resolveModelProfiles 按配置解析 3D 改造使用的 generate profile（#75，
+// #77 同一纪律：不向 LLM 暴露 profile，服务端解析）。第二个返回值预留
+// caption 位（3D 无 caption 腿，恒为空，保持与 resolveAudioProfiles 同构的
+// 调用形状）。第三个返回值非空表示链路未就绪/配置缺失，调用方以明确错误
+// 即时拒绝，不静默（#62/#64）。
+//
+// 解析规则：generate 取第一个 comfyui 型 generate profile——当前唯一具备
+// 图生 3D 能力（ModelGenerator）的 Adapter；能力缺失（配了生图型 OpenAI
+// 兼容 profile 等）不在本层重复校验：触发侧 TriggerRefinement 按同一缝隙
+// 校验并拒绝（触发即拒，#75），本层只负责选名。
+func (h *Handler) resolveModelProfiles() (generateProfile, captionProfile, reject string) {
+	snap := h.conf.GenerationSnapshot()
+	for i := range snap.Profiles {
+		p := &snap.Profiles[i]
+		if p.Type == config.ProviderTypeGenerate && p.Adapter == generation.AdapterNameComfyUI {
+			return p.Name, "", ""
+		}
+	}
+	return "", "", "3D 改造链路未就绪：未配置 comfyui 型生成 profile（请先在服务端设置中配置），暂时无法触发 3D 改造"
 }
 
 // audioProfileOf 取第一个指定类型的 profile 名。
