@@ -77,6 +77,10 @@ func (g *Engine) CreateHandler() http.Handler {
 	agentGroup.GET("/chats/:chatID/messages", g.getAgentMessages)
 	agentGroup.POST("/chats/:chatID/confirms", g.confirmAgentMessage)
 
+	// 运维：容器探活（#85）——公开无 JWT，供 compose healthcheck / 部署探活引用；
+	// 不触碰 mongo/MinIO 依赖（进程活着即 ok，依赖故障由具体端点的错误语义暴露）
+	g.GET("/healthz", g.healthz)
+
 	// TODO: add router handle here
 
 	// OpenAPI spec（raw JSON，由 swag 注解生成，`make openapi` 重新生成；
@@ -112,6 +116,19 @@ func (g *Engine) hello(ctx *gin.Context) {
 	klog.V(4).InfoS("hello")
 	rsp, err := g.services.Hello(ctx.Request.Context(), &dto.NullRsp{})
 	response.JsonResponse(ctx, "hello", rsp, err)
+}
+
+// healthz 容器探活（#85）：公开无 JWT，进程存活即 200。
+//
+//	@Summary		健康检查
+//	@Description	容器/部署探活端点（compose healthcheck 引用）；无鉴权，不探测依赖，
+//	@Description	进程存活即返回 200 ok（依赖故障由具体业务端点的错误语义暴露）。
+//	@Tags			ops
+//	@Produce		json
+//	@Success		200	{object}	response.Envelope{data=dto.NullRsp}	"进程存活"
+//	@Router			/healthz [get]
+func (g *Engine) healthz(ctx *gin.Context) {
+	ctx.JSON(http.StatusOK, gin.H{"code": 0, "msg": "ok", "module": "ops/healthz"})
 }
 
 // login

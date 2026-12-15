@@ -8,6 +8,38 @@
     },
     "basePath": "/",
     "paths": {
+        "/healthz": {
+            "get": {
+                "description": "容器/部署探活端点（compose healthcheck 引用）；无鉴权，不探测依赖，\n进程存活即返回 200 ok（依赖故障由具体业务端点的错误语义暴露）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ops"
+                ],
+                "summary": "健康检查",
+                "responses": {
+                    "200": {
+                        "description": "进程存活",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.NullRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/v1/collector/manager/admin/auth/login": {
             "post": {
                 "description": "单管理员账号密码校验，成功后签发 HS256 JWT（Bearer）与过期时间。",
