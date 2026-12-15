@@ -30,6 +30,21 @@ scraper:
     tweet:
       main: true
       comment: false
+# 视频/3D 开放许可采集源（#73）：NASA Image and Video Library / Internet
+# Archive / Wikimedia Commons（video）与 Poly Haven（model）。四源均无鉴权；
+# 下列字段全部有可用缺省，本段整体可省略（写不写均可跑），仅 UA/限速/
+# 下载上限/源地址需调整时才覆盖。改动需重启 manager 容器（文件配置不走
+# settings 热更新）。限速 1 req/s 为从紧方向的客户端自限速，无需放宽验证；
+# 下载上限兼兜 Poly Haven glTF 打包 zip（3D 单包）。
+# sources:
+#   userAgent: "toresa-collector/0.1 (+https://github.com/jzechen/toresa)"
+#   requestInterval: 1s
+#   pageSize: 20
+#   maxDownloadBytes: 209715200   # 200 MiB
+#   nasaBaseURL: "https://images-api.nasa.gov"
+#   archiveBaseURL: "https://archive.org"
+#   commonsBaseURL: "https://commons.wikimedia.org"
+#   polyhavenBaseURL: "https://api.polyhaven.com"
 drive:
   type: chrome
   port: 9005
