@@ -43,7 +43,7 @@ type NASAResult struct {
 type nasaSearchResponse struct {
 	Collection struct {
 		Items []struct {
-			Href  string `json:"href"`
+			Href  string       `json:"href"`
 			Data  []NASAResult `json:"data"`
 			Links []struct {
 				Href string `json:"href"`

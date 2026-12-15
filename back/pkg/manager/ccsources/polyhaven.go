@@ -30,13 +30,13 @@ func NewPolyHavenClient(baseURL, userAgent string, interval time.Duration) *Poly
 // PolyHavenAsset 全量索引（GET /assets?type=models）的单条目。
 // authors 键为作者名（值为贡献类型如 "All"），按惯例署名用键名集合。
 type PolyHavenAsset struct {
-	AssetID      string            `json:"asset_id"`
-	Authors      map[string]string `json:"authors"`
-	Categories   []string          `json:"categories"`
-	Tags         []string          `json:"tags"`
-	ThumbnailURL string            `json:"thumbnail_url"`
-	PolyCount    int               `json:"polycount"`
-	DownloadCount int              `json:"download_count"`
+	AssetID       string            `json:"asset_id"`
+	Authors       map[string]string `json:"authors"`
+	Categories    []string          `json:"categories"`
+	Tags          []string          `json:"tags"`
+	ThumbnailURL  string            `json:"thumbnail_url"`
+	PolyCount     int               `json:"polycount"`
+	DownloadCount int               `json:"download_count"`
 }
 
 // PolyHavenFileEntry 单文件直链（CDN dl.polyhaven.org）与校验信息。
