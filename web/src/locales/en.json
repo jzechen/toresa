@@ -135,6 +135,7 @@
     "totalCount": "{{count}} items",
     "empty": "No published assets yet. Publish pending items from the admin review queue.",
     "selectAria": "Select asset {{id}}",
+    "modelPlaceholder": "3D model",
     "selectedCount": "{{count}} selected",
     "overLimit": " (exceeds the {{limit}}-item export limit)",
     "exportSelected": "Export Selected",

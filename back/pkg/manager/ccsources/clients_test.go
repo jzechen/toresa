@@ -34,11 +34,11 @@ func TestNASAClientSearchAndAssets(t *testing.T) {
 				"items": []any{
 					map[string]any{
 						"data": []any{map[string]any{
-							"nasa_id":       "NHQ_2020_0311_Going Forward",
-							"title":         "Going Forward",
-							"photographer":  "Bill Ingalls",
-							"date_created":  "2020-03-11T00:00:00Z",
-							"keywords":      []string{"Jupiter"},
+							"nasa_id":      "NHQ_2020_0311_Going Forward",
+							"title":        "Going Forward",
+							"photographer": "Bill Ingalls",
+							"date_created": "2020-03-11T00:00:00Z",
+							"keywords":     []string{"Jupiter"},
 						}},
 						"links": []any{map[string]any{
 							"href": "https://images-assets.nasa.gov/thumb.jpg",
@@ -189,7 +189,7 @@ func TestPolyHavenClientIndexAndFiles(t *testing.T) {
 				"2k": map[string]any{
 					"gltf": map[string]any{"url": "https://dl.polyhaven.org/ArmChair_01.gltf", "size": 10},
 					"include": map[string]any{
-						"ArmChair_01.bin":  map[string]any{"url": "https://dl.polyhaven.org/ArmChair_01.bin", "size": 20},
+						"ArmChair_01.bin":   map[string]any{"url": "https://dl.polyhaven.org/ArmChair_01.bin", "size": 20},
 						"textures/diff.jpg": map[string]any{"url": "https://dl.polyhaven.org/diff.jpg", "size": 30},
 					},
 				},

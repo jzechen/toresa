@@ -11,7 +11,8 @@
 3. **装推理服务**（§6）：GPT-SoVITS 整合包（常驻）→ ComfyUI 便携包 + 模型权重 → ACE-Step（与 ComfyUI 换班，可后装）。
 4. **配置 Profile 与管理员**（§7）：`config.local.yaml` 补 apiKey/admin 引导 → 管理端登录 → PUT settings 配置 4 个 profile。
 5. **端到端验收**（§8）：生图链路（采集→改造→初筛→待审）+ 音频链路（t2a/a2a/TTS）+ 吞吐实测记录。
-6. 回填实测数字到本文档与选型研究文档（#66 定稿收尾）。
+6. **视频/3D 链路增量**（§3/§6.2/§7/§8.5，#68 已实现待真机验证）：ComfyUI 补视频/3D 权重 → `config.local.yaml` 覆盖 `sources:`（可缺省）→ PUT settings 补 video-caption/视频/3D profile 与 `screening.video`/`screening.model` → 按 §8.6 真机 runbook 冒烟（NASA 采集单 → t2v 一条 → 图生 3D 一条）。
+7. 回填实测数字到本文档与选型研究文档（#66/#76 定稿收尾）。
 
 ## 1. 端口总表
 
@@ -37,10 +38,10 @@
 | 场景 | 常驻 | 说明 |
 |---|---|---|
 | 长期 | **GPT-SoVITS 唯一常驻** | 2–4GB，TTS 体积小，可承受常驻 |
-| 换班 | ComfyUI ↔ ACE-Step **互斥** | 两者峰值均可吃满 8GB，**同时只跑一个**；Windows 无 per-process OOM killer，并行会拖死整机 |
+| 换班 | comfyui 域 ↔ ace-step 域 **互斥**（ADR-0010 域化） | 两者峰值均可吃满 8GB，**同时只跑一个**；Windows 无 per-process OOM killer，并行会拖死整机 |
 | 过渡期 | 本地生图未上线前 ACE-Step 可常驻 | 生图仍走云端（ADR-0007）时显存压力小 |
 
-GPU 互斥的执行层：manager 触发任务时检查「本地 GPU 池」是否已有 running 任务，占用则拒绝/排队（轻量实现落 #64/#65）；部署层面遵守「换班」纪律即可。
+GPU 互斥的执行层（ADR-0010，#89 落地）：**按模态域分槽**——生图/视频/3D 同走 ComfyUI 单实例，归 `comfyui` 域（域内**不互斥**，并发提交入 ComfyUI 自身任务队列，等待上限由各 profile 的 `waitTimeout` 覆盖排队耗时；视频/3D profile 配 1800–3600 秒）；音乐/音效归 `ace-step` 域。**域与域之间互斥**：目标域被另一域占用时任务触发即拒（HTTP 409），任务终态释放。常驻的 GPT-SoVITS 与云端 profile 不经域槽。部署层面纪律不变：ComfyUI 与 ACE-Step 同时只拉起一个。
 
 ## 4. 本地服务不可用时的行为与恢复
 
@@ -95,6 +96,10 @@ docker compose -f deploy/docker-compose.yml up -d --build   # mongo + MinIO + ma
    - 对照候选：`checkpoints/` 放 `z_image_turbo_int8_convrot.safetensors`（6.2GB，中文字渲染强时切换）
 3. 拉起：`deploy/windows/start-comfyui.bat`（`python_embeded\python.exe main.py --port 8188`）。**不加任何 CLI flags**（默认 DynamicVRAM + async-offload 即最优）；只在显存仍爆时加 `--lowvram` / `--vram-headroom 1.5`；**不要装 GGUF 自定义节点**（原生量化快 2 倍+）。
 4. 探活：`curl http://127.0.0.1:8188/system_stats`。
+5. **视频/3D 权重增量（#68，已实现待真机验证）**：做视频/3D 链路前补装两组权重，与生图共用同一 ComfyUI 实例（换模态冷加载秒级~十余秒）：
+   - 视频（#74，t2v/i2v）：主选 **Wan2.2 TI2V-5B**（ComfyUI 官方文档明示 8GB + native offloading，480P 级；样例 workflow 走 `CheckpointLoaderSimple`，权重放 `ComfyUI\models\checkpoints\`），VHS 视频节点（`VHS_LoadVideo`/`VHS_VideoCombine`）按 ComfyUI 社区 VHS 安装；
+   - 3D（#75，图生 3D）：主选 **Hunyuan3D-2 shape-only / 2mini**（官方 6GB/5GB，ComfyUI 原生节点出 glb，workflow 须落 SaveGLB 类节点——adapter 只认 `.glb` 产物）；
+   - 下载页与放置细节以 ComfyUI 官方教程为准，选型依据与 8GB 显存结论见研究文档（分支 `research/local-video-3d-models` 的 `docs/research/2026-12-14-local-video-3d-model-selection.md`）；workflow 模板样例直接取 `back/cmd/manager/config.yaml` 的 `comfyui-video` / `comfyui-3d` 注释段。**节点名/权重文件名均未经真机核对**（`comfyui-adapter.md` 真机核对项）。
 
 ### 6.3 ACE-Step（音乐/音效，与 ComfyUI 换班）
 
@@ -120,8 +125,17 @@ profile 存 MongoDB `settings` 集合，管理端 `GET/PUT /v1/collector/manager
 | `comfyui-local` | generate | `comfyui` | `http://host.containers.internal:8188` | FLUX.2-Klein 4B Distilled（workflow 内固定） |
 | `ace-step-local` | generate | `ace-step` | `http://host.containers.internal:7865` | ACE-Step v1-3.5B |
 | `gpt-sovits-local` | generate | `gpt-sovits` | `http://host.containers.internal:9880` | v2Pro/v5（api_v2 参数内指定） |
+| `qwen-vl-video-caption` | video-caption | （空=OpenAI 兼容主干） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen3-vl-plus` |
+| `comfyui-video` | generate | `comfyui` | `http://host.containers.internal:8188` | Wan2.2 TI2V-5B（workflow 内固定） |
+| `comfyui-3d` | generate | `comfyui` | `http://host.containers.internal:8188` | Hunyuan3D-2 shape-only / 2mini（workflow 内固定） |
 
-各 Adapter 的专属字段与调用协议见对应 adapter 文档（均已入库）：`comfyui` 必配 `workflow` 模板（占位符注入，样例见 `docs/integrations/comfyui-adapter.md`）；`gpt-sovits` 必配 `refAudioDir`（固定 `/ref-audio`，compose 已挂）+ `refAudioRemote`（宿主目录 Windows 路径，§6.1）；`ace-step` 无专属字段。配了 adapter 名但服务未拉起时任务触发即连接失败（§4 恢复语义）。
+各 Adapter 的专属字段与调用协议见对应 adapter 文档（均已入库）：`comfyui` 必配 `workflow` 模板（占位符注入，样例见 `docs/integrations/comfyui-adapter.md`；视频/3D profile 的完整注释态样例在 `back/cmd/manager/config.yaml`）；`gpt-sovits` 必配 `refAudioDir`（固定 `/ref-audio`，compose 已挂）+ `refAudioRemote`（宿主目录 Windows 路径，§6.1）；`ace-step` 无专属字段。配了 adapter 名但服务未拉起时任务触发即连接失败（§4 恢复语义）。
+
+视频/3D 链路的增量配置（#68，已实现待真机验证）：
+
+- **`sources:` 配置段（#73 采集源）**：`config.yaml` 顶级段，四源（NASA / Internet Archive / Wikimedia Commons / Poly Haven）共用；**全部字段有可用缺省**（UA `toresa-collector/0.1`、客户端自限速 1 req/s、pageSize 20、单文件下载上限 200MiB），`config.local.yaml` 不覆盖即可跑，仅 UA/限速/下载上限/源地址需改时才写。此段走配置文件而非 settings 集合，改动需重启 manager 容器。
+- **视频描述腿**：`video-caption` 型 profile（上表 `qwen-vl-video-caption`），视频按 `video_url`（data URI 内嵌 base64，载荷上限原始约 30 MiB）下发 qwen-vl 系——该形态**仅 fake 验证、待真机核对**（`comfyui-adapter.md` 真机核对项 4）。
+- **初筛开关**：`generation.screening.video`（容器规则 + 云端 vl 打分；抽帧指纹判重 v1 缺席）与 `generation.screening.model`（规则层 + glb 快照 vl 打分；无指纹判重）——profile 留空表示该模态初筛整体关闭，变体直接进待审；建议验收阶段先关闭（减少云端调用量），链路通了再开。样例见 `config.yaml` 注释段。
 
 ## 8. 端到端验收（#66 runbook）
 
@@ -177,8 +191,63 @@ curl -s -H "Authorization: Bearer <JWT>" \
 
 实测数字回填本表与两份选型研究文档的「置信度说明」节；若生图单图 >60s 硬约束超标，触发调度排队改造票（地图雾区「调度排队改造」）。
 
+### 8.5 视频/3D 链路（#68，已实现待真机验证）
+
+前置：§8.5 的 profile 与 `screening.video`/`screening.model` 按 §7 配好（验收期可先关初筛），ComfyUI 补视频/3D 权重（§6.2 第 5 步）后拉起。以下请求/响应形状已按代码与 fake 验证定稿，**真实端点行为以 §8.6 真机核对为准**；采集端点的 `source` 枚举 `openverse,nasa,archive,commons,polyhaven`，video 缺省 nasa（全库 PD 零许可歧义）、model 仅 polyhaven（全库 CC0）。
+
+**视频采集 + t2v 再生成**：
+
+```bash
+# 1) 采集 1 页 NASA 视频（零鉴权，采集即下载入 MinIO，单文件 ≤ sources.maxDownloadBytes）
+curl -s -X POST $MG/v1/collector/manager/material/collections \
+  -H 'Content-Type: application/json' \
+  -d '{"keyword":"jupiter","mediaType":"video","source":"nasa","pages":1}'
+# 2) 轮询至 succeeded，取 video 型 sourceID
+# 3) 触发 t2v（caption 腿走 video-caption profile；comfyui-video 需 ComfyUI 已拉起）
+curl -s -X POST $MG/v1/collector/manager/material/refinements \
+  -H 'Content-Type: application/json' \
+  -d '{"sourceIDs":["<video sourceID>"],"mediaType":"video","mode":"regeneration","captionProfile":"qwen-vl-video-caption","generateProfile":"comfyui-video","variantCount":4}'
+# 4) 轮询至终态（视频分钟级，waitTimeout 1800 起步）；review-queue 确认变体可见可播放
+```
+
+**i2v 变换**：同上但 `"mode":"transform"`——源视频首帧 + caption 驱动（首帧抽取在 workflow 内 `VHS_LoadVideo` 完成，v1 不依赖 ffmpeg CLI）。**图生 3D**：先按 §8.2 采集/上传 image 源，再触发 `"mediaType":"model","mode":"transform","generateProfile":"comfyui-3d","variantCount":4"`——**无 captionProfile**（3D 源图直驱、无 caption 腿）；产物只认 `.glb`，快照 PNG 仅作初筛打分输入；web 终审经 model-viewer 交互式加载。
+
+时长约束（≤5s 480P 级）由 workflow 模板保证，`screening.video.maxDurationMs`（缺省建议 8000）只做事后兜底淘汰。域语义提醒：视频/3D 与生图同在 `comfyui` 域，域内排队入 ComfyUI 队列；ACE-Step 未拉起时无冲突，反之触发视频任务前确认 ComfyUI 已拉起且 ACE-Step 已停（§3 换班纪律）。
+
+### 8.6 真机验收 runbook（#76 剩余人工步骤）
+
+以下全部依赖用户 Windows 8GB GPU 真机，**代码侧已实现待验证**，本文档不预填任何实测数字。
+
+**(a) 冒烟顺序（从最省事到最贵）**：
+
+1. **NASA 视频采集单**（零鉴权零许可歧义，先验采集链路）：§8.5 第 1–2 步，确认 savedCount > 0、MinIO 桶内有视频对象、源素材三要素齐全；
+2. **t2v 一条**（验 caption + 生成 + 初筛 + 待审）：§8.5 全流程，单条 variantCount 取下限 4、pages 取 1 控批量；
+3. **图生 3D 一条**（验上传腿 + glb 产物 + model-viewer 终审）：§8.5 图生 3D 流程。
+4. i2v（transform）与 archive/commons/polyhaven 三源在 1–3 通后再补（依赖真机核对项清账）。
+
+**(b) 真机核对项指针**（fake 验证 ≠ 已验证，逐条清账后勾掉）：
+
+- `docs/integrations/comfyui-adapter.md` 两节核对项：视频链路节（`/upload/image` 形状、`${source}` 引用值、VHS 产物键名、`video_url` 内嵌 base64 接受度、i2v 首帧）与图生 3D 节（Hunyuan3D 产物键名、SaveGLB 节点记录、glb 体积分布、3D 单张耗时）；
+- `docs/integrations/cc-video-3d-sources.md` 末节「真机核对项」：NASA 码率清单/page_size 上限、IA `/download` 302 跟随、Commons `gsroffset` 翻页与 LicenseShortName 值域、**Poly Haven `include` 键名形态**（假设项，若不符需适配 zip 成员路径）。
+
+**(c) 吞吐实测记录**（回填 §8.4 表格同款口径）：
+
+| 项目 | 要记录什么 | 预期（选型估算） | 实测 |
+|---|---|---|---|
+| 视频 t2v 单段（≤5s 480P） | 每段墙钟耗时（分钟级）；批内多段时记录排队占比（waitTimeout 1800–3600 是否够） | 5–15 分钟/段（#69 估） | 待实测 |
+| i2v 单段 | 同上 + 首帧抽取是否正确 | 未估 | 待实测 |
+| 3D 图生单件 | 单件墙钟耗时 + glb 体积分布（核对 200MiB 下载限界与 `screening.model.maxFileMB`） | 未估 | 待实测 |
+| 采集单 | NASA 单页 savedCount、下载耗时、四源 1 req/s 限速下单页实际时长 | 未估 | 待实测 |
+
+**(d) 云端兜底手动切换验证（ADR-0010 v1：零代码、profile 名即开关）**：
+
+1. 记录本地 profile 正常产出（步骤 2/3 的变体）作为对照；
+2. 停掉 ComfyUI（`container` 侧不动），对同批 sourceIDs 重新触发改造、`generateProfile` 换云端同类型 profile（视频/3D 云端兜底 v1 未接入专用云源，仅验证切换机制本身可用——生图用 `wanx-generate`、音频用既有云端 profile）；
+3. 确认：本地不可达时任务**触发即失败不空等**（§4 语义）；换云端 profile 后重触发成功且幂等（变体按 `(source_id, variant_no)` 覆盖）；
+4. 恢复：拉起 ComfyUI → 换回本地 profile 重触发；期间 ace-step 域任务在 ComfyUI 停止窗口内可正常运行（域槽已释放）。
+
 ## 9. 与验收的关系
 
 本文档随 [#66](https://github.com/jzechen/toresa/issues/66) 定稿：§0 路线图、§6 从零安装、§8 端到端 runbook 为本次新增；§8.4 吞吐表待 Windows 真机实测后回填。
 
-运维基线（#85）已在 macOS Colima（Docker 环境）实测通过：manager 容器内完整构建拉起（低内存宿主需 `-p 1` + `GOGC=30`，见 deploy/Containerfile 注释）、`/healthz` 返回 200、compose healthcheck 置 healthy、容器内经服务名连通 mongo/MinIO、经 `host.docker.internal`（Podman 即 `host.containers.internal`，文档与 profile 样例统一用后者）访问宿主机服务。**Windows + Podman 真机复验与开机自启实测按 §0 路线图第 5 步执行，结果记录在 #66。**
+视频/3D 链路增量（§0 第 6 步、§3 域化互斥、§6.2 第 5 步、§7 增量配置、§8.5/§8.6）随 [#68](https://github.com/jzechen/toresa/issues/68) 伞下 #73/#74/#75/#89 落地并入本文档，**口径为「已实现待真机验证」**：冒烟顺序、核对项清账、吞吐实测与云端兜底切换验证按 §8.6 runbook 在 Windows 真机执行，结果记录在 [#76](https://github.com/jzechen/toresa/issues/76)。

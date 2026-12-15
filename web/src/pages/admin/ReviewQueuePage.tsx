@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import '@google/model-viewer'
 import {
   ReviewDecision,
   ReviewItem,
@@ -112,6 +113,23 @@ function ReviewCard({
             className="h-10 w-full"
             controls
             src={assetFileURL(item.assetID)}
+          />
+        ) : item.mediaType === 'video' ? (
+          <video
+            className="max-h-[260px] w-full rounded bg-muted object-contain"
+            controls
+            src={assetFileURL(item.assetID)}
+          />
+        ) : item.mediaType === 'model' ? (
+          // 3D 变体（#75）：model-viewer 交互式加载 glb（可旋转/缩放），
+          // 相机控制开启，自动旋转便于静态浏览
+          <model-viewer
+            className="h-[260px] w-full rounded bg-muted"
+            src={assetFileURL(item.assetID)}
+            alt={t('review.variantAlt', { no: item.variantNo })}
+            camera-controls
+            auto-rotate
+            shadow-intensity="1"
           />
         ) : (
           <img

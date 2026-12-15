@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jzechen/toresa/pkg/manager/generation"
 	"github.com/stretchr/testify/require"
@@ -32,6 +33,7 @@ type fakeComfyUI struct {
 	nodeErr  bool                     // /prompt 返回非空 node_errors（workflow 校验拒绝）
 	execErr  bool                     // history 返回 status_str=error（执行失败）
 	emptyOut bool                     // history 返回 success/completed 但无产物图片
+	pend     bool                     // history 恒返回空（任务挂起，覆盖等待上限）
 	viewN    int
 }
 
@@ -67,6 +69,12 @@ func newFakeComfyUI(t *testing.T) *fakeComfyUI {
 		promptID := strings.TrimPrefix(r.URL.Path, "/history/")
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.pend {
+			// 队列中/执行中：条目不出现（覆盖等待上限用）
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
 		if f.execErr {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w, `{"%s": {"status": {"status_str": "error", "completed": false, "messages": [{"type": "execution_error", "message": {"node_type": "KSampler"}}]}, "outputs": {}}}`, promptID)
@@ -262,12 +270,53 @@ func TestComfyUIPromptWithDollarBrace(t *testing.T) {
 	require.Equal(t, "展示价格标签：${价格} 元的促销视觉", text["text"])
 }
 
-// TestIsLocalAdapter 本地 GPU 互斥名单：comfyui 及后续音频 Adapter 命中，
-// 云端主干与百炼不命中。
-func TestIsLocalAdapter(t *testing.T) {
-	require.True(t, generation.IsLocalAdapter("comfyui"))
-	require.True(t, generation.IsLocalAdapter("ace-step"))
-	require.True(t, generation.IsLocalAdapter("gpt-sovits"))
-	require.False(t, generation.IsLocalAdapter(""))
-	require.False(t, generation.IsLocalAdapter("dashscope-image"))
+// TestComfyUIWaitTimeoutConfigured 等待上限随 profile 配置（ADR-0010）：缺省
+// 10 分钟；profile.WaitTimeout（秒）非零时覆盖——视频 profile 配 30–60 分钟，
+// 覆盖 ComfyUI 队列等待（单张产物的轮询含域内其他任务的排队耗时）。
+func TestComfyUIWaitTimeoutConfigured(t *testing.T) {
+	fake := newFakeComfyUI(t)
+	gen := generation.NewComfyUIAdapter(fake.profile())
+	require.Equal(t, 10*time.Minute, gen.WaitTimeout(), "缺省等待上限维持 10 分钟")
+
+	video := fake.profile()
+	video.WaitTimeout = 3600 // 秒：视频 profile 配 60 分钟
+	gen = generation.NewComfyUIAdapter(video)
+	require.Equal(t, time.Hour, gen.WaitTimeout())
+}
+
+// TestComfyUIWaitTimeoutExpires 等待上限生效（行为）：任务一直挂起（队列中/
+// 执行中），到上限报错退出，不无限占用本地 GPU 域槽。
+func TestComfyUIWaitTimeoutExpires(t *testing.T) {
+	fake := newFakeComfyUI(t)
+	fake.mu.Lock()
+	fake.pend = true
+	fake.mu.Unlock()
+	profile := fake.profile()
+	profile.WaitTimeout = 1 // 1 秒，测试可等待
+	gen := generation.NewComfyUIAdapter(profile)
+
+	start := time.Now()
+	_, err := gen.GenerateImage(context.Background(), &generation.GenerateRequest{Prompt: "p", Seed: 1})
+	require.ErrorContains(t, err, "did not finish within 1s")
+	require.Less(t, time.Since(start), 10*time.Second, "到上限即失败，不落缺省 10 分钟")
+}
+
+// TestLocalAdapterDomain adapter → 模态域映射（ADR-0010）：comfyui 域
+// （生图/视频/3D 同走 ComfyUI 单实例）与 ace-step 域各自成槽；gpt-sovits
+// 常驻服务不参与互斥（不映射任何域）；云端主干与百炼不映射。
+func TestLocalAdapterDomain(t *testing.T) {
+	domain, ok := generation.LocalAdapterDomain("comfyui")
+	require.True(t, ok)
+	require.Equal(t, generation.DomainComfyUI, domain)
+
+	domain, ok = generation.LocalAdapterDomain("ace-step")
+	require.True(t, ok)
+	require.Equal(t, generation.DomainACEStep, domain)
+
+	_, ok = generation.LocalAdapterDomain("gpt-sovits")
+	require.False(t, ok, "gpt-sovits 常驻（2-4GB），不参与域互斥")
+	_, ok = generation.LocalAdapterDomain("")
+	require.False(t, ok)
+	_, ok = generation.LocalAdapterDomain("dashscope-image")
+	require.False(t, ok)
 }

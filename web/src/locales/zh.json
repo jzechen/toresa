@@ -135,6 +135,7 @@
     "totalCount": "共 {{count}} 件",
     "empty": "暂无已上架素材。可在管理端「终审队列」通过待审素材上架。",
     "selectAria": "选择素材 {{id}}",
+    "modelPlaceholder": "3D 模型",
     "selectedCount": "已选 {{count}} 件",
     "overLimit": "（超出单包 {{limit}} 条上限）",
     "exportSelected": "导出选中素材",

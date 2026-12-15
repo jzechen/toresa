@@ -434,6 +434,61 @@ func waitRefineSucceeded(t *testing.T, h http.Handler, taskID string) {
 
 // TestPutGenerationSettingsHotReload 保存配置后运行中的模型调用组件立即拿到
 // 新值：两次改造分别以 PUT 前后的密钥/模型请求 fake 生成服务，无需重启。
+// TestGenerationSettingsWaitTimeoutRoundTrip comfyui profile 等待上限（#89，
+// ADR-0010）随 settings 三面贯通：yaml 引导值 GET 可见、PUT 回写落库并热生效
+// （config 层 WaitTimeout，秒）；缺省 0 的「10 分钟」语义由 Adapter 构造期落。
+func TestGenerationSettingsWaitTimeoutRoundTrip(t *testing.T) {
+	mgo := startMongo(t)
+	cfg := newSettingsTestConfig()
+	cfg.Generation.Profiles = append(cfg.Generation.Profiles, config.ProviderProfile{
+		Name: "comfyui-local", Type: config.ProviderTypeGenerate, BaseURL: "http://127.0.0.1:8188",
+		Model: "flux2_klein_4b_fp8.safetensors", Adapter: "comfyui", Workflow: "{}", WaitTimeout: 3600,
+	})
+	h := newAdminTestEngine(t, cfg, mgo)
+	token, _ := login(t, h, "admin", "settings-pass-1")
+
+	// GET（无 settings 文档）：yaml 引导的 waitTimeout 可见
+	rec := authedRaw(t, h, http.MethodGet, settingsGenerationPath, token, nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	profiles, _ := decodeData(t, rec)["profiles"].([]interface{})
+	waitTimeout := float64(-1)
+	found := false
+	for _, p := range profiles {
+		m, _ := p.(map[string]interface{})
+		if m["name"] == "comfyui-local" {
+			waitTimeout, _ = m["waitTimeout"].(float64)
+			found = true
+		}
+	}
+	require.True(t, found, "GET 应携带 comfyui profile")
+	require.EqualValues(t, 3600, waitTimeout)
+
+	// PUT 回写：等待上限改 1800（30 分钟，视频档）
+	put := map[string]interface{}{
+		"profiles": []map[string]interface{}{
+			{"name": "vlm-caption", "type": config.ProviderTypeCaption, "baseURL": "https://llm.example.com/v1", "apiKey": "", "model": "qwen3-vl-plus"},
+			{"name": "comfyui-local", "type": config.ProviderTypeGenerate, "baseURL": "http://127.0.0.1:8188", "model": "flux2_klein_4b_fp8.safetensors", "adapter": "comfyui", "workflow": "{}", "waitTimeout": 1800},
+		},
+		"screening": map[string]interface{}{},
+	}
+	data := authedJSON(t, h, http.MethodPut, settingsGenerationPath, token, put)
+	require.Equal(t, true, data["applied"])
+
+	// 库内：waitTimeout 落 settings 文档（重启后加载同一形状）
+	coll, err := mgo.GetCollection("toresa_test", mdb.SettingsCollection)
+	require.NoError(t, err)
+	var doc mdb.GenerationSettingsDoc
+	require.NoError(t, coll.FindOne(ctxBackground(), bson.D{{Key: "_id", Value: "generation"}}).Decode(&doc))
+	require.Len(t, doc.Profiles, 2)
+	require.Equal(t, 1800, doc.Profiles[1].WaitTimeout)
+
+	// 热生效：运行中配置的 profile 立即携带新等待上限（Adapter 构造期读取）
+	genSnap := cfg.GenerationSnapshot()
+	p, err := genSnap.Profile("comfyui-local", config.ProviderTypeGenerate)
+	require.NoError(t, err)
+	require.Equal(t, 1800, p.WaitTimeout)
+}
+
 func TestPutGenerationSettingsHotReload(t *testing.T) {
 	mgo := startMongo(t)
 	fake := newSettingsFakeGen(t)
@@ -785,4 +840,69 @@ func TestPutGenerationSettingsValidation(t *testing.T) {
 			require.Equal(t, int64(0), count, "非法请求不得落库")
 		})
 	}
+}
+
+// TestGenerationSettingsScreeningModelRoundTrip 3D 初筛配置（#75）随 settings
+// 往返不丢：yaml 引导值 GET 可见、PUT 回写不丢（库内 + 热生效）——settings
+// 是 generation 节的整段替换语义，DTO 缺 model 节会把 yaml 配好的 3D 初筛
+// 一次 PUT 静默清零。
+func TestGenerationSettingsScreeningModelRoundTrip(t *testing.T) {
+	mgo := startMongo(t)
+	cfg := newSettingsTestConfig()
+	cfg.Generation.Screening.Model = config.ModelScreeningConfig{
+		Profile:        "vlm-score",
+		ScoreThreshold: 6.0,
+		MinTriangles:   100,
+		MaxTriangles:   500000,
+		MaxFileMB:      64,
+	}
+	h := newAdminTestEngine(t, cfg, mgo)
+	token, _ := login(t, h, "admin", "settings-pass-1")
+
+	screeningModel := func(rec *httptest.ResponseRecorder) map[string]interface{} {
+		s, _ := decodeData(t, rec)["screening"].(map[string]interface{})
+		m, _ := s["model"].(map[string]interface{})
+		return m
+	}
+
+	// GET（无 settings 文档）：yaml 引导的 model 配置可见
+	rec := authedRaw(t, h, http.MethodGet, settingsGenerationPath, token, nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	m := screeningModel(rec)
+	require.NotNil(t, m, "GET 应携带 screening.model")
+	require.Equal(t, "vlm-score", m["profile"])
+	require.Equal(t, float64(100), m["minTriangles"])
+	require.Equal(t, float64(64), m["maxFileMB"])
+
+	// PUT 带 model 回写：库内与热生效都不丢
+	put := map[string]interface{}{
+		"profiles": []map[string]interface{}{
+			{"name": "vlm-score", "type": config.ProviderTypeScore, "baseURL": "https://score.example.com", "apiKey": "sk-score-secret-9999", "model": "qwen-vl"},
+		},
+		"screening": map[string]interface{}{
+			"model": map[string]interface{}{
+				"profile": "vlm-score", "scoreThreshold": 6.0,
+				"minTriangles": 100, "maxTriangles": 500000, "maxFileMB": 64,
+			},
+		},
+	}
+	data := authedJSON(t, h, http.MethodPut, settingsGenerationPath, token, put)
+	require.Equal(t, true, data["applied"])
+
+	rec = authedRaw(t, h, http.MethodGet, settingsGenerationPath, token, nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	m = screeningModel(rec)
+	require.Equal(t, "vlm-score", m["profile"], "PUT 回写后 GET 不丢 model")
+	require.Equal(t, float64(500000), m["maxTriangles"])
+
+	coll, err := mgo.GetCollection("toresa_test", mdb.SettingsCollection)
+	require.NoError(t, err)
+	var doc mdb.GenerationSettingsDoc
+	require.NoError(t, coll.FindOne(ctxBackground(), bson.D{{Key: "_id", Value: "generation"}}).Decode(&doc))
+	require.Equal(t, "vlm-score", doc.Screening.Model.Profile, "model 配置落库（重启叠加不丢）")
+
+	// 热生效：运行中配置同步替换
+	gen := cfg.GenerationSnapshot()
+	require.Equal(t, "vlm-score", gen.Screening.Model.Profile)
+	require.Equal(t, 100, gen.Screening.Model.MinTriangles)
 }

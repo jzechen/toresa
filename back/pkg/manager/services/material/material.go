@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jzechen/toresa/pkg/manager/ccsources"
@@ -44,9 +45,12 @@ type Handler struct {
 	refine    *mongo.Collection // 改造任务集合
 	asset     *mongo.Collection // 素材（变体）集合
 	expo      *mongo.Collection // 导出包集合
-	// localGPU 本地 GPU 池（容量 1，#62/#64）：本地推理 Adapter（comfyui 等）
-	// 的改造任务独占同机单卡，任务级串行换班；云端 Adapter 不经此信号量
-	localGPU chan struct{}
+	// gpuMu/gpuDomains 模态域槽（ADR-0010）：key 为模态域名（generation.
+	// DomainComfyUI / DomainACEStep），value 为该域运行中的本地任务数。
+	// 域内不互斥（ComfyUI 域并发提交入队，串行由其自身任务队列保证）；域间
+	// 互斥（8GB 单卡显存换班）；gpt-sovits 常驻与云端 Adapter 不占域
+	gpuMu      sync.Mutex
+	gpuDomains map[string]int
 }
 
 // NewMaterialHandler 构造素材域服务，集合与索引在构造期初始化
@@ -89,20 +93,40 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 			ClientSecret:    cfg.Openverse.ClientSecret,
 			RequestInterval: cfg.Openverse.RequestInterval,
 		}),
-		nasa: ccsources.NewNASAClient(cfg.Sources.NASABaseURL, cfg.Sources.UserAgent, cfg.Sources.RequestInterval),
-		archive: ccsources.NewArchiveClient(cfg.Sources.ArchiveBaseURL, cfg.Sources.UserAgent, cfg.Sources.RequestInterval),
-		commons: ccsources.NewCommonsClient(cfg.Sources.CommonsBaseURL, cfg.Sources.UserAgent, cfg.Sources.RequestInterval),
-		polyhaven: ccsources.NewPolyHavenClient(cfg.Sources.PolyHavenBaseURL, cfg.Sources.UserAgent, cfg.Sources.RequestInterval),
-		store:    store,
-		source:   source,
-		task:     task,
-		refine:   refine,
-		asset:    asset,
-		expo:     expo,
-		localGPU: make(chan struct{}, 1),
+		nasa:       ccsources.NewNASAClient(cfg.Sources.NASABaseURL, cfg.Sources.UserAgent, cfg.Sources.RequestInterval),
+		archive:    ccsources.NewArchiveClient(cfg.Sources.ArchiveBaseURL, cfg.Sources.UserAgent, cfg.Sources.RequestInterval),
+		commons:    ccsources.NewCommonsClient(cfg.Sources.CommonsBaseURL, cfg.Sources.UserAgent, cfg.Sources.RequestInterval),
+		polyhaven:  ccsources.NewPolyHavenClient(cfg.Sources.PolyHavenBaseURL, cfg.Sources.UserAgent, cfg.Sources.RequestInterval),
+		store:      store,
+		source:     source,
+		task:       task,
+		refine:     refine,
+		asset:      asset,
+		expo:       expo,
+		gpuDomains: map[string]int{},
 	}
 	h.ensureIndexes()
 	return h
+}
+
+// acquireGPUDomain 非阻塞获取模态域槽（ADR-0010）：目标域当前无占用（或仅
+// 被同域任务占用）时登记本任务并返回释放函数；任一其他域占用中时返回 false
+// ——触发侧以 409 拒绝（语义为「目标域被另一域占用」）。同域并发放行：
+// ComfyUI 域的串行由其自身任务队列保证，manager 不另建排队组件。
+func (h *Handler) acquireGPUDomain(domain string) (release func(), ok bool) {
+	h.gpuMu.Lock()
+	defer h.gpuMu.Unlock()
+	for d, n := range h.gpuDomains {
+		if d != domain && n > 0 {
+			return nil, false
+		}
+	}
+	h.gpuDomains[domain]++
+	return func() {
+		h.gpuMu.Lock()
+		h.gpuDomains[domain]--
+		h.gpuMu.Unlock()
+	}, true
 }
 
 // ensureIndexes 唯一约束：重复采集不产生重复源素材；

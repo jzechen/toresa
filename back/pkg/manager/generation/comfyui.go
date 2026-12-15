@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -25,15 +26,29 @@ import (
 // AdapterNameComfyUI ComfyUI 本地生图 Adapter 名（ADR-0002）。
 const AdapterNameComfyUI = "comfyui"
 
-// IsLocalAdapter 本地 GPU 推理 Adapter 判定：调度层据此对改造任务做本地 GPU
-// 互斥（#62/#64：8GB 显存单卡，ComfyUI/ACE-Step/GPT-SoVITS 任务级串行换班）。
-// 新增本地 Adapter 时同步维护本名单。
-func IsLocalAdapter(name string) bool {
+// 模态域（ADR-0010）：本地 GPU 按「推理服务实例」分域互斥，不按任务全局互斥。
+// comfyui 域 = 生图/视频/3D 同走 ComfyUI 单实例，域内不互斥（并发提交入队，
+// 串行由 ComfyUI 自身任务队列保证）；ace-step 域 = 音乐/音效。域与域之间互斥
+// （8GB 单卡显存换班：ComfyUI 与 ACE-Step 不能同时占卡），gpt-sovits 常驻
+// （2–4GB）不参与互斥。新增本地 Adapter 时同步维护本映射。
+const (
+	// DomainComfyUI comfyui 域：生图 / 视频 / 3D（同走 ComfyUI 单实例）
+	DomainComfyUI = "comfyui"
+	// DomainACEStep ace-step 域：音乐 / 音效
+	DomainACEStep = "ace-step"
+)
+
+// LocalAdapterDomain adapter → 模态域映射（ADR-0010）：调度层据此决定改造
+// 任务占用哪个域槽。ok=false 表示该 Adapter 不参与域互斥（云端 Adapter、
+// OpenAI 兼容主干，以及常驻的 gpt-sovits）。
+func LocalAdapterDomain(name string) (domain string, ok bool) {
 	switch name {
-	case AdapterNameComfyUI, AdapterNameACEStep, AdapterNameGPTSoVITS:
-		return true
+	case AdapterNameComfyUI:
+		return DomainComfyUI, true
+	case AdapterNameACEStep:
+		return DomainACEStep, true
 	}
-	return false
+	return "", false
 }
 
 // ComfyUI 协议端点与等待参数。本地服务只听 127.0.0.1 回环（无内建鉴权，
@@ -43,10 +58,87 @@ const (
 	comfyPromptPath   = "/prompt"
 	comfyHistoryPath  = "/history/"
 	comfyViewPath     = "/view"
+	comfyUploadPath   = "/upload/image"
 	comfyPollInterval = 500 * time.Millisecond
 	comfyWaitTimeout  = 10 * time.Minute
 	comfyDefaultSize  = "1024x1024"
 )
+
+// comfySourceUploadName 上传腿（uploadSourceImage/uploadSourceVideo）的确定性
+// 输入文件名：toresa-<清洗后的源素材 ID>.<ext>（评审规则 5：同一源素材的重试/
+// 多变体上传覆盖同一服务端文件，不残留孤儿）。sourceID 为空（非编排链路直调）
+// 回退随机名。源素材 ID 本为 ObjectID hex，清洗只为防御异常字符进文件名
+// （路径分隔符等）。
+func comfySourceUploadName(sourceID, ext string) string {
+	ext = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")
+	if ext == "" {
+		ext = "bin"
+	}
+	safe := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			return r
+		default:
+			return '-'
+		}
+	}, sourceID)
+	if safe == "" {
+		return "toresa-" + uuid.NewString() + "." + ext
+	}
+	return "toresa-" + safe + "." + ext
+}
+
+// uploadInputFile 上传腿共享实现（uploadSourceImage/uploadSourceVideo 同构：
+// 多媒体源素材经 POST /upload/image 送进 ComfyUI input 目录）：multipart 字段
+// image 携带 name，限界读响应、校验 2xx 与 name 字段，返回 LoadImage/
+// LoadVideo 类节点 ${source} 占位符所需的引用值——子目录非空时为
+// 「name [subfolder]」（ComfyUI 的文件引用约定）。leg 仅用于错误信息区分
+// 调用方（image/video）。覆盖语义由确定性文件名保证（comfySourceUploadName）。
+func (a *ComfyUIAdapter) uploadInputFile(ctx context.Context, data []byte, name, leg string) (string, error) {
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	part, err := writer.CreateFormFile("image", name)
+	if err != nil {
+		return "", fmt.Errorf("build comfyui upload form failed with %w", err)
+	}
+	if _, err := part.Write(data); err != nil {
+		return "", fmt.Errorf("write comfyui upload form failed with %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return "", fmt.Errorf("close comfyui upload form failed with %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.profile.BaseURL+comfyUploadPath, &buf)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+
+	klog.V(4).InfoS("comfyui adapter upload", "url", a.profile.BaseURL+comfyUploadPath, "bytes", len(data))
+	rsp, err := a.http.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("upload comfyui source %s failed with %w", leg, err)
+	}
+	defer rsp.Body.Close()
+	raw, err := readLimitedSize(rsp.Body, maxProviderBodySize)
+	if err != nil {
+		return "", err
+	}
+	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
+		return "", fmt.Errorf("comfyui upload returned %d: %s", rsp.StatusCode, truncate(string(raw), 512))
+	}
+	var uploaded comfyUploadResponse
+	if err := json.Unmarshal(raw, &uploaded); err != nil {
+		return "", fmt.Errorf("decode comfyui upload response failed with %w", err)
+	}
+	if uploaded.Name == "" {
+		return "", fmt.Errorf("comfyui upload response has no name")
+	}
+	if uploaded.Subfolder != "" {
+		return uploaded.Name + " [" + uploaded.Subfolder + "]", nil
+	}
+	return uploaded.Name, nil
+}
 
 // ComfyUIAdapter ComfyUI 本地生图服务适配器（ADR-0002，选型依据 #59）。
 //
@@ -61,6 +153,7 @@ const (
 //
 //	${prompt} 生成提示词（Caption 驱动，ADR-0003）   ${model}  profile.Model
 //	${seed}   变体种子（整型，可复现，ADR-0003）     ${width} / ${height} 生成尺寸
+//	${source} i2v 源视频上传后的服务端引用名（#74，仅视频变换请求注入，见 comfyui_video.go）
 //
 // seed/width/height 占位符必须独占一个字符串值（替换为数字）；prompt/model
 // 可内嵌在更长字符串中。存在未注入的占位符时报错，不让残缺 workflow 进服务端。
@@ -71,19 +164,33 @@ type ComfyUIAdapter struct {
 	// pollInterval/waitTimeout 轮询节奏与等待上限（构造期设默认值，测试可调短）
 	pollInterval time.Duration
 	waitTimeout  time.Duration
+	// downloadLimit 视频产物（/view）下载读取上限（构造期设缺省值，测试可收窄）
+	downloadLimit int64
 }
 
 var _ Interface = (*ComfyUIAdapter)(nil)
 
-// NewComfyUIAdapter 按 profile 构造 ComfyUI 适配器。
+// NewComfyUIAdapter 按 profile 构造 ComfyUI 适配器。等待上限随 profile 的
+// WaitTimeout（秒，ADR-0010）配置：非零时覆盖缺省值——域内多任务并发提交后
+// 单张产物的轮询等待含其他任务的排队耗时，视频等长任务 profile 取大值。
 func NewComfyUIAdapter(profile ProviderProfile) *ComfyUIAdapter {
-	return &ComfyUIAdapter{
-		profile:      profile,
-		http:         &http.Client{Timeout: DefaultTimeout},
-		clientID:     uuid.NewString(),
-		pollInterval: comfyPollInterval,
-		waitTimeout:  comfyWaitTimeout,
+	waitTimeout := comfyWaitTimeout
+	if profile.WaitTimeout > 0 {
+		waitTimeout = time.Duration(profile.WaitTimeout) * time.Second
 	}
+	return &ComfyUIAdapter{
+		profile:       profile,
+		http:          &http.Client{Timeout: DefaultTimeout},
+		clientID:      uuid.NewString(),
+		pollInterval:  comfyPollInterval,
+		waitTimeout:   waitTimeout,
+		downloadLimit: maxGeneratedVideoSize,
+	}
+}
+
+// WaitTimeout 本 Adapter 的产物等待上限（构造期确定，含 profile 覆盖）。
+func (a *ComfyUIAdapter) WaitTimeout() time.Duration {
+	return a.waitTimeout
 }
 
 // Caption ComfyUI workflow 只产出图片，不支持特征描述；caption 走 OpenAI 兼容
@@ -99,8 +206,18 @@ type comfyPromptResponse struct {
 	NodeErrors map[string]json.RawMessage `json:"node_errors"`
 }
 
+// comfyOutputFile history outputs 里的单条产物坐标（/view 下载参数）。
+type comfyOutputFile struct {
+	Filename  string `json:"filename"`
+	Subfolder string `json:"subfolder"`
+	Type      string `json:"type"`
+}
+
 // comfyHistoryEntry GET /history/{prompt_id} 的单条记录：outputs 携带产物
-// 图片坐标（/view 下载参数），status.status_str 为 "error" 时执行失败。
+// 坐标（/view 下载参数），status.status_str 为 "error" 时执行失败。
+// 产物键不只 images：视频节点（VHS Video Combine，#74）把产物记在 gifs
+// （新版键名 videos）下，glb 等自定义输出节点亦可能用其他键（#75）——
+// 提取按 images → gifs → videos 顺序取第一个，键缺一不报错。
 type comfyHistoryEntry struct {
 	Status *struct {
 		StatusStr string                   `json:"status_str"`
@@ -108,12 +225,23 @@ type comfyHistoryEntry struct {
 		Messages  []map[string]interface{} `json:"messages"`
 	} `json:"status"`
 	Outputs map[string]struct {
-		Images []struct {
-			Filename  string `json:"filename"`
-			Subfolder string `json:"subfolder"`
-			Type      string `json:"type"`
-		} `json:"images"`
+		Images []comfyOutputFile `json:"images"`
+		Gifs   []comfyOutputFile `json:"gifs"`
+		Videos []comfyOutputFile `json:"videos"`
 	} `json:"outputs"`
+}
+
+// firstOutput 按 images → gifs → videos 顺序取第一条产物坐标；
+// 三键皆空返回 false。
+func firstComfyOutput(entry *comfyHistoryEntry) (comfyOutputFile, bool) {
+	for _, out := range entry.Outputs {
+		for _, f := range [][]comfyOutputFile{out.Images, out.Gifs, out.Videos} {
+			if len(f) > 0 {
+				return f[0], true
+			}
+		}
+	}
+	return comfyOutputFile{}, false
 }
 
 // GenerateImage 实现见类型注释：渲染 workflow 模板 → 提交 → 轮询 → 下载。
@@ -126,98 +254,109 @@ func (a *ComfyUIAdapter) GenerateImage(ctx context.Context, req *GenerateRequest
 		return nil, err
 	}
 
-	workflow, err := renderComfyWorkflow(a.profile.Workflow, req.Prompt, int(req.Seed), width, height, a.profile.Model)
+	workflow, err := renderComfyWorkflow(a.profile.Workflow, req.Prompt, int(req.Seed), width, height, a.profile.Model, "")
 	if err != nil {
 		return nil, err
 	}
 
-	raw, err := a.post(ctx, comfyPromptPath, map[string]interface{}{
-		"prompt":    workflow,
-		"client_id": a.clientID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("submit comfyui workflow failed with %w", err)
-	}
-	var submitted comfyPromptResponse
-	if err := json.Unmarshal(raw, &submitted); err != nil {
-		return nil, fmt.Errorf("decode comfyui prompt response failed with %w", err)
-	}
-	if len(submitted.NodeErrors) > 0 {
-		return nil, fmt.Errorf("comfyui rejected workflow (profile %q): node errors %s",
-			a.profile.Name, truncate(string(mustJSON(submitted.NodeErrors)), 512))
-	}
-	if submitted.PromptID == "" {
-		return nil, fmt.Errorf("comfyui prompt response has no prompt_id")
-	}
-
-	filename, subfolder, fileType, err := a.waitOutput(ctx, submitted.PromptID)
+	file, err := a.submitAndAwait(ctx, workflow)
 	if err != nil {
 		return nil, err
 	}
 
-	data, err := a.view(ctx, filename, subfolder, fileType)
+	data, err := a.viewLimited(ctx, file, maxProviderBodySize)
 	if err != nil {
 		return nil, fmt.Errorf("download comfyui output failed with %w", err)
 	}
 	return &GeneratedImage{Data: data, Seed: req.Seed}, nil
 }
 
-// waitOutput 轮询 /history/{prompt_id} 直到产出图片或执行失败；条目未出现
+// submitAndAwait 提交 workflow 并轮询到产物就绪，返回产物坐标（/view 下载
+// 参数）。t2v/i2v（comfyui_video.go）与生图共用提交与等待链路。
+func (a *ComfyUIAdapter) submitAndAwait(ctx context.Context, workflow map[string]interface{}) (comfyOutputFile, error) {
+	raw, err := a.post(ctx, comfyPromptPath, map[string]interface{}{
+		"prompt":    workflow,
+		"client_id": a.clientID,
+	})
+	if err != nil {
+		return comfyOutputFile{}, fmt.Errorf("submit comfyui workflow failed with %w", err)
+	}
+	var submitted comfyPromptResponse
+	if err := json.Unmarshal(raw, &submitted); err != nil {
+		return comfyOutputFile{}, fmt.Errorf("decode comfyui prompt response failed with %w", err)
+	}
+	if len(submitted.NodeErrors) > 0 {
+		return comfyOutputFile{}, fmt.Errorf("comfyui rejected workflow (profile %q): node errors %s",
+			a.profile.Name, truncate(string(mustJSON(submitted.NodeErrors)), 512))
+	}
+	if submitted.PromptID == "" {
+		return comfyOutputFile{}, fmt.Errorf("comfyui prompt response has no prompt_id")
+	}
+	return a.waitOutput(ctx, submitted.PromptID)
+}
+
+// waitOutput 轮询 /history/{prompt_id} 直到产出产物或执行失败；条目未出现
 // （队列中/执行中）继续等，超过等待上限报错（连接拒绝即时失败语义不变，
-// 这里是已受理任务的执行侧超时）。
-func (a *ComfyUIAdapter) waitOutput(ctx context.Context, promptID string) (filename, subfolder, fileType string, err error) {
+// 这里是已受理任务的执行侧超时）。产物提取见 comfyHistoryEntry（images/
+// gifs/videos 三键，#74 视频节点产物不再误判「无产物」）。
+func (a *ComfyUIAdapter) waitOutput(ctx context.Context, promptID string) (comfyOutputFile, error) {
 	deadline := time.Now().Add(a.waitTimeout)
 	for {
 		raw, err := a.get(ctx, comfyHistoryPath+url.PathEscape(promptID))
 		if err != nil {
-			return "", "", "", fmt.Errorf("poll comfyui history failed with %w", err)
+			return comfyOutputFile{}, fmt.Errorf("poll comfyui history failed with %w", err)
 		}
 		var history map[string]comfyHistoryEntry
 		if err := json.Unmarshal(raw, &history); err != nil {
-			return "", "", "", fmt.Errorf("decode comfyui history failed with %w", err)
+			return comfyOutputFile{}, fmt.Errorf("decode comfyui history failed with %w", err)
 		}
 		entry, ok := history[promptID]
 		if ok {
 			if entry.Status != nil && entry.Status.StatusStr == "error" {
-				return "", "", "", fmt.Errorf("comfyui workflow execution failed (profile %q): %s",
+				return comfyOutputFile{}, fmt.Errorf("comfyui workflow execution failed (profile %q): %s",
 					a.profile.Name, truncate(string(mustJSON(entry.Status.Messages)), 512))
 			}
-			for _, out := range entry.Outputs {
-				if len(out.Images) > 0 {
-					img := out.Images[0]
-					return img.Filename, img.Subfolder, img.Type, nil
-				}
+			if file, found := firstComfyOutput(&entry); found {
+				return file, nil
 			}
-			// 已完成却没有可下载的图片产物：workflow 模板缺 SaveImage 类输出
-			// 节点（或产物记录在 images 之外的键下）。立即报错而非空等到超时
-			// ——否则每个变体白占本地 GPU 信号量整个等待上限。
+			// 已完成却没有可下载的产物：workflow 模板缺 SaveImage/VHS 类输出
+			// 节点。立即报错而非空等到超时——否则每个变体白占本地 GPU 信号量
+			// 整个等待上限。
 			if entry.Status != nil && entry.Status.Completed {
-				return "", "", "", fmt.Errorf("comfyui workflow %s completed but produced no output images (profile %q: template has no SaveImage-style output node?)",
+				return comfyOutputFile{}, fmt.Errorf("comfyui workflow %s completed but produced no output images (profile %q: template has no SaveImage/VHS-style output node?)",
 					promptID, a.profile.Name)
 			}
 		}
 		if time.Now().After(deadline) {
-			return "", "", "", fmt.Errorf("comfyui workflow %s did not finish within %s", promptID, a.waitTimeout)
+			return comfyOutputFile{}, fmt.Errorf("comfyui workflow %s did not finish within %s", promptID, a.waitTimeout)
 		}
 		select {
 		case <-ctx.Done():
-			return "", "", "", fmt.Errorf("poll comfyui history canceled with %w", ctx.Err())
+			return comfyOutputFile{}, fmt.Errorf("poll comfyui history canceled with %w", ctx.Err())
 		case <-time.After(a.pollInterval):
 		}
 	}
 }
 
-// view 拉取产物图片（/view 的 filename/subfolder/type 参数来自 history）。
-func (a *ComfyUIAdapter) view(ctx context.Context, filename, subfolder, fileType string) ([]byte, error) {
+// viewLimited 拉取产物字节，limit 为该次下载的读取上限（评审规则第 7 条）：
+// 图片产物 20MiB（maxProviderBodySize），视频产物按 maxGeneratedVideoSize
+// 放宽（见 comfyui_video.go）。
+func (a *ComfyUIAdapter) viewLimited(ctx context.Context, file comfyOutputFile, limit int64) ([]byte, error) {
 	q := url.Values{}
-	q.Set("filename", filename)
-	q.Set("subfolder", subfolder)
-	q.Set("type", fileType)
-	return a.get(ctx, comfyViewPath+"?"+q.Encode())
+	q.Set("filename", file.Filename)
+	q.Set("subfolder", file.Subfolder)
+	q.Set("type", file.Type)
+	return a.getLimited(ctx, comfyViewPath+"?"+q.Encode(), limit)
 }
 
 // get 发送 GET 请求并返回 2xx 响应体（限界读取，评审规则第 7 条）。
 func (a *ComfyUIAdapter) get(ctx context.Context, pathAndQuery string) ([]byte, error) {
+	return a.getLimited(ctx, pathAndQuery, maxProviderBodySize)
+}
+
+// getLimited get 的带上限版本：读 limit+1 字节探测超限，超限报错而不返回
+// 截断数据（readLimitedSize 同款语义）。
+func (a *ComfyUIAdapter) getLimited(ctx context.Context, pathAndQuery string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.profile.BaseURL+pathAndQuery, nil)
 	if err != nil {
 		return nil, err
@@ -227,7 +366,7 @@ func (a *ComfyUIAdapter) get(ctx context.Context, pathAndQuery string) ([]byte, 
 		return nil, err
 	}
 	defer rsp.Body.Close()
-	data, err := readLimited(rsp.Body)
+	data, err := readLimitedSize(rsp.Body, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -290,12 +429,14 @@ func comfySize(size string) (width, height int, err error) {
 // renderComfyWorkflow 渲染 workflow 模板：占位符语义见类型注释。
 // seed/width/height 占位符独占整值时替换为数字，保证 ComfyUI 节点参数类型正确；
 // 替换后仍残留 ${...} 的报错（模板写错占位符名时提交前即失败）。
-func renderComfyWorkflow(template, prompt string, seed, width, height int, model string) (map[string]interface{}, error) {
+// source 为上传产物在服务端的引用名（i2v 的 ${source} 注入，#74）；空串表示
+// 本次请求不带源素材——模板仍含 ${source} 时报错，不静默替换成空值。
+func renderComfyWorkflow(template, prompt string, seed, width, height int, model, source string) (map[string]interface{}, error) {
 	var parsed map[string]interface{}
 	if err := json.Unmarshal([]byte(template), &parsed); err != nil {
 		return nil, fmt.Errorf("decode comfyui workflow template failed with %w", err)
 	}
-	rendered, err := renderComfyValue(parsed, prompt, seed, width, height, model)
+	rendered, err := renderComfyValue(parsed, prompt, seed, width, height, model, source)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +447,7 @@ func renderComfyWorkflow(template, prompt string, seed, width, height int, model
 	return nodes, nil
 }
 
-func renderComfyValue(v interface{}, prompt string, seed, width, height int, model string) (interface{}, error) {
+func renderComfyValue(v interface{}, prompt string, seed, width, height int, model, source string) (interface{}, error) {
 	switch val := v.(type) {
 	case string:
 		switch val {
@@ -316,21 +457,28 @@ func renderComfyValue(v interface{}, prompt string, seed, width, height int, mod
 			return width, nil
 		case "${height}":
 			return height, nil
+		case "${source}":
+			if source == "" {
+				return nil, fmt.Errorf("comfyui workflow template has ${source} placeholder but request carries no source video (i2v template on a t2v request?)")
+			}
+			return source, nil
 		}
 		// 残留占位符检查只作用于模板原文：注入的 prompt 是 Caption 模型生成
 		// 的自由文本，本身可能包含 "${...}"，不得误判为模板写错
 		rest := strings.ReplaceAll(val, "${prompt}", "")
 		rest = strings.ReplaceAll(rest, "${model}", "")
+		rest = strings.ReplaceAll(rest, "${source}", "")
 		if strings.Contains(rest, "${") {
 			return nil, fmt.Errorf("comfyui workflow template has unresolved placeholder in %q", truncate(val, 64))
 		}
 		out := strings.ReplaceAll(val, "${prompt}", prompt)
 		out = strings.ReplaceAll(out, "${model}", model)
+		out = strings.ReplaceAll(out, "${source}", source)
 		return out, nil
 	case map[string]interface{}:
 		out := make(map[string]interface{}, len(val))
 		for k, item := range val {
-			rendered, err := renderComfyValue(item, prompt, seed, width, height, model)
+			rendered, err := renderComfyValue(item, prompt, seed, width, height, model, source)
 			if err != nil {
 				return nil, err
 			}
@@ -340,7 +488,7 @@ func renderComfyValue(v interface{}, prompt string, seed, width, height int, mod
 	case []interface{}:
 		out := make([]interface{}, len(val))
 		for i, item := range val {
-			rendered, err := renderComfyValue(item, prompt, seed, width, height, model)
+			rendered, err := renderComfyValue(item, prompt, seed, width, height, model, source)
 			if err != nil {
 				return nil, err
 			}

@@ -96,6 +96,129 @@ func (h *Handler) buildAudioScreeningPolicy() (*audioScreeningPolicy, error) {
 	}, nil
 }
 
+// modelScreeningPolicy 3D 初筛策略（#75：本地规则 + 快照 vl 打分，无指纹
+// 判重），与图像/音频策略同构分层。打分把工作流快照 PNG 按图像形态喂
+// score 类 profile（复用图像评分形状，无需 input_audio 式扩展）；快照缺失
+// 时跳过打分（工作流未产出快照不阻断链路，变体直接待审）。
+// 未配置 score 类 profile 时为 nil，3D 初筛整体关闭。
+type modelScreeningPolicy struct {
+	scorer         generation.Scorer
+	scoreThreshold float64 // 快照打分阈值，低于即淘汰；0 表示不按分数淘汰
+	minTriangles   int     // 面数下限，低于即淘汰；0 表示不设下限
+	maxTriangles   int     // 面数上限，超出即淘汰；0 表示不设上限
+	maxFileMB      int     // 模型文件大小上限（MB），超出即淘汰；0 表示不设上限
+}
+
+// buildModelScreeningPolicy 从生成配置构造 3D 初筛策略（#75）。
+// profile 未配置返回 nil（3D 初筛整体关闭，链路不中断）；快照打分要求云端
+// OpenAI 兼容形态（image data/URL），非标 Adapter 视为配置错误（与音频
+// 打分同一口径，#84 先例）。
+func (h *Handler) buildModelScreeningPolicy() (*modelScreeningPolicy, error) {
+	gen := h.conf.GenerationSnapshot()
+	m := gen.Screening.Model
+	if m.Profile == "" {
+		return nil, nil
+	}
+	profile, err := gen.Profile(m.Profile, config.ProviderTypeScore)
+	if err != nil {
+		return nil, err
+	}
+	if profile.Adapter != "" {
+		return nil, fmt.Errorf("model score profile %q must use the OpenAI-compatible image form, got adapter %q", m.Profile, profile.Adapter)
+	}
+	return &modelScreeningPolicy{
+		scorer:         generation.NewClient(*profile),
+		scoreThreshold: m.ScoreThreshold,
+		minTriangles:   m.MinTriangles,
+		maxTriangles:   m.MaxTriangles,
+		maxFileMB:      m.MaxFileMB,
+	}, nil
+}
+
+// videoScreeningPolicy 视频初筛策略（#74：容器规则 + 云端 vl 打分；指纹层
+// v1 缺席——纯 Go 抽帧不可行且部署禁 ffmpeg CLI，Asset.Vfp 恒 0、判重跳过，
+// 取舍记录见票-resolution），与图像/音频策略同构分层。
+// 未配置 score 类 profile 时为 nil，视频初筛整体关闭（变体直接进入待审）。
+type videoScreeningPolicy struct {
+	scorer         generation.Scorer
+	scoreThreshold float64 // 打分阈值，低于即淘汰；0 表示不按分数淘汰
+	minDurationMs  int     // 时长下限，低于即淘汰；0 表示不设下限
+	maxDurationMs  int     // 时长上限，超出即淘汰；0 表示不设上限
+	maxWidth       int     // 分辨率上限（宽），超出即淘汰；0 表示不检查
+	maxHeight      int     // 分辨率上限（高），超出即淘汰；0 表示不检查
+}
+
+// buildVideoScreeningPolicy 从生成配置构造视频初筛策略（#74）。
+// profile 未配置返回 nil（视频初筛整体关闭，链路不中断，行为与图像/音频
+// 一致）；视频评分要求云端 vl 形态（OpenAI 兼容 video_url，#74 同款），
+// 非标 Adapter（本地 aesthetic predictor 等图像专用服务）视为配置错误。
+func (h *Handler) buildVideoScreeningPolicy() (*videoScreeningPolicy, error) {
+	gen := h.conf.GenerationSnapshot()
+	v := gen.Screening.Video
+	if v.Profile == "" {
+		return nil, nil
+	}
+	profile, err := gen.Profile(v.Profile, config.ProviderTypeScore)
+	if err != nil {
+		return nil, err
+	}
+	if profile.Adapter != "" {
+		return nil, fmt.Errorf("video score profile %q must use the OpenAI-compatible video form, got adapter %q", v.Profile, profile.Adapter)
+	}
+	return &videoScreeningPolicy{
+		scorer:         generation.NewClient(*profile),
+		scoreThreshold: v.ScoreThreshold,
+		minDurationMs:  v.MinDurationMs,
+		maxDurationMs:  v.MaxDurationMs,
+		maxWidth:       v.MaxWidth,
+		maxHeight:      v.MaxHeight,
+	}, nil
+}
+
+// screenModelVariant 对 3D 变体执行初筛（#75，与 audio screenVariant 同构
+// 分层）：本地规则（glb 可解析/面数/文件大小）→ 快照 vl 打分；无指纹判重
+// （#71 明示 3D 感知指纹等真机数据后议）。
+// data 为 glb 字节，snapshot 为工作流快照图字节（可为空）。
+// 规则层在打分之前短路：被规则淘汰的变体不再消耗云端评分调用，分数落 0；
+// glb 不可解析是硬缺陷（无云端兜底），直接淘汰（复用 score_below_threshold）。
+// 快照缺失时跳过打分（不淘汰，链路不中断）；打分调用失败返回 error。
+func (h *Handler) screenModelVariant(ctx context.Context, policy *modelScreeningPolicy, data, snapshot []byte) (status string, score float64, rejectReason string, err error) {
+	// 规则层
+	if policy.maxFileMB > 0 && int64(policy.maxFileMB)<<20 < int64(len(data)) {
+		klog.InfoS("model variant rejected by local rules", "rule", "fileSize", "bytes", len(data), "maxMB", policy.maxFileMB)
+		return mdb.AssetRejected, 0, mdb.AssetRejectLowScore, nil
+	}
+	info, parseErr := screening.ParseGLB(data)
+	if parseErr != nil {
+		klog.InfoS("model variant rejected: glb unparseable", "reason", parseErr)
+		return mdb.AssetRejected, 0, mdb.AssetRejectLowScore, nil
+	}
+	switch {
+	case policy.minTriangles > 0 && info.Triangles < policy.minTriangles:
+		klog.InfoS("model variant rejected by local rules", "rule", "minTriangles", "triangles", info.Triangles, "min", policy.minTriangles)
+		return mdb.AssetRejected, 0, mdb.AssetRejectLowScore, nil
+	case policy.maxTriangles > 0 && info.Triangles > policy.maxTriangles:
+		klog.InfoS("model variant rejected by local rules", "rule", "maxTriangles", "triangles", info.Triangles, "max", policy.maxTriangles)
+		return mdb.AssetRejected, 0, mdb.AssetRejectLowScore, nil
+	}
+
+	// 快照 vl 打分（快照 PNG 按 image data 喂 score 类 profile）；无快照可
+	// 打分时跳过（分数 0，供终审对照），不淘汰
+	if len(snapshot) == 0 {
+		klog.V(4).InfoS("skip model scoring: workflow produced no snapshot")
+		return mdb.AssetPendingReview, 0, "", nil
+	}
+	rsp, scoreErr := policy.scorer.Score(ctx, &generation.ScoreRequest{ImageData: snapshot})
+	if scoreErr != nil {
+		return "", 0, "", fmt.Errorf("model snapshot scoring failed with %w", scoreErr)
+	}
+	score = rsp.Score
+	if policy.scoreThreshold > 0 && score < policy.scoreThreshold {
+		return mdb.AssetRejected, score, mdb.AssetRejectLowScore, nil
+	}
+	return mdb.AssetPendingReview, score, "", nil
+}
+
 // screenVariant 对变体执行初筛：美学评分 + 感知指纹判重。
 // 返回变体应处的状态、分数、感知指纹与淘汰原因。
 // 评分调用失败返回 error（改造失败，源素材停留"改造中"可重试）。
@@ -283,4 +406,77 @@ func (h *Handler) findDuplicateAudioFingerprint(ctx context.Context, afp, source
 		}
 	}
 	return false, cur.Err()
+}
+
+// screenVideoVariant 对视频变体执行初筛（#74，与图像/音频 screenVariant
+// 同构分层）：本地容器规则 → 云端 vl 打分（打分先于判重的次序语义与音频
+// 一致；指纹层 v1 缺席——纯 Go 抽帧不可行且部署禁 ffmpeg CLI，取舍记录见
+// 票-resolution，Asset.Vfp 恒 0、判重跳过）。
+// 返回变体应处的状态、分数、视频指纹（恒 0）与淘汰原因；评分调用失败返回
+// error（改造失败，源素材停留"改造中"可重试）。
+//
+// 规则层在打分之前短路：被规则淘汰的变体不再消耗云端评分调用，故其分数与
+// 指纹落 0（0 同时是两者的"无值"哨兵语义）。规则淘汰复用
+// score_below_threshold 原因（具体规则记入运行日志）。载荷上限守卫也在
+// 规则层：超过云端 vl base64 载荷上限的变体打分必然在客户端报错（→ 整任务
+// 失败、源素材卡改造中且重试永败），按初筛淘汰处理（语义=评分不可承载，
+// 非生成失败），不发起 vl 调用。
+func (h *Handler) screenVideoVariant(ctx context.Context, policy *videoScreeningPolicy, data []byte, format string) (status string, score float64, vfp int64, rejectReason string, err error) {
+	if generation.VideoPayloadTooLarge(data) {
+		klog.InfoS("video variant rejected: payload exceeds scoring limit",
+			"bytes", len(data), "rawLimit", generation.MaxCaptionVideoRaw)
+		return mdb.AssetRejected, 0, 0, mdb.AssetRejectLowScore, nil
+	}
+
+	stats, decodeErr := screening.DecodeVideoMeta(data)
+	if decodeErr != nil {
+		// 容器解析失败 = 不可解码（生成链路产物必然是合法 mp4/webm，坏了的
+		// 产物按规则淘汰——与音频 mp3 非解码容器跳过规则的语义不同：视频
+		// v1 只有 mp4/webm 两种可解析容器）
+		klog.InfoS("video variant rejected: container not decodable", "reason", decodeErr)
+		return mdb.AssetRejected, 0, 0, mdb.AssetRejectLowScore, nil
+	}
+	if reason := videoRuleViolation(policy, stats); reason != "" {
+		klog.InfoS("video variant rejected by local rules", "durationMs", stats.DurationMs,
+			"width", stats.Width, "height", stats.Height)
+		return mdb.AssetRejected, 0, 0, reason, nil
+	}
+
+	// 云端 vl 打分在进入待审前自动完成并持久化；阈值 0 表示不按分数淘汰
+	rsp, scoreErr := policy.scorer.Score(ctx, &generation.ScoreRequest{
+		VideoData:   data,
+		VideoFormat: format,
+	})
+	if scoreErr != nil {
+		return "", 0, 0, "", fmt.Errorf("video scoring failed with %w", scoreErr)
+	}
+	score = rsp.Score
+	if policy.scoreThreshold > 0 && score < policy.scoreThreshold {
+		return mdb.AssetRejected, score, 0, mdb.AssetRejectLowScore, nil
+	}
+
+	// 指纹判重 v1 缺席（Vfp 恒 0）：抽帧指纹等真机数据后再议（#71 雾条）
+	return mdb.AssetPendingReview, score, 0, "", nil
+}
+
+// videoRuleViolation 本地规则检测（#74 三件套第一层，容器级）：时长范围与
+// 分辨率上限，阈值 0 的规则不启用；容器取不到的字段（0 值）跳过对应规则
+// （与音频不可解码跳过规则同构）。命中返回 score_below_threshold（淘汰原因
+// 复用既有枚举），未命中返回空串。
+func videoRuleViolation(policy *videoScreeningPolicy, stats *screening.VideoStats) string {
+	switch {
+	case policy.minDurationMs > 0 && stats.DurationMs > 0 && stats.DurationMs < policy.minDurationMs:
+		klog.InfoS("video rule hit: duration below minimum", "durationMs", stats.DurationMs, "min", policy.minDurationMs)
+		return mdb.AssetRejectLowScore
+	case policy.maxDurationMs > 0 && stats.DurationMs > policy.maxDurationMs:
+		klog.InfoS("video rule hit: duration above maximum", "durationMs", stats.DurationMs, "max", policy.maxDurationMs)
+		return mdb.AssetRejectLowScore
+	case policy.maxWidth > 0 && stats.Width > policy.maxWidth:
+		klog.InfoS("video rule hit: width above maximum", "width", stats.Width, "max", policy.maxWidth)
+		return mdb.AssetRejectLowScore
+	case policy.maxHeight > 0 && stats.Height > policy.maxHeight:
+		klog.InfoS("video rule hit: height above maximum", "height", stats.Height, "max", policy.maxHeight)
+		return mdb.AssetRejectLowScore
+	}
+	return ""
 }

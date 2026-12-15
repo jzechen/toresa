@@ -408,7 +408,7 @@ func readLimitedSize(r io.Reader, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("ace-step response body exceeds %d bytes limit", limit)
+		return nil, fmt.Errorf("response body exceeds %d bytes limit", limit)
 	}
 	return data, nil
 }

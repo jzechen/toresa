@@ -41,7 +41,7 @@ type ArchiveSearchItem struct {
 // archiveSearchResponse advancedsearch output=json 响应。
 type archiveSearchResponse struct {
 	Response struct {
-		NumFound int `json:"numFound"`
+		NumFound int                 `json:"numFound"`
 		Docs     []ArchiveSearchItem `json:"docs"`
 	} `json:"response"`
 }
@@ -138,7 +138,7 @@ func firstString(raw json.RawMessage) string {
 }
 
 // TitleText / CreatorText 取多值字段首值的便捷方法。
-func (i *ArchiveSearchItem) TitleText() string  { return firstString(i.Title) }
+func (i *ArchiveSearchItem) TitleText() string   { return firstString(i.Title) }
 func (i *ArchiveSearchItem) CreatorText() string { return firstString(i.Creator) }
-func (md *ArchiveMetadata) TitleText() string   { return firstString(md.Metadata.Title) }
-func (md *ArchiveMetadata) CreatorText() string { return firstString(md.Metadata.Creator) }
+func (md *ArchiveMetadata) TitleText() string    { return firstString(md.Metadata.Title) }
+func (md *ArchiveMetadata) CreatorText() string  { return firstString(md.Metadata.Creator) }

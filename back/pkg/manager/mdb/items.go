@@ -148,22 +148,27 @@ type RefineTask struct {
 // 变体保留完整记录（含分数与淘汰原因），但不出现在待审队列。
 // 文件在 MinIO，这里只存元数据（ADR-0004）。
 type Asset struct {
-	Id_          string    `bson:"_id"`
-	MediaType    string    `bson:"media_type"` // image（音频/视频/3D 预留）
-	SourceID     string    `bson:"source_id"`  // 所属源素材
-	TaskID       string    `bson:"task_id"`    // 产出该变体的改造任务
-	VariantNo    int32     `bson:"variant_no"` // 同源素材内的序号（1 起）
-	Status       string    `bson:"status"`
-	StorageKey   string    `bson:"storage_key"`             // MinIO 对象 key
-	Profile      string    `bson:"profile"`                 // 生成 profile 名
-	Model        string    `bson:"model"`                   // 生成模型
-	Prompt       string    `bson:"prompt"`                  // 由 Caption 驱动的生成提示词
-	Seed         int64     `bson:"seed"`                    // 随机种子，可追溯可复现
-	Score        float64   `bson:"score"`                   // 初筛美学分（未启用初筛时为 0）
-	Phash        int64     `bson:"phash"`                   // 感知指纹（64 位 pHash，位型保存在 int64 中）
-	Afp          int64     `bson:"afp"`                     // 音频指纹（#84，chromaprint 64 位规约，位型保存在 int64 中，0 表示无指纹）
-	RejectReason string    `bson:"reject_reason,omitempty"` // 淘汰原因（未淘汰为空）
-	CreatedAt    time.Time `bson:"created_at"`
+	Id_          string  `bson:"_id"`
+	MediaType    string  `bson:"media_type"` // image（音频/视频/3D 预留）
+	SourceID     string  `bson:"source_id"`  // 所属源素材
+	TaskID       string  `bson:"task_id"`    // 产出该变体的改造任务
+	VariantNo    int32   `bson:"variant_no"` // 同源素材内的序号（1 起）
+	Status       string  `bson:"status"`
+	StorageKey   string  `bson:"storage_key"`             // MinIO 对象 key
+	Profile      string  `bson:"profile"`                 // 生成 profile 名
+	Model        string  `bson:"model"`                   // 生成模型
+	Prompt       string  `bson:"prompt"`                  // 由 Caption 驱动的生成提示词
+	Seed         int64   `bson:"seed"`                    // 随机种子，可追溯可复现
+	Score        float64 `bson:"score"`                   // 初筛美学分（未启用初筛时为 0）
+	Phash        int64   `bson:"phash"`                   // 感知指纹（64 位 pHash，位型保存在 int64 中）
+	Afp          int64   `bson:"afp"`                     // 音频指纹（#84，chromaprint 64 位规约，位型保存在 int64 中，0 表示无指纹）
+	Vfp          int64   `bson:"vfp"`                     // 视频指纹（#71 预留，位型保存在 int64 中，0 表示无指纹；#74 v1 抽帧指纹缺席恒 0，见票-resolution）
+	RejectReason string  `bson:"reject_reason,omitempty"` // 淘汰原因（未淘汰为空）
+	// SnapshotKey 3D 变体的快照对象 key（#75，assets/{src}/v{n}.snapshot.png）：
+	// 生成工作流顺带产出的预览帧，仅作 3D 初筛 vl 打分输入与备查，UI 不消费
+	//（#71 定稿）；非 3D 变体为空
+	SnapshotKey string    `bson:"snapshot_key,omitempty"`
+	CreatedAt   time.Time `bson:"created_at"`
 }
 
 // CollectTask 采集任务：一次 Openverse / 专用开放许可源（#73）采集的配置与进度。

@@ -73,12 +73,16 @@ type CollectTaskRsp struct {
 
 // TriggerRefinementReq 对一批源素材触发改造：Caption → 再生成（ADR-0003）。
 // 变体数 4~8；mediaType/mode 缺省 image/regeneration（与既有行为一致）；
-// sourceIDs 必须与 mediaType 同类型（服务端校验）。
+// sourceIDs 类型与任务媒体类型按「源类型映射」校验（#74：video 任务 ←
+// video 源；#75：model 任务 ← image 源；其余一任务一类型）。
+// CaptionProfile 契约（#75 显式定夺）：image/audio/video 任务必填（服务端
+// 校验非空，等价旧 required 语义）；model 任务（图生 3D）无 caption 腿、
+// 不需要该字段——binding 放开为 omitempty 后由服务端按 mediaType 分流。
 type TriggerRefinementReq struct {
 	SourceIDs       []string `json:"sourceIDs" binding:"required,min=1,max=100" example:"665f1a2b3c4d5e6f70819293"`
-	MediaType       string   `json:"mediaType" binding:"omitempty,oneof=image audio" example:"image" enums:"image,audio"`
+	MediaType       string   `json:"mediaType" binding:"omitempty,oneof=image audio video model" example:"image" enums:"image,audio,video,model"`
 	Mode            string   `json:"mode" binding:"omitempty,oneof=regeneration transform" example:"regeneration" enums:"regeneration,transform"`
-	CaptionProfile  string   `json:"captionProfile" binding:"required,max=64" example:"caption-default"`
+	CaptionProfile  string   `json:"captionProfile" binding:"omitempty,max=64" example:"caption-default"`
 	GenerateProfile string   `json:"generateProfile" binding:"required,max=64" example:"gen-default"`
 	VariantCount    int      `json:"variantCount" binding:"required,min=4,max=8" example:"4"`
 }
@@ -96,7 +100,7 @@ type GetRefinementReq struct {
 // RefinementRsp 改造任务进度。
 type RefinementRsp struct {
 	TaskID          string   `json:"taskID" example:"665f1a2b3c4d5e6f70819293"`
-	MediaType       string   `json:"mediaType" example:"image" enums:"image,audio"`
+	MediaType       string   `json:"mediaType" example:"image" enums:"image,audio,video,model"`
 	Mode            string   `json:"mode" example:"regeneration" enums:"regeneration,transform"`
 	Status          string   `json:"status" example:"running" enums:"running,succeeded,failed"`
 	CaptionProfile  string   `json:"captionProfile" example:"caption-default"`

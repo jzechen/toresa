@@ -359,7 +359,10 @@ func (h *Handler) readAssetFile(ctx context.Context, asset *mdb.Asset) (*dto.Ass
 }
 
 // fileContentType 按对象 key 扩展名给出 Content-Type。音频扩展名（#81）：
-// 音频变体（wav/mp3/ogg/flac）须带 audio/* 才能在终审界面内联试听。
+// 音频变体（wav/mp3/ogg/flac）须带 audio/* 才能在终审界面内联试听；视频
+// 扩展名（#74）：视频变体（mp4/webm）须带 video/* 才能在终审界面内联回放。
+// 模型只认 .glb（model/gltf-binary）——初筛 ParseGLB 仅解析 glTF 二进制
+// 容器，.gltf 不入库。
 func fileContentType(key string) string {
 	switch {
 	case strings.HasSuffix(key, ".png"):
@@ -376,6 +379,14 @@ func fileContentType(key string) string {
 		return "audio/ogg"
 	case strings.HasSuffix(key, ".flac"):
 		return "audio/flac"
+	case strings.HasSuffix(key, ".glb"):
+		return "model/gltf-binary"
+	case strings.HasSuffix(key, ".mp4"):
+		return "video/mp4"
+	case strings.HasSuffix(key, ".webm"):
+		return "video/webm"
+	case strings.HasSuffix(key, ".mov"):
+		return "video/quicktime"
 	default:
 		return "application/octet-stream"
 	}

@@ -11,7 +11,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -49,6 +51,28 @@ const audioCaptionPrompt = "请描述这段音频的主体、风格与情绪，"
 const transcriptionPrompt = "请逐字转写这段音频中的语音内容，" +
 	"只输出转写出的文本本身，不要输出任何说明、标注或额外符号。"
 
+// videoCaptionPrompt 视频特征描述指令（#74，云端 vl）：描述主体/镜头/风格与
+// 色调，与 audioCaptionPrompt 同位（Caption 驱动生成 prompt），不含人物身份
+// 信息。t2v 再生成与 i2v 变换（#71 定稿：i2v 同样 caption 驱动变换方向）使用。
+const videoCaptionPrompt = "请描述这段视频的主体、镜头运动、风格与色调，" +
+	"输出一段可直接用于文生视频模型的中文描述，不要包含视频中的人物身份信息。"
+
+// captionProviderType 改造任务的 caption profile 期望类型随媒体类型走
+// （#80/#74）：audio → audio-caption、video → video-caption，图像缺省 caption；
+// 未接入的媒体类型（model，#75）返回 ok=false，触发侧即时拒绝。
+func captionProviderType(mediaType string) (string, bool) {
+	switch mediaType {
+	case mdb.MediaTypeAudio:
+		return config.ProviderTypeAudioCaption, true
+	case mdb.MediaTypeVideo:
+		return config.ProviderTypeVideoCaption, true
+	case mdb.MediaTypeImage:
+		return config.ProviderTypeCaption, true
+	default:
+		return "", false
+	}
+}
+
 // TriggerRefinement 对一批源素材触发改造：创建改造任务、把源素材置为"改造中"，
 // 异步执行 Caption → 再生成；变体全部进入"待审"（本票不做初筛）。
 func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinementReq) (*dto.TriggerRefinementRsp, error) {
@@ -62,18 +86,39 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 	mode := req.Mode
 	if mode == "" {
 		mode = mdb.ModeRegeneration
+		// 图生 3D（#75）只有变换一态：缺省即 transform（源图直驱）
+		if mediaType == mdb.MediaTypeModel {
+			mode = mdb.ModeTransform
+		}
+	}
+	// 3D 仅图生 3D（#71 定稿）：regeneration（文生 3D）不是本链路语义，
+	// 显式传入即拒绝，不静默改写
+	if mediaType == mdb.MediaTypeModel && mode != mdb.ModeTransform {
+		klog.InfoS("model refinement only supports transform mode", "mode", mode)
+		return nil, errcode.InvalidArgument
 	}
 
 	// profile 在触发时校验：名字不存在或类型不匹配立即报错，不进异步流程。
-	// 读快照：settings 热更新（ADR-0006）会在运行中整段替换配置
+	// 读快照：settings 热更新（ADR-0006）会在运行中整段替换配置。
+	// model 任务（图生 3D，#75）无 caption 腿：CaptionProfile 不要求也不校验
+	//（传入即忽略——契约见 dto.TriggerRefinementReq 注释）
 	gen := h.conf.GenerationSnapshot()
-	captionType := config.ProviderTypeCaption
-	if mediaType == mdb.MediaTypeAudio {
-		captionType = config.ProviderTypeAudioCaption
-	}
-	if _, err := gen.Profile(req.CaptionProfile, captionType); err != nil {
-		klog.ErrorS(err, "caption profile not configured", "profile", req.CaptionProfile, "mediaType", mediaType)
-		return nil, errcode.InvalidArgument
+	if mediaType != mdb.MediaTypeModel {
+		captionType, ok := captionProviderType(mediaType)
+		if !ok {
+			klog.InfoS("refinement media type not supported yet", "mediaType", mediaType)
+			return nil, errcode.InvalidArgument
+		}
+		// 契约（#75）：非 model 任务 captionProfile 必填（binding 放开为
+		// omitempty 后由服务端兜底非空，等价旧 required 语义）
+		if strings.TrimSpace(req.CaptionProfile) == "" {
+			klog.InfoS("caption profile required for caption-driven refinement", "mediaType", mediaType)
+			return nil, errcode.InvalidArgument
+		}
+		if _, err := gen.Profile(req.CaptionProfile, captionType); err != nil {
+			klog.ErrorS(err, "caption profile not configured", "profile", req.CaptionProfile, "mediaType", mediaType)
+			return nil, errcode.InvalidArgument
+		}
 	}
 	generateProfile, err := gen.Profile(req.GenerateProfile, config.ProviderTypeGenerate)
 	if err != nil {
@@ -103,6 +148,29 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 			}
 		}
 	}
+	// 3D 任务（#75）的生成端必须具备图生 3D 能力（ModelGenerator）：配生图/
+	// 生音频型 profile 触发即拒，与音频能力断言同一纪律
+	if mediaType == mdb.MediaTypeModel {
+		if _, ok := generateClient.(generation.ModelGenerator); !ok {
+			klog.InfoS("generate profile does not support model generation", "profile", req.GenerateProfile, "adapter", generateProfile.Adapter)
+			return nil, errcode.InvalidArgument
+		}
+	}
+	// 视频任务的生成端必须支持文生视频（#74）：配 OpenAI 兼容生图型 profile
+	// 触发即拒；transform（i2v 变换）还要求生成端支持以源视频为底，仅 t2v 的
+	// profile 触发即拒，不静默降级（#81 触发即拒的同一条纪律）
+	if mediaType == mdb.MediaTypeVideo {
+		if _, ok := generateClient.(generation.VideoGenerator); !ok {
+			klog.InfoS("generate profile does not support video generation", "profile", req.GenerateProfile, "adapter", generateProfile.Adapter)
+			return nil, errcode.InvalidArgument
+		}
+		if mode == mdb.ModeTransform {
+			if _, ok := generateClient.(generation.VideoTransformer); !ok {
+				klog.InfoS("generate profile does not support video transform", "profile", req.GenerateProfile, "adapter", generateProfile.Adapter)
+				return nil, errcode.InvalidArgument
+			}
+		}
+	}
 	// comfyui Adapter 的 workflow 模板缺失同样触发即拒（否则任务进异步流程后
 	// 才在每个变体上报错，白占本地 GPU 互斥）
 	if generateProfile.Adapter == generation.AdapterNameComfyUI && strings.TrimSpace(generateProfile.Workflow) == "" {
@@ -127,20 +195,21 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 		return nil, err
 	}
 
-	// 本地 GPU 互斥（#62/#64）：本地推理 Adapter（comfyui 等）独占同机单卡，
-	// 同一时刻只放行一个改造任务。信号量在任务落库之前获取：占用中直接拒绝
-	//（HTTP 409，不产生任务记录、源素材不被置"改造中"），重新触发同批即可
-	// 幂等恢复（连接拒绝即时失败的同一失败语义）；云端 Adapter 不受影响。
-	// 获取后的各失败路径先释放再返回。
+	// 本地 GPU 模态域互斥（ADR-0010，取代 #62/#64 的单信号量）：本地推理
+	// Adapter 按模态域占卡——comfyui 域（生图/视频/3D）与 ace-step 域域间互斥
+	//（8GB 单卡显存换班），域内不互斥（ComfyUI 域并发提交入队，串行由其自身
+	// 任务队列保证）；gpt-sovits 常驻不占域。域槽在任务落库之前获取：目标域被
+	// 另一域占用时直接拒绝（HTTP 409，不产生任务记录、源素材不被置"改造中"），
+	// 重新触发同批即可幂等恢复（连接拒绝即时失败的同一失败语义）；云端
+	// Adapter 与常驻 Adapter 不受影响。获取后的各失败路径先释放再返回。
 	releaseGPU := func() {}
-	if generation.IsLocalAdapter(generateProfile.Adapter) {
-		select {
-		case h.localGPU <- struct{}{}:
-			releaseGPU = func() { <-h.localGPU }
-		default:
-			klog.InfoS("local GPU busy, refine task rejected", "profile", req.GenerateProfile)
+	if domain, ok := generation.LocalAdapterDomain(generateProfile.Adapter); ok {
+		release, acquired := h.acquireGPUDomain(domain)
+		if !acquired {
+			klog.InfoS("local GPU domain busy, refine task rejected", "domain", domain, "profile", req.GenerateProfile)
 			return nil, errcode.Conflict
 		}
+		releaseGPU = release
 	}
 
 	now := time.Now()
@@ -209,10 +278,31 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 	return &dto.TriggerRefinementRsp{TaskID: task.Id_}, nil
 }
 
+// refineSourceMediaType 改造任务的媒体类型 → 期望的源素材媒体类型
+// （#71 源类型映射：「一任务一类型」在跨模态链路下放宽为映射，混合批次照旧
+// 整批拒绝）：video 任务 ← video 源素材（#74）；model 任务 ← image 源素材
+// （#75 图生 3D，源图直驱）；image/audio 任务维持同类型相等。
+func refineSourceMediaType(taskType string) (sourceType string, ok bool) {
+	switch taskType {
+	case mdb.MediaTypeImage, mdb.MediaTypeAudio, mdb.MediaTypeVideo:
+		return taskType, true
+	case mdb.MediaTypeModel:
+		return mdb.MediaTypeImage, true
+	default:
+		return "", false
+	}
+}
+
 // validateSourceMediaTypes 校验 sourceIDs 指向的源素材类型与任务 mediaType
-// 一致（#61 一任务一类型）。类型不匹配返回 InvalidArgument（整批拒绝）；
-// 源素材不存在不算类型不匹配，由触发流程的逐条置状态跳过。
+// 的映射一致（#61 一任务一类型；#74/#75 起放宽为 refineSourceMediaType 的
+// 源类型映射）。不匹配返回 InvalidArgument（整批拒绝）；源素材不存在不算
+// 类型不匹配，由触发流程的逐条置状态跳过。
 func (h *Handler) validateSourceMediaTypes(ctx context.Context, sourceIDs []string, mediaType string) error {
+	expectType, ok := refineSourceMediaType(mediaType)
+	if !ok {
+		klog.InfoS("refinement media type has no source mapping yet", "taskType", mediaType)
+		return errcode.InvalidArgument
+	}
 	cur, err := h.source.Find(ctx,
 		bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: sourceIDs}}}},
 		options.Find().SetProjection(bson.D{{Key: "media_type", Value: 1}}))
@@ -224,9 +314,9 @@ func (h *Handler) validateSourceMediaTypes(ctx context.Context, sourceIDs []stri
 		return fmt.Errorf("decode source media types failed with %w", err)
 	}
 	for i := range sources {
-		if sources[i].MediaType != mediaType {
+		if sources[i].MediaType != expectType {
 			klog.InfoS("source media type mismatch",
-				"sourceID", sources[i].Id_, "sourceType", sources[i].MediaType, "taskType", mediaType)
+				"sourceID", sources[i].Id_, "sourceType", sources[i].MediaType, "taskType", mediaType, "wantSourceType", expectType)
 			return errcode.InvalidArgument
 		}
 	}
@@ -324,6 +414,27 @@ func (h *Handler) ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*
 	return rsp, nil
 }
 
+// refineLegs 改造链路的生成端与初筛策略束（runRefinement 一次装配、整批
+// 下传 refineOneSource）：caption/generate 客户端、按任务媒体类型断言出的
+// audio/model/video 生成能力，与对应的初筛策略总是结伴 travel——束成结构体
+// 免去 12 参长清单。未断言出的能力与未配置的策略为零值/nil，refineOneSource
+// 内按 nil 分流（变体直接进入待审，链路不中断）。
+type refineLegs struct {
+	captionClient  generation.Interface
+	generateClient generation.Interface
+	audioGenerator generation.AudioGenerator
+	modelGenerator generation.ModelGenerator
+	videoGenerator generation.VideoGenerator
+	// generateProfile 生成端 profile 快照（Adapter 名、ref_audio 导出目录、
+	// 入库 Model 字段消费）
+	generateProfile config.ProviderProfile
+	// 初筛策略按任务媒体类型分流（image policy / audio / video / model）
+	policy      *screeningPolicy
+	audioPolicy *audioScreeningPolicy
+	videoPolicy *videoScreeningPolicy
+	modelPolicy *modelScreeningPolicy
+}
+
 // runRefinement 执行改造任务：逐条源素材 生成 Caption → 批量产出变体 →
 // 文件入 MinIO → 初筛（评分/判重，未配置时跳过）→ 变体入库。
 // 单条源素材失败不停整批：记录错误、
@@ -343,22 +454,27 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 	// 取一次快照贯穿整批素材：settings 热更新后新任务用新值，
 	// 进行中的任务整批保持同一份配置（ADR-0006 热生效语义）
 	gen := h.conf.GenerationSnapshot()
-	// caption profile 期望类型随任务媒体类型走（#80）；历史任务缺省 image
-	captionType := config.ProviderTypeCaption
-	if task.MediaType == mdb.MediaTypeAudio {
-		captionType = config.ProviderTypeAudioCaption
-	}
-	captionProfile, err := gen.Profile(task.CaptionProfile, captionType)
-	if err != nil {
-		h.failRefinement(task, err)
-		return
+	// caption profile 期望类型随任务媒体类型走（#80/#74）；历史任务缺省
+	// image；model 任务（#75）无 caption 腿，不解析 caption profile
+	var captionClient generation.Interface
+	if task.MediaType != mdb.MediaTypeModel {
+		captionType, ok := captionProviderType(task.MediaType)
+		if !ok {
+			h.failRefinement(task, fmt.Errorf("refinement media type %q not supported", task.MediaType))
+			return
+		}
+		captionProfile, err := gen.Profile(task.CaptionProfile, captionType)
+		if err != nil {
+			h.failRefinement(task, err)
+			return
+		}
+		captionClient = generation.NewClient(*captionProfile)
 	}
 	generateProfile, err := gen.Profile(task.GenerateProfile, config.ProviderTypeGenerate)
 	if err != nil {
 		h.failRefinement(task, err)
 		return
 	}
-	captionClient := generation.NewClient(*captionProfile)
 	// 生成走 NewGenerator 分发（ADR-0002）：profile 配了 adapter（如百炼生图
 	// 的 dashscope-image、本地 ace-step）走 Adapter，否则走 OpenAI 兼容主干
 	generateClient, err := generation.NewGenerator(*generateProfile)
@@ -368,8 +484,10 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 	}
 	// 音频任务需要文生音频能力（#81）：触发侧已按同一缝隙校验，但热更新
 	//（ADR-0006）可能中途换 profile，快照不一致时整批兜底失败；transform
-	//（a2a，#82）同样兜底校验 a2a 能力
+	//（a2a，#82）同样兜底校验 a2a 能力；3D 任务（#75）同款兜底 ModelGenerator
 	var audioGenerator generation.AudioGenerator
+	var modelGenerator generation.ModelGenerator
+	var videoGenerator generation.VideoGenerator
 	if task.MediaType == mdb.MediaTypeAudio {
 		ag, ok := generateClient.(generation.AudioGenerator)
 		if !ok {
@@ -385,15 +503,50 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 			}
 		}
 	}
+	// 3D 任务需要图生 3D 能力（#75）：触发侧已按同一缝隙校验，热更新
+	//（ADR-0006）可能中途换 profile，快照不一致时整批兜底失败
+	if task.MediaType == mdb.MediaTypeModel {
+		mg, ok := generateClient.(generation.ModelGenerator)
+		if !ok {
+			h.failRefinement(task, fmt.Errorf("generate profile %q does not support model generation", task.GenerateProfile))
+			return
+		}
+		modelGenerator = mg
+	}
+	// 视频任务需要文生视频能力（#74）：触发侧已按同一缝隙校验，热更新
+	//（ADR-0006）可能中途换 profile，快照不一致时整批兜底失败；transform
+	//（i2v，#74）同样兜底校验 i2v 能力
+	if task.MediaType == mdb.MediaTypeVideo {
+		vg, ok := generateClient.(generation.VideoGenerator)
+		if !ok {
+			h.failRefinement(task, fmt.Errorf("generate profile %q does not support video generation", task.GenerateProfile))
+			return
+		}
+		videoGenerator = vg
+		if task.Mode == mdb.ModeTransform {
+			if _, ok := generateClient.(generation.VideoTransformer); !ok {
+				h.failRefinement(task, fmt.Errorf("generate profile %q does not support video transform", task.GenerateProfile))
+				return
+			}
+		}
+	}
 
-	// 初筛策略按任务媒体类型分流（#81/#84）：图像走美学评分 + pHash；
-	// 音频走三件套（规则 + 云端打分 + chromaprint）。未配置对应 score 类
-	// profile 时为 nil（变体直接进入待审，链路不中断）
+	// 初筛策略按任务媒体类型分流（#81/#84/#74/#75）：图像走美学评分 + pHash；
+	// 音频走三件套（规则 + 云端打分 + chromaprint）；视频走容器规则 + 云端
+	// vl 打分（指纹层 v1 缺席）；3D 走规则 + 快照打分（无指纹判重）。
+	// 未配置对应 score 类 profile 时为 nil（变体直接进入待审，链路不中断）
 	var policy *screeningPolicy
 	var audioPolicy *audioScreeningPolicy
-	if task.MediaType == mdb.MediaTypeAudio {
+	var videoPolicy *videoScreeningPolicy
+	var modelPolicy *modelScreeningPolicy
+	switch task.MediaType {
+	case mdb.MediaTypeAudio:
 		audioPolicy, err = h.buildAudioScreeningPolicy()
-	} else {
+	case mdb.MediaTypeVideo:
+		videoPolicy, err = h.buildVideoScreeningPolicy()
+	case mdb.MediaTypeModel:
+		modelPolicy, err = h.buildModelScreeningPolicy()
+	default:
 		policy, err = h.buildScreeningPolicy()
 	}
 	if err != nil {
@@ -401,9 +554,21 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 		return
 	}
 
+	legs := refineLegs{
+		captionClient:   captionClient,
+		generateClient:  generateClient,
+		audioGenerator:  audioGenerator,
+		modelGenerator:  modelGenerator,
+		videoGenerator:  videoGenerator,
+		generateProfile: *generateProfile,
+		policy:          policy,
+		audioPolicy:     audioPolicy,
+		videoPolicy:     videoPolicy,
+		modelPolicy:     modelPolicy,
+	}
 	done, succeeded, failed := int32(0), int32(0), int32(0)
 	for _, sourceID := range task.SourceIDs {
-		if err := h.refineOneSource(ctx, task, sourceID, captionClient, generateClient, audioGenerator, *generateProfile, policy, audioPolicy); err != nil {
+		if err := h.refineOneSource(ctx, task, sourceID, legs); err != nil {
 			klog.ErrorS(err, "refine source material failed", "taskID", task.Id_, "sourceID", sourceID)
 			failed++
 		} else {
@@ -431,24 +596,23 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 		"succeeded", succeeded, "failed", failed)
 }
 
-// refineOneSource 改造单条源素材：Caption → N 个变体 → MinIO → 初筛 →
-// 变体入库。生成端按任务媒体类型与改造方式分流：图像 GenerateImage；音频
-// GenerateAudio——regeneration 走 t2a 文生（#81）或语音克隆（#83：Caption 腿
-// 为转写、生成腿带参考音频路径），transform 走 a2a 变换（#82：源音频为底 +
-// Caption 驱动变换方向，时长取源音频保留结构），变体 key assets/{id}/v{n}.{ext}；
-// 初筛同样按媒体类型分流：图像 policy（美学评分 + pHash）、音频 audioPolicy
-// （#84 三件套，两种 mode 都过筛）。
+// refineOneSource 改造单条源素材：Caption（3D 任务无此腿，#75）→ N 个变体
+// → MinIO → 初筛 → 变体入库。生成端按任务媒体类型与改造方式分流：图像
+// GenerateImage；音频 GenerateAudio——regeneration 走 t2a 文生（#81）或语音
+// 克隆（#83：Caption 腿为转写、生成腿带参考音频路径），transform 走 a2a 变换
+// （#82：源音频为底 + Caption 驱动变换方向，时长取源音频保留结构）；视频
+// （#74）TextToVideo/ImageToVideo——regeneration 走 t2v（Caption 驱动），
+// transform 走 i2v（源视频为底 + Caption 驱动，源视频上传后由 workflow 服务
+// 端抽帧）；3D 走 GenerateModel（#75：源图直驱，无 caption），变体 key
+// assets/{id}/v{n}.{ext}；初筛同样按媒体类型分流：图像 policy（美学评分 +
+// pHash）、音频 audioPolicy（#84 三件套）、视频 videoPolicy（#74 容器规则 +
+// vl 打分）、3D modelPolicy（规则 + 快照打分）。
 // 返回 error 时源素材停留"改造中"并已记录 refine_error。
 func (h *Handler) refineOneSource(
 	ctx context.Context,
 	task mdb.RefineTask,
 	sourceID string,
-	captionClient generation.Interface,
-	generateClient generation.Interface,
-	audioGenerator generation.AudioGenerator,
-	generateProfile config.ProviderProfile,
-	policy *screeningPolicy,
-	audioPolicy *audioScreeningPolicy,
+	legs refineLegs,
 ) error {
 	var sm mdb.SourceMaterial
 	err := h.source.FindOne(ctx, bson.D{{Key: "_id", Value: sourceID}}).Decode(&sm)
@@ -463,36 +627,48 @@ func (h *Handler) refineOneSource(
 	}
 
 	// 1. Caption：理解模型生成特征描述并持久化；请求形状随媒体类型走——
-	//    图像传源站 URL（image_url），音频按 storage_key 从 MinIO 取流后
-	//    以 input_audio 下发（音频不依赖外部 URL 可达性，#79/#80）。
-	//    transform（a2a，#82）下源音频同时是生成端的变换底，取一次贯穿
-	//    caption 与生成两条腿
+	//    图像传源站 URL（image_url），音频/视频按 storage_key 从 MinIO 取流
+	//    后分别以 input_audio/video_url 下发（不依赖外部 URL 可达性，
+	//    #79/#80/#74）。transform（a2a/i2v，#82/#74）下源素材同时是生成端
+	//    的变换底，取一次贯穿 caption 与生成两条腿。
+	//    3D 任务（#75）无 caption 腿：源图直驱即变换方向，Caption 保持为空
 	var audioData []byte
 	var audioFormat string
-	if sm.MediaType == mdb.MediaTypeAudio {
-		audioData, audioFormat, err = h.sourceAudio(ctx, &sm)
+	var videoData []byte
+	var videoFormat string
+	caption := ""
+	if task.MediaType != mdb.MediaTypeModel {
+		if sm.MediaType == mdb.MediaTypeAudio {
+			audioData, audioFormat, err = h.sourceAudio(ctx, &sm)
+			if err != nil {
+				return h.failSource(sourceID, fmt.Errorf("build caption request: %w", err))
+			}
+		}
+		if sm.MediaType == mdb.MediaTypeVideo {
+			videoData, videoFormat, err = h.sourceVideo(ctx, &sm)
+			if err != nil {
+				return h.failSource(sourceID, fmt.Errorf("build caption request: %w", err))
+			}
+		}
+		captionReq, err := h.captionRequest(&sm, audioData, audioFormat, videoData, videoFormat, legs.generateProfile.Adapter)
 		if err != nil {
 			return h.failSource(sourceID, fmt.Errorf("build caption request: %w", err))
 		}
-	}
-	captionReq, err := h.captionRequest(&sm, audioData, audioFormat, generateProfile.Adapter)
-	if err != nil {
-		return h.failSource(sourceID, fmt.Errorf("build caption request: %w", err))
-	}
-	caption, err := captionClient.Caption(ctx, captionReq)
-	if err != nil {
-		return h.failSource(sourceID, fmt.Errorf("caption: %w", err))
-	}
-	if err := h.setCaption(sourceID, caption); err != nil {
-		return h.failSource(sourceID, err)
+		caption, err = legs.captionClient.Caption(ctx, captionReq)
+		if err != nil {
+			return h.failSource(sourceID, fmt.Errorf("caption: %w", err))
+		}
+		if err := h.setCaption(sourceID, caption); err != nil {
+			return h.failSource(sourceID, err)
+		}
 	}
 
 	// 语音克隆（#83 GPT-SoVITS）：把源音频字节导出到与 GPT-SoVITS 侧 bind
 	// mount 的共享目录，ref_audio_path 按服务端路径前缀 + source_id 确定性
 	// 文件名拼出（重试覆盖同一文件，评审规则 5）；t2a/a2a 链路无此步骤
 	refAudioPath := ""
-	if task.MediaType == mdb.MediaTypeAudio && generateProfile.Adapter == generation.AdapterNameGPTSoVITS {
-		refAudioPath, err = h.exportRefAudio(generateProfile, &sm, audioData)
+	if task.MediaType == mdb.MediaTypeAudio && legs.generateProfile.Adapter == generation.AdapterNameGPTSoVITS {
+		refAudioPath, err = h.exportRefAudio(legs.generateProfile, &sm, audioData)
 		if err != nil {
 			return h.failSource(sourceID, fmt.Errorf("export ref audio: %w", err))
 		}
@@ -503,7 +679,7 @@ func (h *Handler) refineOneSource(
 	//    变体间判重不受影响）。源音频字节已在手（#82 的取流贯穿 caption 与
 	//    生成两条腿），不重复拉取对象
 	var sourceFP uint64
-	if audioPolicy != nil && len(audioData) > 0 {
+	if legs.audioPolicy != nil && len(audioData) > 0 {
 		if w, fpErr := screening.DecodeWav(audioData); fpErr != nil {
 			klog.V(4).InfoS("skip source audio fingerprint", "sourceID", sourceID, "reason", fpErr)
 		} else if fp, fpErr := screening.AudioFingerprint(w); fpErr != nil {
@@ -515,17 +691,20 @@ func (h *Handler) refineOneSource(
 
 	// 2. 再生成/变换：按变体数批量产出，每个变体独立 seed（可追溯可复现，
 	// ADR-0003）；Caption 即生成提示词，保证参数可追溯。生成端按任务媒体
-	// 类型与 mode 分流（#81/#82/#83）：音频 regeneration 走 t2a 或语音克隆
-	//（克隆请求随参考音频服务端路径）、transform 走 a2a（源音频为底，时长
-	// 取源音频时长保留源结构），变体文件按产物容器格式落 key（确定性，
-	// 重试覆盖同一对象）
+	// 类型与 mode 分流（#81/#82/#83/#74）：音频 regeneration 走 t2a 或语音
+	// 克隆（克隆请求随参考音频服务端路径）、transform 走 a2a（源音频为底，
+	// 时长取源音频时长保留源结构）；视频 regeneration 走 t2v、transform 走
+	// i2v（源视频为底，首帧由 workflow 服务端抽取），变体文件按产物容器
+	// 格式落 key（确定性，重试覆盖同一对象）
 	for i := int32(1); i <= task.VariantCount; i++ {
 		seed := rand.Int63()
 
 		var key, contentType string
 		var imageData []byte
-		var variantFormat string // 音频变体容器格式（图像恒为空）
-		if task.MediaType == mdb.MediaTypeAudio {
+		var variantFormat string // 音频/视频/3D 变体容器格式（图像恒为空）
+		var snapshot []byte      // 3D 变体的快照图（#75，随 glb 一并提取）
+		switch task.MediaType {
+		case mdb.MediaTypeAudio:
 			audioReq := &generation.GenerateAudioRequest{
 				Prompt:       caption,
 				Seed:         seed,
@@ -536,16 +715,72 @@ func (h *Handler) refineOneSource(
 				audioReq.SourceAudioFormat = audioFormat
 				audioReq.Duration = float64(sm.Duration) / 1000 // 毫秒 → 秒
 			}
-			audio, err := audioGenerator.GenerateAudio(ctx, audioReq)
+			audio, err := legs.audioGenerator.GenerateAudio(ctx, audioReq)
 			if err != nil {
 				return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
 			}
 			key = fmt.Sprintf("assets/%s/v%d.%s", sourceID, i, audio.Format)
-			contentType = audioContentType(audio.Format)
+			contentType = mediaContentType(audio.Format)
 			imageData = audio.Data
 			variantFormat = audio.Format
-		} else {
-			img, err := generateClient.GenerateImage(ctx, &generation.GenerateRequest{
+		case mdb.MediaTypeModel:
+			if legs.modelGenerator == nil {
+				// 触发侧/运行侧能力断言已兜底；防御分支保持语义完整
+				return h.failSource(sourceID, fmt.Errorf("generate profile %q does not support model generation", task.GenerateProfile))
+			}
+			// 图生 3D（#75）：源图是唯一驱动输入（无 caption）。image 源素材
+			// 无 MinIO 对象（实时代理），从 SourceURL 现取后随请求上传
+			sourceImage, err := h.sourceImage(ctx, &sm)
+			if err != nil {
+				return h.failSource(sourceID, fmt.Errorf("load source image: %w", err))
+			}
+			model, err := legs.modelGenerator.GenerateModel(ctx, &generation.GenerateModelRequest{
+				SourceImage: sourceImage,
+				Seed:        seed,
+				SourceID:    sourceID, // 上传腿确定性文件名（重试覆盖，规则 5）
+			})
+			if err != nil {
+				return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
+			}
+			variantFormat = model.Format
+			if variantFormat == "" {
+				variantFormat = "glb"
+			}
+			key = fmt.Sprintf("assets/%s/v%d.%s", sourceID, i, variantFormat)
+			contentType = fileContentType(key)
+			imageData = model.Data
+			snapshot = model.Snapshot
+		case mdb.MediaTypeVideo:
+			if legs.videoGenerator == nil {
+				// 触发侧/运行侧能力断言已兜底；防御分支保持语义完整
+				return h.failSource(sourceID, fmt.Errorf("generate profile %q does not support video generation", task.GenerateProfile))
+			}
+			videoReq := &generation.GenerateVideoRequest{
+				Prompt:   caption,
+				Seed:     seed,
+				SourceID: sourceID, // i2v 上传腿确定性文件名（重试覆盖，规则 5）
+			}
+			var video *generation.GeneratedVideo
+			if task.Mode == mdb.ModeTransform {
+				vt, ok := legs.videoGenerator.(generation.VideoTransformer)
+				if !ok {
+					return h.failSource(sourceID, fmt.Errorf("generate profile %q does not support video transform", task.GenerateProfile))
+				}
+				videoReq.SourceVideo = videoData
+				videoReq.SourceVideoFormat = videoFormat
+				video, err = vt.ImageToVideo(ctx, videoReq)
+			} else {
+				video, err = legs.videoGenerator.TextToVideo(ctx, videoReq)
+			}
+			if err != nil {
+				return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
+			}
+			key = fmt.Sprintf("assets/%s/v%d.%s", sourceID, i, video.Format)
+			contentType = mediaContentType(video.Format)
+			imageData = video.Data
+			variantFormat = video.Format
+		default:
+			img, err := legs.generateClient.GenerateImage(ctx, &generation.GenerateRequest{
 				Prompt: caption,
 				Seed:   seed,
 			})
@@ -563,23 +798,49 @@ func (h *Handler) refineOneSource(
 			return h.failSource(sourceID, fmt.Errorf("store variant %d: %w", i, err))
 		}
 
+		// 3.1 3D 快照入 MinIO（#75）：仅作初筛 vl 打分输入与备查（#71：UI 不
+		//     消费）；key 确定性生成，重试覆盖同一对象。工作流未产出快照时
+		//     跳过（打分层按「无快照可打分」处置）
+		snapshotKey := ""
+		if len(snapshot) > 0 {
+			snapshotKey = fmt.Sprintf("assets/%s/v%d.snapshot.png", sourceID, i)
+			if err := h.store.Put(ctx, snapshotKey, snapshot, "image/png"); err != nil {
+				return h.failSource(sourceID, fmt.Errorf("store variant %d snapshot: %w", i, err))
+			}
+		}
+
 		// 4. 初筛：图像走美学评分 + 感知指纹判重，音频走三件套（#84：规则 +
-		//    云端打分 + chromaprint 判重）；未配置对应初筛时直接进入待审
+		//    云端打分 + chromaprint 判重），视频走容器规则 + 云端 vl 打分
+		//    （#74，指纹层 v1 缺席），3D 走规则 + 快照打分（#75，无指纹判重）；
+		//    未配置对应初筛时直接进入待审
 		status := mdb.AssetPendingReview
 		var score float64
 		var phash int64
 		var afp int64
+		var vfp int64
 		var rejectReason string
 		switch {
-		case audioPolicy != nil:
+		case legs.audioPolicy != nil:
 			var screenErr error
-			status, score, afp, rejectReason, screenErr = h.screenAudioVariant(ctx, audioPolicy, imageData, variantFormat, sourceFP)
+			status, score, afp, rejectReason, screenErr = h.screenAudioVariant(ctx, legs.audioPolicy, imageData, variantFormat, sourceFP)
 			if screenErr != nil {
 				return h.failSource(sourceID, fmt.Errorf("screen variant %d: %w", i, screenErr))
 			}
-		case policy != nil:
+		case legs.modelPolicy != nil:
 			var screenErr error
-			status, score, phash, rejectReason, screenErr = h.screenVariant(ctx, policy, imageData)
+			status, score, rejectReason, screenErr = h.screenModelVariant(ctx, legs.modelPolicy, imageData, snapshot)
+			if screenErr != nil {
+				return h.failSource(sourceID, fmt.Errorf("screen variant %d: %w", i, screenErr))
+			}
+		case legs.videoPolicy != nil:
+			var screenErr error
+			status, score, vfp, rejectReason, screenErr = h.screenVideoVariant(ctx, legs.videoPolicy, imageData, variantFormat)
+			if screenErr != nil {
+				return h.failSource(sourceID, fmt.Errorf("screen variant %d: %w", i, screenErr))
+			}
+		case legs.policy != nil:
+			var screenErr error
+			status, score, phash, rejectReason, screenErr = h.screenVariant(ctx, legs.policy, imageData)
 			if screenErr != nil {
 				return h.failSource(sourceID, fmt.Errorf("screen variant %d: %w", i, screenErr))
 			}
@@ -590,19 +851,21 @@ func (h *Handler) refineOneSource(
 		//    （含分数与淘汰原因）但不出现在待审队列
 		asset := mdb.Asset{
 			Id_:          primitive.NewObjectID().Hex(),
-			MediaType:    task.MediaType, // 音频任务（#61 起有值）产出音频变体；历史缺省 image 由创建端归一
+			MediaType:    task.MediaType, // 音频/视频任务（#61/#74 起有值）产出对应变体；历史缺省 image 由创建端归一
 			SourceID:     sourceID,
 			TaskID:       task.Id_,
 			VariantNo:    i,
 			Status:       status,
 			StorageKey:   key,
+			SnapshotKey:  snapshotKey, // 3D 变体的快照（#75，仅打分用与备查）
 			Profile:      task.GenerateProfile,
-			Model:        generateProfile.Model,
+			Model:        legs.generateProfile.Model,
 			Prompt:       caption,
 			Seed:         seed,
 			Score:        score,
 			Phash:        phash,
 			Afp:          afp,
+			Vfp:          vfp,
 			RejectReason: rejectReason,
 			CreatedAt:    time.Now(),
 		}
@@ -626,6 +889,37 @@ func (h *Handler) refineOneSource(
 	return nil
 }
 
+// sourceImage 现取 image 源素材的原图字节（#75 图生 3D 的源图驱动输入）：
+// image 源素材无 MinIO 对象（实时代理，storage_key 为空），文件在源站，
+// 从 SourceURL 直取（先例：caption 的 image_url 直传；下载限界先例：
+// source.go 的 maxSourceFileSize 20MiB 探超限）。URL 只取自库内记录。
+func (h *Handler) sourceImage(ctx context.Context, sm *mdb.SourceMaterial) ([]byte, error) {
+	if strings.TrimSpace(sm.SourceURL) == "" {
+		return nil, fmt.Errorf("image source material has no source url")
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, sm.SourceURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build source image request failed with %w", err)
+	}
+	resp, err := sourceFileClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("fetch source image failed with %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch source image returned %d", resp.StatusCode)
+	}
+	// 多读 1 字节探测超限：截断图片不能当源图喂生成端
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSourceFileSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("read source image failed with %w", err)
+	}
+	if len(data) > maxSourceFileSize {
+		return nil, fmt.Errorf("source image exceeds %d bytes limit", maxSourceFileSize)
+	}
+	return data, nil
+}
+
 // sourceAudio 按存储 key 从 MinIO 取源音频字节与格式标记（#79/#80 采集与
 // 自有素材均落 MinIO；minio:// URI 不能当 URL 喂模型）。音频 caption、a2a
 // 变换（#82）与语音克隆参考音频导出（#83）共用此取流链路；StorageKey 缺失
@@ -641,29 +935,56 @@ func (h *Handler) sourceAudio(ctx context.Context, sm *mdb.SourceMaterial) (data
 	if err != nil {
 		return nil, "", fmt.Errorf("load audio object %s: %w", sm.StorageKey, err)
 	}
-	return data, audioCaptionFormat(sm), nil
+	return data, sourceContainerFormat(sm), nil
 }
 
-// captionRequest 按源素材媒体类型构造 caption 请求（#80）：图像型传源站
-// URL，音频型以已取流的源音频字节（sourceAudio）随 input_audio 下发。
+// sourceVideo 按存储 key 从 MinIO 取源视频字节与格式标记（#74，取流链路与
+// sourceAudio 同构：视频 caption、i2v 变换（transform）与初筛共用此字节，
+// 不重复拉取对象）。StorageKey 缺失的视频素材报明确错误，停留"改造中"可重试。
+func (h *Handler) sourceVideo(ctx context.Context, sm *mdb.SourceMaterial) (data []byte, format string, err error) {
+	if h.store == nil {
+		return nil, "", fmt.Errorf("video source material requires object storage, storage not configured")
+	}
+	if sm.StorageKey == "" {
+		return nil, "", fmt.Errorf("video source material has no local object (storage_key empty)")
+	}
+	data, err = h.store.Get(ctx, sm.StorageKey)
+	if err != nil {
+		return nil, "", fmt.Errorf("load video object %s: %w", sm.StorageKey, err)
+	}
+	return data, sourceContainerFormat(sm), nil
+}
+
+// captionRequest 按源素材媒体类型构造 caption 请求（#80/#74）：图像型传源站
+// URL，音频型以已取流的源音频字节（sourceAudio）随 input_audio 下发，视频型
+// 以已取流的源视频字节（sourceVideo）随 video_url data URI 下发。
 // 音频任务的 prompt 指令随生成端走：t2a 用描述指令（#80），语音克隆
-// （gpt-sovits）用逐字转写指令（#83，转写文本即克隆输出内容与查重参照）。
-func (h *Handler) captionRequest(sm *mdb.SourceMaterial, audioData []byte, audioFormat string, generateAdapter string) (*generation.CaptionRequest, error) {
-	if sm.MediaType != mdb.MediaTypeAudio {
+// （gpt-sovits）用逐字转写指令（#83，转写文本即克隆输出内容与查重参照）；
+// 视频任务用视频描述指令（#74，t2v/i2v 同款）。
+func (h *Handler) captionRequest(sm *mdb.SourceMaterial, audioData []byte, audioFormat string, videoData []byte, videoFormat string, generateAdapter string) (*generation.CaptionRequest, error) {
+	switch sm.MediaType {
+	case mdb.MediaTypeVideo:
+		return &generation.CaptionRequest{
+			VideoData:   videoData,
+			VideoFormat: videoFormat,
+			Prompt:      videoCaptionPrompt,
+		}, nil
+	case mdb.MediaTypeAudio:
+		prompt := audioCaptionPrompt
+		if generateAdapter == generation.AdapterNameGPTSoVITS {
+			prompt = transcriptionPrompt
+		}
+		return &generation.CaptionRequest{
+			AudioData:   audioData,
+			AudioFormat: audioFormat,
+			Prompt:      prompt,
+		}, nil
+	default:
 		return &generation.CaptionRequest{
 			ImageURL: sm.SourceURL,
 			Prompt:   captionPrompt,
 		}, nil
 	}
-	prompt := audioCaptionPrompt
-	if generateAdapter == generation.AdapterNameGPTSoVITS {
-		prompt = transcriptionPrompt
-	}
-	return &generation.CaptionRequest{
-		AudioData:   audioData,
-		AudioFormat: audioFormat,
-		Prompt:      prompt,
-	}, nil
 }
 
 // exportRefAudio 把源音频字节导出到与 GPT-SoVITS 侧 bind mount 的共享目录
@@ -674,7 +995,7 @@ func (h *Handler) exportRefAudio(profile config.ProviderProfile, sm *mdb.SourceM
 	if len(data) == 0 {
 		return "", fmt.Errorf("audio source material has no local object (storage_key empty)")
 	}
-	ext := audioCaptionFormat(sm)
+	ext := sourceContainerFormat(sm)
 	if ext == "" {
 		ext = "wav"
 	}
@@ -688,10 +1009,12 @@ func (h *Handler) exportRefAudio(profile config.ProviderProfile, sm *mdb.SourceM
 	return strings.TrimRight(profile.RefAudioRemote, "/\\") + "/" + name, nil
 }
 
-// audioCaptionFormat 推导喂给 omni 模型的音频格式标记：优先采集端记录的
-// 容器格式（filetype），缺失或占位（bin）时取存储 key 的扩展名（自有素材
-// key 恒带 .wav/.mp3 等扩展，#79）。
-func audioCaptionFormat(sm *mdb.SourceMaterial) string {
+// sourceContainerFormat 推导源素材的容器格式标记（扩展名，无点）：优先采集
+// 端记录的容器格式（filetype），缺失或占位（bin）时取存储 key 的扩展名
+// （自有素材 key 恒带 .wav/.mp3 等扩展，#79）。消费方随模态而定：音频/视频
+// caption 请求的内容块格式标记（#79/#80/#74）、i2v 源视频上传扩展名（#74）、
+// 语音克隆参考音频导出扩展名（#83）。
+func sourceContainerFormat(sm *mdb.SourceMaterial) string {
 	if ft := strings.ToLower(strings.TrimSpace(sm.Filetype)); ft != "" && ft != "bin" {
 		return ft
 	}
