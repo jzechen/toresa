@@ -14,10 +14,26 @@ endif
 # 不经此处，不受影响。
 TORESA_TEST_LOCK := /tmp/toresa-go-test.lock
 
-.PHONY: test test-web fmt check openapi
+.PHONY: test test-one test-web fmt check openapi
 
 # 完整门禁 = fmt + test + test-web，一条命令（推送/合并前用这个，勿只跑 test）
 check: fmt test test-web
+
+# 定向单包测试：与 make test 共用同一把目录锁与 -p 1（多 agent 会话并发跑
+# 定向测试同样会 OOM 互杀，与全量并发时亦然；裸 go test 绕过锁是踩过坑的）。
+# 用法：make test-one PKG=./pkg/manager/services/material/
+test-one:
+	@test -n "$(PKG)" || { echo "用法: make test-one PKG=./pkg/xxx/"; exit 2; }
+	@sh -c 'lock="$(TORESA_TEST_LOCK)"; \
+	  while ! mkdir "$$lock" 2>/dev/null; do \
+	    pid="$$(cat "$$lock/pid" 2>/dev/null || true)"; \
+	    if [ -n "$$pid" ] && ! kill -0 "$$pid" 2>/dev/null; then rm -rf "$$lock"; continue; fi; \
+	    echo "make test-one: 等待另一个 Go 测试运行（pid $${pid:-?}）释放锁..."; \
+	    sleep 2; \
+	  done; \
+	  echo "$$$$" > "$$lock/pid"; \
+	  trap "rm -rf \"$${lock}\"" EXIT INT TERM; \
+	  go test -p 1 -timeout 20m $(PKG)'
 
 # 重新生成 OpenAPI spec（swag 注解 → docsapi/swagger.json → docs/openapi.json）；
 # CI 有同款新鲜度校验（重新生成后 diff），改了 handler 注解忘跑这个会红

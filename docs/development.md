@@ -15,7 +15,13 @@ docker compose up -d   # MongoDB(27017) + MinIO(9000/9001)，自动创建 toresa
 
 ## 跑集成测试
 
-MVP 集成测试（`pkg/manager/services/material` 等）基于 testcontainers，需要 Docker。**统一入口是 `make test`**——自动探测 Colima 环境并带上所需变量与 `-p 1`（并用目录锁串行化本机并发测试，见 Makefile 注释）；**完整门禁是 `make check`** = `fmt`（gofmt 检查）+ `test` + `test-web`（前端构建）一条命令跑完，推送/合并前用它，勿只跑 `test`。
+MVP 集成测试（`pkg/manager/services/material` 等）基于 testcontainers，需要 Docker。**统一入口是 `make test`**——自动探测 Colima 环境并带上所需变量与 `-p 1`（并用目录锁串行化本机并发测试，见 Makefile 注释）；**定向跑单个包用 `make test-one`**（与全量共用同一把锁：多 agent 会话里定向测试与全量并发同样会 OOM 互杀，裸 `go test` 绕过锁是踩过坑的）：
+
+```bash
+make test-one PKG=./pkg/manager/services/material/
+```
+
+**完整门禁是 `make check`** = `fmt`（gofmt 检查）+ `test` + `test-web`（前端构建）一条命令跑完，推送/合并前用它，勿只跑 `test`。
 
 手动等价命令（Windows/Podman 等无 make 环境用这个）：
 
