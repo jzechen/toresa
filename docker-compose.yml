@@ -31,6 +31,10 @@ services:
     # 内容样例见 docs/deployment.md §5；缺文件时 bind mount 会被 Docker 建成目录
     volumes:
       - ./cmd/manager/config.local.yaml:/app/config.local.yaml:ro
+      # TTS 语音克隆参考音频导出目录（#83/#66）：manager 写源音频到容器内 /ref-audio，
+      # GPT-SoVITS（原生 Windows）经 refAudioRemote 前缀读同一宿主目录
+      # （gpt-sovits-local profile 的 refAudioDir 固定填 /ref-audio）
+      - ./ref-audio:/ref-audio
     depends_on:
       mongo:
         condition: service_healthy
