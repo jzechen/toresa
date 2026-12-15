@@ -163,7 +163,11 @@ type Asset struct {
 	Phash        int64     `bson:"phash"`                   // 感知指纹（64 位 pHash，位型保存在 int64 中）
 	Afp          int64     `bson:"afp"`                     // 音频指纹（#84，chromaprint 64 位规约，位型保存在 int64 中，0 表示无指纹）
 	RejectReason string    `bson:"reject_reason,omitempty"` // 淘汰原因（未淘汰为空）
-	CreatedAt    time.Time `bson:"created_at"`
+	// SnapshotKey 3D 变体的快照对象 key（#75，assets/{src}/v{n}.snapshot.png）：
+	// 生成工作流顺带产出的预览帧，仅作 3D 初筛 vl 打分输入与备查，UI 不消费
+	//（#71 定稿）；非 3D 变体为空
+	SnapshotKey string    `bson:"snapshot_key,omitempty"`
+	CreatedAt   time.Time `bson:"created_at"`
 }
 
 // CollectTask 采集任务：一次 Openverse / 专用开放许可源（#73）采集的配置与进度。
