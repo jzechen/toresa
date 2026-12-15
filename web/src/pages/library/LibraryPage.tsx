@@ -17,9 +17,11 @@ import {
   listSources,
   sourceThumbnailURL,
   triggerRefinement,
+  uploadAudioSource,
 } from '../../api/library'
 import { ApiError } from '../../api/client'
 import { AgentSelectionItem, setAgentSelection } from '../../state/agentSelection'
+import { openAgentDrawer } from '../../state/agentDrawer'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -32,23 +34,50 @@ const POLL_INTERVAL_MS = 1000
 /** 上次成功使用的改造参数（localStorage 持久化，重发/再次选材时带出） */
 const REFINE_PARAMS_KEY = 'toresa.refineParams'
 
+type RefineMediaType = 'image' | 'audio' | 'video' | 'model'
+type RefineMode = 'regeneration' | 'transform'
+
+const REFINED_MEDIA_TYPES: RefineMediaType[] = ['image', 'audio', 'video', 'model']
+const REFINED_MODES: RefineMode[] = ['regeneration', 'transform']
+
 interface RefineParams {
+  mediaType: RefineMediaType
+  mode: RefineMode
   captionProfile: string
   generateProfile: string
   variantCount: number
 }
 
 function loadRefineParams(): RefineParams {
+  const fallback: RefineParams = {
+    mediaType: 'image',
+    mode: 'regeneration',
+    captionProfile: '',
+    generateProfile: '',
+    variantCount: 4,
+  }
   try {
     const raw = localStorage.getItem(REFINE_PARAMS_KEY)
     if (raw) {
-      const p = JSON.parse(raw) as RefineParams
-      if (p.captionProfile && p.generateProfile) return p
+      const p = JSON.parse(raw) as Partial<RefineParams>
+      if (p.captionProfile !== undefined || p.generateProfile !== undefined) {
+        return {
+          ...fallback,
+          ...p,
+          // 旧记录无 mediaType/mode 字段，或值越界时回退缺省（#74/#75 解锁后的兼容）
+          mediaType: REFINED_MEDIA_TYPES.includes(p.mediaType as RefineMediaType)
+            ? (p.mediaType as RefineMediaType)
+            : fallback.mediaType,
+          mode: REFINED_MODES.includes(p.mode as RefineMode)
+            ? (p.mode as RefineMode)
+            : fallback.mode,
+        }
+      }
     }
   } catch {
     // 损坏的本地记录按缺省处理
   }
-  return { captionProfile: '', generateProfile: '', variantCount: 4 }
+  return fallback
 }
 
 const STATUS_KEYS: Record<string, string> = {
@@ -80,6 +109,15 @@ export default function LibraryPage() {
 
   const [task, setTask] = useState<RefinementRsp | null>(null)
   const [pollError, setPollError] = useState('')
+
+  // 自有音频上传（#79，POST /sources/upload，管理端 JWT 门禁）
+  const [uploadOpen, setUploadOpen] = useState(false)
+  const [uploadFile, setUploadFile] = useState<File | null>(null)
+  const [uploadTitle, setUploadTitle] = useState('')
+  const [uploading, setUploading] = useState(false)
+  const [uploadMsg, setUploadMsg] = useState('')
+  const [uploadWarning, setUploadWarning] = useState('')
+  const [uploadNeedLogin, setUploadNeedLogin] = useState(false)
 
   const fetchList = useCallback(
     async (req: ListSourcesReq, off: number) => {
@@ -174,6 +212,8 @@ export default function LibraryPage() {
     try {
       const rsp = await triggerRefinement({
         sourceIDs,
+        mediaType: params.mediaType,
+        mode: params.mode,
         captionProfile: params.captionProfile,
         generateProfile: params.generateProfile,
         variantCount: params.variantCount,
@@ -182,8 +222,8 @@ export default function LibraryPage() {
       setTask({
         taskID: rsp.taskID,
         status: 'pending',
-        mediaType: 'image',
-        mode: 'regeneration',
+        mediaType: params.mediaType,
+        mode: params.mode,
         captionProfile: params.captionProfile,
         generateProfile: params.generateProfile,
         variantCount: params.variantCount,
@@ -203,7 +243,14 @@ export default function LibraryPage() {
 
   const triggerSelected = async () => {
     if (selected.size === 0) return
-    if (!refineParams.captionProfile.trim() || !refineParams.generateProfile.trim()) {
+    // Caption 契约（#75）：image/audio/video 任务必填；model（图生 3D）无 caption 腿
+    if (!refineParams.generateProfile.trim()) {
+      setTriggerError(
+        refineParams.mediaType === 'model' ? t('library.errGenerateProfile') : t('library.errParams'),
+      )
+      return
+    }
+    if (refineParams.mediaType !== 'model' && !refineParams.captionProfile.trim()) {
       setTriggerError(t('library.errParams'))
       return
     }
@@ -217,7 +264,7 @@ export default function LibraryPage() {
       .filter((s) => selected.has(s.sourceID))
       .map((s) => ({ id: s.sourceID, title: s.title, prompt: s.keyword }))
     setAgentSelection({ sources: items, assets: [] })
-    navigate('/agent')
+    openAgentDrawer()
   }
 
   /** 失败素材同参重发：直接复用终态任务里的 sourceIDs 与参数，
@@ -225,10 +272,37 @@ export default function LibraryPage() {
   const retryFailed = async () => {
     if (!task) return
     await trigger(task.sourceIDs, {
+      mediaType: task.mediaType,
+      mode: task.mode,
       captionProfile: task.captionProfile,
       generateProfile: task.generateProfile,
       variantCount: task.variantCount,
     })
+  }
+
+  /** 提交自有音频上传：未登录（401）时给出登录引导，成功后刷新列表 */
+  const submitUpload = async () => {
+    if (!uploadFile || uploading) return
+    setUploading(true)
+    setUploadMsg('')
+    setUploadWarning('')
+    setUploadNeedLogin(false)
+    try {
+      const rsp = await uploadAudioSource(uploadFile, uploadTitle)
+      setUploadMsg(t('library.uploadDone', { id: rsp.sourceID }))
+      if (rsp.warning) setUploadWarning(rsp.warning)
+      setUploadFile(null)
+      setUploadTitle('')
+      void fetchList(filters, offset)
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 401) {
+        setUploadNeedLogin(true)
+      } else {
+        setUploadMsg(err instanceof Error ? err.message : t('library.uploadErr'))
+      }
+    } finally {
+      setUploading(false)
+    }
   }
 
   const pageCount = Math.max(1, Math.ceil(list.total / PAGE_SIZE))
@@ -239,6 +313,14 @@ export default function LibraryPage() {
       <div className="mb-4 flex items-center gap-2">
         <h2 className="text-xl font-semibold">{t('library.title')}</h2>
         <span className="flex-1" />
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setUploadOpen((v) => !v)}
+          data-testid="upload-toggle"
+        >
+          {t('library.uploadOpen')}
+        </Button>
         <Link
           to="/lib/published"
           className="text-sm text-muted-foreground hover:text-foreground hover:underline"
@@ -248,6 +330,59 @@ export default function LibraryPage() {
       </div>
 
       <FilterCard filters={filters} setFilters={setFilters} onApply={applyFilters} loading={loading} />
+
+      {uploadOpen && (
+        <Card className="mb-4" data-testid="upload-card">
+          <CardContent className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Label className="whitespace-nowrap text-muted-foreground">
+                {t('library.uploadFile')}{' '}
+                <input
+                  type="file"
+                  className="text-sm"
+                  accept=".mp3,.wav,.ogg,.opus,.m4a,.flac,.aac,.weba,audio/*"
+                  onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+                />
+              </Label>
+              <Label className="whitespace-nowrap text-muted-foreground">
+                {t('library.uploadTitleLabel')}{' '}
+                <Input
+                  className="w-48"
+                  value={uploadTitle}
+                  placeholder={t('library.uploadTitlePlaceholder')}
+                  onChange={(e) => setUploadTitle(e.target.value)}
+                />
+              </Label>
+              <Button size="sm" onClick={submitUpload} disabled={!uploadFile || uploading}>
+                {uploading ? t('library.uploadSubmitting') : t('library.uploadSubmit')}
+              </Button>
+              <span className="flex-1" />
+              <Button variant="ghost" size="sm" onClick={() => setUploadOpen(false)}>
+                {t('library.uploadClose')}
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">{t('library.uploadFileHint')}</p>
+            {uploadMsg && (
+              <p className="text-sm text-emerald-600 dark:text-emerald-400" role="status">
+                {uploadMsg}
+              </p>
+            )}
+            {uploadWarning && (
+              <p className="text-sm text-amber-600 dark:text-amber-400" role="status">
+                {t('library.uploadWarning', { msg: uploadWarning })}
+              </p>
+            )}
+            {uploadNeedLogin && (
+              <p className="text-sm text-destructive" role="alert">
+                {t('library.uploadNeedLogin')}{' '}
+                <Link to="/login" className="text-primary hover:underline">
+                  {t('library.uploadGoLogin')}
+                </Link>
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <Card className="mb-4" data-testid="refine-bar">
         <CardContent className="flex flex-col gap-2">
@@ -264,6 +399,34 @@ export default function LibraryPage() {
             {t('library.selectAllEligible')}
           </Button>
           <span className="flex-1" />
+          <Label className="whitespace-nowrap text-muted-foreground">
+            {t('library.refineMediaType')}{' '}
+            <select
+              className={SELECT_CLS}
+              value={refineParams.mediaType}
+              onChange={(e) =>
+                setRefineParams((p) => ({ ...p, mediaType: e.target.value as RefineMediaType }))
+              }
+            >
+              <option value="image">{t('common.image')}</option>
+              <option value="audio">{t('common.audio')}</option>
+              <option value="video">{t('common.video')}</option>
+              <option value="model">{t('common.model3d')}</option>
+            </select>
+          </Label>
+          <Label className="whitespace-nowrap text-muted-foreground">
+            {t('library.refineMode')}{' '}
+            <select
+              className={SELECT_CLS}
+              value={refineParams.mode}
+              onChange={(e) =>
+                setRefineParams((p) => ({ ...p, mode: e.target.value as RefineMode }))
+              }
+            >
+              <option value="regeneration">{t('library.modeRegeneration')}</option>
+              <option value="transform">{t('library.modeTransform')}</option>
+            </select>
+          </Label>
           <Label className="whitespace-nowrap text-muted-foreground">
             Caption Profile{' '}
             <Input
@@ -544,6 +707,8 @@ function RefineProgress({
         <span className="flex-1" />
         <span className="text-xs text-muted-foreground">
           {t('library.refineMeta', {
+            type: t(`common.${task.mediaType === 'model' ? 'model3d' : task.mediaType}`),
+            mode: t(task.mode === 'transform' ? 'library.modeTransform' : 'library.modeRegeneration'),
             caption: task.captionProfile,
             generate: task.generateProfile,
             variants: task.variantCount,

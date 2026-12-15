@@ -8,7 +8,7 @@
  *   GET  /material/sources/:sourceID/variants  变体列表（票 #53）
  * DTO 与 back/pkg/manager/dto/define.go 保持一致。
  */
-import { MATERIAL_BASE, getJSON, postJSON } from './client'
+import { MATERIAL_BASE, getJSON, postJSON, request } from './client'
 import { CollectTaskRsp } from './collect'
 
 /** 源素材状态（mdb/items.go）：改造失败停留 refining 并带 refineError */
@@ -178,4 +178,40 @@ export function listVariants(sourceID: string): Promise<ListVariantsRsp> {
 /** 变体文件地址（同源代理端点，<img> 直引；被拒变体不可访问该端点） */
 export function assetFileURL(assetID: string): string {
   return `${MATERIAL_BASE}/assets/${encodeURIComponent(assetID)}/file`
+}
+
+/* ---- 自有素材上传（#79，TTS 源语音唯一入口）---- */
+
+export interface UploadAudioSourceRsp {
+  sourceID: string
+  mediaType: string
+  /** 自有素材固定 own */
+  license: string
+  /** 来源记上传人（管理端 JWT 账号） */
+  creator: string
+  storageKey: string
+  /** 超过 caption/评分载荷能力的提示（不拒绝上传；该音频改造任务会因载荷超限失败） */
+  warning?: string
+}
+
+/** 上传自有音频源素材（multipart，管理端 JWT 门禁）：落 MinIO，挂虚拟来源
+ * 「自有素材」，与采集素材同列可查、可取流试听、可被改造任务选中。
+ * 未登录时 client 统一抛 401 并广播会话事件。 */
+export function uploadAudioSource(file: File, title?: string): Promise<UploadAudioSourceRsp> {
+  const form = new FormData()
+  form.append('file', file)
+  if (title && title.trim()) form.append('title', title.trim())
+  // 不手动设 Content-Type：交给浏览器生成 multipart boundary
+  return request<UploadAudioSourceRsp>(`${MATERIAL_BASE}/sources/upload`, {
+    method: 'POST',
+    body: form,
+  })
+}
+
+/* ---- 单条源素材详情 ---- */
+
+/** 单条源素材详情：GET /material/sources/:sourceID（含 Caption 与署名义务字段）。
+ * 全过程聚合（/trace）不可用或 source 缺失时的轻量兜底。 */
+export function getSourceMaterial(sourceID: string): Promise<SourceMaterialRsp> {
+  return getJSON<SourceMaterialRsp>(`${MATERIAL_BASE}/sources/${encodeURIComponent(sourceID)}`)
 }

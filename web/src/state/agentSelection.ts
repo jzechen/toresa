@@ -1,7 +1,7 @@
 /**
  * agent 勾选素材共享状态（spec §8：selection 随消息发送、临时注入不持久化）。
  * 素材库页（LibraryPage / PublishedGridPage）勾选后「发给 agent」写入这里
- * 并跳转 /agent；抽屉读取并随下一条消息发送，发送后清空。
+ * 并唤起抽屉（state/agentDrawer 事件）；抽屉读取并随下一条消息发送，发送后清空。
  * 跨路由共享：localStorage 落底 + 自定义事件通知（与 admin 会话存取同思路）。
  */
 import { useEffect, useState } from 'react'

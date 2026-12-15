@@ -7,7 +7,6 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate } from 'react-router-dom'
 import {
   BrowseAssetsRsp,
   PublishedAsset,
@@ -17,6 +16,7 @@ import {
 import { EXPORT_COUNT_LIMIT, createExport, pollExportUntilDone } from '../../api/exports'
 import { resolveAPIURL } from '../../api/client'
 import { AgentSelectionItem, setAgentSelection } from '../../state/agentSelection'
+import { openAgentDrawer } from '../../state/agentDrawer'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -64,7 +64,6 @@ export default function PublishedGridPage() {
   const [exporting, setExporting] = useState(false)
   const [exportMsg, setExportMsg] = useState('')
   const exportMsgIsError = useRef(false)
-  const navigate = useNavigate()
 
   const licenseParam = licenses.join(',')
 
@@ -169,7 +168,7 @@ export default function PublishedGridPage() {
       .filter((a) => checked.has(a.assetID))
       .map((a) => ({ id: a.assetID, title: a.caption || a.prompt, prompt: a.prompt }))
     setAgentSelection({ sources: [], assets: items })
-    navigate('/agent')
+    openAgentDrawer()
   }
 
   const total = rsp?.total ?? 0

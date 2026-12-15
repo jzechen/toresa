@@ -14,6 +14,7 @@ import {
   MaterialTraceRsp,
   assetFileURL,
   getMaterialTrace,
+  getSourceMaterial,
   listVariants,
   sourceThumbnailURL,
 } from '../../api/library'
@@ -67,6 +68,8 @@ export default function SourceTracePage() {
   const { sourceID = '' } = useParams()
   const { t } = useTranslation()
   const [trace, setTrace] = useState<MaterialTraceRsp | null>(null)
+  /** 全过程聚合失败时的降级数据：仅单条源素材详情（GET /sources/:sourceID） */
+  const [fallback, setFallback] = useState<MaterialTraceRsp | null>(null)
   const [variants, setVariants] = useState<AssetRsp[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -75,14 +78,31 @@ export default function SourceTracePage() {
     if (!sourceID) return
     setLoading(true)
     setError('')
+    setFallback(null)
     try {
       // 全过程聚合与变体列表并行拉取（票 #53：变体区数据源为变体列表端点）；
       // 变体列表失败仅降级为空列表，不阻断全过程渲染（trace 曾单独可用）
       const [tRes, vRes] = await Promise.allSettled([getMaterialTrace(sourceID), listVariants(sourceID)])
       if (tRes.status === 'rejected') {
-        throw tRes.reason
+        // 聚合失败降级：单条详情可用时仅渲染源素材卡，不整体报错
+        try {
+          const s = await getSourceMaterial(sourceID)
+          setFallback({ source: s, collect: null, refinements: [], assets: [] })
+        } catch {
+          throw tRes.reason
+        }
+        return
       }
-      setTrace(tRes.value)
+      let value = tRes.value
+      if (value.source == null) {
+        // 聚合成功但 source 缺失：补拉单条详情兜底（同时避免 SourceCard 空引用）
+        try {
+          value = { ...value, source: await getSourceMaterial(sourceID) }
+        } catch {
+          // 详情也缺失：保持原样，由调用方按错误/空态呈现
+        }
+      }
+      setTrace(value)
       setVariants(vRes.status === 'fulfilled' ? vRes.value.assets : [])
       if (vRes.status === 'rejected') {
         console.warn('load variants failed, render trace only:', vRes.reason)
@@ -124,7 +144,7 @@ export default function SourceTracePage() {
           </CardContent>
         </Card>
       )}
-      {!loading && !error && !trace && (
+      {!loading && !error && !trace && !fallback && (
         <Card>
           <CardContent className="text-muted-foreground">
             {sourceID ? t('trace.notFound') : t('trace.intro')}
@@ -132,6 +152,20 @@ export default function SourceTracePage() {
         </Card>
       )}
       {trace && <TraceView trace={trace} variants={variants} />}
+      {!trace && fallback && (
+        <>
+          <SourceCard trace={fallback} />
+          <Card>
+            <CardContent className="flex items-center gap-3">
+              <p className="text-sm text-muted-foreground">{t('trace.detailFallback')}</p>
+              <span className="flex-1" />
+              <Button variant="outline" size="sm" onClick={() => void load()}>
+                {t('common.retry')}
+              </Button>
+            </CardContent>
+          </Card>
+        </>
+      )}
     </div>
   )
 }

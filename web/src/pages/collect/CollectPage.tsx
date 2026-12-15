@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  CollectMediaType,
   CollectTaskRsp,
   CreateCollectTaskReq,
   createCollectTask,
@@ -34,11 +35,23 @@ const STATUS_KEYS: Record<string, string> = {
 
 const POLL_INTERVAL_MS = 1000
 
+/** video 专用来源（#73，全库 PD 零许可歧义）；model 仅 polyhaven（全库 CC0） */
+const VIDEO_SOURCE_OPTIONS = [
+  { code: 'nasa', labelKey: 'collect.sourceNASA' },
+  { code: 'archive', labelKey: 'collect.sourceArchive' },
+  { code: 'commons', labelKey: 'collect.sourceCommons' },
+] as const
+
 const DEFAULT_FORM: CreateCollectTaskReq = {
   keyword: '',
   pages: 5,
   licenses: ['cc0', 'pdm', 'by', 'by-sa'],
+  mediaType: 'image',
 }
+
+/** 下拉框统一观感（原生 select + token 化边框/圆角，shadcn 暂未引入 Select 组件） */
+const SELECT_CLS =
+  'h-9 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50'
 
 /** 复选框统一观感 */
 const CHECK_CLS = 'size-4 cursor-pointer accent-[var(--primary)]'
@@ -96,17 +109,29 @@ export default function CollectPage() {
       setFormError(t('collect.errKeyword'))
       return
     }
-    if (form.licenses.length === 0) {
+    const mediaType = form.mediaType ?? 'image'
+    // 许可范围仅 openverse 任务生效（#73）：PD/CC0 专用源的许可由源侧决定
+    const openverseTask = mediaType === 'image' || mediaType === 'audio'
+    if (openverseTask && form.licenses.length === 0) {
       setFormError(t('collect.errLicenses'))
       return
     }
     setFormError('')
     setCreating(true)
     try {
-      const rsp = await createCollectTask({ keyword, pages: form.pages, licenses: form.licenses })
+      const rsp = await createCollectTask({
+        keyword,
+        pages: form.pages,
+        licenses: form.licenses,
+        mediaType,
+        // video 可选专用来源（缺省 nasa）；model 仅 polyhaven
+        source: mediaType === 'video' ? form.source || 'nasa' : mediaType === 'model' ? 'polyhaven' : undefined,
+      })
       setTask({
         taskID: rsp.taskID,
         status: 'pending',
+        mediaType,
+        source: mediaType === 'video' ? form.source || 'nasa' : mediaType === 'model' ? 'polyhaven' : 'openverse',
         keyword,
         pages: form.pages,
         donePages: 0,
@@ -129,6 +154,46 @@ export default function CollectPage() {
       <Card className="max-w-xl">
         <CardContent>
           <form className="flex flex-col gap-4" onSubmit={submit}>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="collect-mediaType" className="w-24 text-muted-foreground">
+                {t('collect.mediaType')}
+              </Label>
+              <select
+                id="collect-mediaType"
+                className={`${SELECT_CLS} w-40`}
+                value={form.mediaType ?? 'image'}
+                onChange={(e) => setForm((prev) => ({ ...prev, mediaType: e.target.value as CollectMediaType }))}
+              >
+                <option value="image">{t('common.image')}</option>
+                <option value="audio">{t('common.audio')}</option>
+                <option value="video">{t('common.video')}</option>
+                <option value="model">{t('common.model3d')}</option>
+              </select>
+            </div>
+            {form.mediaType === 'video' && (
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="collect-source" className="w-24 text-muted-foreground">
+                  {t('collect.source')}
+                </Label>
+                <select
+                  id="collect-source"
+                  className={`${SELECT_CLS} w-40`}
+                  value={form.source ?? 'nasa'}
+                  onChange={(e) => setForm((prev) => ({ ...prev, source: e.target.value }))}
+                >
+                  {VIDEO_SOURCE_OPTIONS.map((opt) => (
+                    <option key={opt.code} value={opt.code}>
+                      {t(opt.labelKey)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {form.mediaType === 'model' && (
+              <p className="text-[13px] text-muted-foreground">
+                {t('collect.modelSourceHint')}
+              </p>
+            )}
             <div className="flex flex-col gap-2">
               <Label htmlFor="collect-keyword" className="w-24 text-muted-foreground">
                 {t('common.keyword')}
@@ -160,8 +225,9 @@ export default function CollectPage() {
                 </span>
               </div>
             </div>
-            <div className="flex flex-col gap-2">
-              <Label className="w-24 text-muted-foreground">{t('collect.licenses')}</Label>
+            {(form.mediaType ?? 'image') === 'image' || form.mediaType === 'audio' ? (
+              <div className="flex flex-col gap-2">
+                <Label className="w-24 text-muted-foreground">{t('collect.licenses')}</Label>
               <div className="grid grid-cols-[repeat(2,minmax(160px,1fr))] gap-x-4 gap-y-1">
                 {LICENSE_OPTIONS.map((opt) => (
                   <Label key={opt.code} className="cursor-pointer gap-1.5 text-[13px] font-normal">
@@ -176,6 +242,9 @@ export default function CollectPage() {
                 ))}
               </div>
             </div>
+            ) : (
+              <p className="text-[13px] text-muted-foreground">{t('collect.licenseSourceHint')}</p>
+            )}
             <div className="flex items-center gap-2">
               <Button type="submit" disabled={creating}>
                 {creating ? t('collect.creating') : t('collect.submit')}
@@ -217,6 +286,11 @@ function TaskProgress({ task, pollError }: { task: CollectTaskRsp; pollError: st
           >
             {statusLabel}
           </Badge>
+          {task.mediaType && (
+            <Badge variant="outline">
+              {t(`common.${task.mediaType === 'model' ? 'model3d' : task.mediaType}`)}
+            </Badge>
+          )}
           <span className="flex-1" />
           <span className="text-sm text-muted-foreground">{task.keyword}</span>
         </div>
