@@ -270,6 +270,12 @@ func (h *Handler) GetCollectTask(ctx context.Context, req *dto.GetCollectTaskReq
 	if err != nil {
 		return nil, fmt.Errorf("find collect task failed with %w", err)
 	}
+	return collectTaskToRsp(&task), nil
+}
+
+// collectTaskToRsp 采集任务 → 进度响应（单查与列表共用投影）。
+// 历史任务（mediaType 落库前创建）缺省视为 image。
+func collectTaskToRsp(task *mdb.CollectTask) *dto.CollectTaskRsp {
 	mediaType := task.MediaType
 	if mediaType == "" {
 		mediaType = mdb.MediaTypeImage
@@ -286,7 +292,32 @@ func (h *Handler) GetCollectTask(ctx context.Context, req *dto.GetCollectTaskReq
 		SavedCount: task.SavedCount,
 		Licenses:   task.Licenses,
 		Error:      task.Error,
-	}, nil
+	}
+}
+
+// ListCollectTasks 近期采集任务（按创建时间倒序，缺省 20 条，无分页/筛选）：
+// 采集页任务面板数据源，进行中与历史任务同列可见——含 agent 经工具创建
+// 的任务（此前仅创建方持有 taskID 才能看到进度）。
+func (h *Handler) ListCollectTasks(ctx context.Context, req *dto.ListCollectTasksReq) (*dto.ListCollectTasksRsp, error) {
+	limit := int64(req.Limit)
+	if limit <= 0 {
+		limit = 20
+	}
+	opts := options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}}).SetLimit(limit)
+	cur, err := h.task.Find(ctx, bson.D{}, opts)
+	if err != nil {
+		return nil, fmt.Errorf("list collect tasks failed with %w", err)
+	}
+	defer cur.Close(ctx)
+	var tasks []mdb.CollectTask
+	if err := cur.All(ctx, &tasks); err != nil {
+		return nil, fmt.Errorf("decode collect tasks failed with %w", err)
+	}
+	rsp := &dto.ListCollectTasksRsp{Tasks: make([]dto.CollectTaskRsp, 0, len(tasks))}
+	for i := range tasks {
+		rsp.Tasks = append(rsp.Tasks, *collectTaskToRsp(&tasks[i]))
+	}
+	return rsp, nil
 }
 
 // run 执行采集任务：逐页串行请求源站（遵循各源使用条款），逐条入库，

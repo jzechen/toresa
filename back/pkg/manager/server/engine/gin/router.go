@@ -22,11 +22,13 @@ func (g *Engine) CreateHandler() http.Handler {
 
 	// 素材域：采集任务
 	material := g.Group("/v1/collector/manager/material")
+	material.GET("/collections", g.listCollectTasks)
 	material.POST("/collections", g.createCollectTask)
 	material.GET("/collections/:taskID", g.getCollectTask)
 
 	// 素材域：改造（Caption → 再生成）
 	material.POST("/refinements", g.triggerRefinement)
+	material.GET("/refinements", g.listRefinements)
 	material.GET("/refinements/:taskID", g.getRefinement)
 	material.GET("/sources/:sourceID", g.getSourceMaterial)
 	material.GET("/sources", g.listSourceMaterials)
@@ -315,6 +317,27 @@ func (g *Engine) getCollectTask(ctx *gin.Context) {
 	response.JsonResponse(ctx, "material/getCollectTask", rsp, err)
 }
 
+// listCollectTasks
+//
+//	@Summary		近期采集任务列表
+//	@Description	按创建时间倒序返回最近 N 条采集任务（缺省 20，无分页/筛选）：进行中与历史任务同列可见，含 agent 经工具创建的任务。
+//	@Tags			material
+//	@Produce		json
+//	@Param			limit	query		int							false	"返回条数上限（1~100，缺省 20）"
+//	@Success		200		{object}	response.Envelope{data=dto.ListCollectTasksRsp}	"近期采集任务（创建时间倒序）"
+//	@Failure		400		{object}	response.Envelope				"参数校验失败"
+//	@Failure		429		{object}	response.Envelope				"触发限流"
+//	@Router			/v1/collector/manager/material/collections [get]
+func (g *Engine) listCollectTasks(ctx *gin.Context) {
+	req := dto.ListCollectTasksReq{}
+	err := ctx.ShouldBindQuery(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "material/listCollectTasks", "validate", err)
+
+	klog.V(4).InfoS("material/listCollectTasks", "req", req)
+	rsp, err := g.services.ListCollectTasks(ctx.Request.Context(), &req)
+	response.JsonResponse(ctx, "material/listCollectTasks", rsp, err)
+}
+
 // triggerRefinement
 //
 //	@Summary		触发改造（Caption → 再生成）
@@ -357,6 +380,27 @@ func (g *Engine) getRefinement(ctx *gin.Context) {
 	klog.V(4).InfoS("material/getRefinement", "req", req)
 	rsp, err := g.services.GetRefinement(ctx.Request.Context(), &req)
 	response.JsonResponse(ctx, "material/getRefinement", rsp, err)
+}
+
+// listRefinements
+//
+//	@Summary		近期改造任务列表
+//	@Description	按创建时间倒序返回最近 N 条改造任务（缺省 20，无分页/筛选）：进行中与历史任务同列可见，含 agent 触发的任务。
+//	@Tags			material
+//	@Produce		json
+//	@Param			limit	query		int								false	"返回条数上限（1~100，缺省 20）"
+//	@Success		200		{object}	response.Envelope{data=dto.ListRefinementsRsp}	"近期改造任务（创建时间倒序）"
+//	@Failure		400		{object}	response.Envelope					"参数校验失败"
+//	@Failure		429		{object}	response.Envelope					"触发限流"
+//	@Router			/v1/collector/manager/material/refinements [get]
+func (g *Engine) listRefinements(ctx *gin.Context) {
+	req := dto.ListRefinementsReq{}
+	err := ctx.ShouldBindQuery(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "material/listRefinements", "validate", err)
+
+	klog.V(4).InfoS("material/listRefinements", "req", req)
+	rsp, err := g.services.ListRefinements(ctx.Request.Context(), &req)
+	response.JsonResponse(ctx, "material/listRefinements", rsp, err)
 }
 
 // getSourceMaterial

@@ -336,6 +336,31 @@ func (h *Handler) GetRefinement(ctx context.Context, req *dto.GetRefinementReq) 
 	return refinementToRsp(&task), nil
 }
 
+// ListRefinements 近期改造任务（按创建时间倒序，缺省 20 条，无分页/筛选）：
+// 素材库改造任务面板数据源——此前仅触发方持有 taskID 才能看到进度，
+// agent 触发的改造任务在页面上同样无处可查。
+func (h *Handler) ListRefinements(ctx context.Context, req *dto.ListRefinementsReq) (*dto.ListRefinementsRsp, error) {
+	limit := int64(req.Limit)
+	if limit <= 0 {
+		limit = 20
+	}
+	opts := options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}}).SetLimit(limit)
+	cur, err := h.refine.Find(ctx, bson.D{}, opts)
+	if err != nil {
+		return nil, fmt.Errorf("list refine tasks failed with %w", err)
+	}
+	defer cur.Close(ctx)
+	var tasks []mdb.RefineTask
+	if err := cur.All(ctx, &tasks); err != nil {
+		return nil, fmt.Errorf("decode refine tasks failed with %w", err)
+	}
+	rsp := &dto.ListRefinementsRsp{Refinements: make([]dto.RefinementRsp, 0, len(tasks))}
+	for i := range tasks {
+		rsp.Refinements = append(rsp.Refinements, *refinementToRsp(&tasks[i]))
+	}
+	return rsp, nil
+}
+
 // refinementToRsp 改造任务 → 进度响应（详情与 trace 列表共用投影）。
 // 历史任务（字段落库前创建）缺省视为 image + regeneration。
 func refinementToRsp(task *mdb.RefineTask) *dto.RefinementRsp {

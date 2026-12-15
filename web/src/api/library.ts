@@ -112,6 +112,19 @@ export function getRefinement(taskID: string): Promise<RefinementRsp> {
   return getJSON<RefinementRsp>(`${MATERIAL_BASE}/refinements/${encodeURIComponent(taskID)}`)
 }
 
+/* ---- 近期改造任务列表（素材库改造任务面板数据源）---- */
+
+export interface ListRefinementsRsp {
+  refinements: RefinementRsp[]
+}
+
+/** 近期改造任务（创建时间倒序，缺省 20 条）：进行中与历史任务同列可见，
+ * 含 agent 触发的任务——此前仅触发方持有 taskID 才能看到进度。 */
+export function listRefinements(limit = 20): Promise<ListRefinementsRsp> {
+  const q = new URLSearchParams({ limit: String(limit) })
+  return getJSON<ListRefinementsRsp>(`${MATERIAL_BASE}/refinements?${q.toString()}`)
+}
+
 /* ---- 全过程详情聚合（票 #34，spec §7.4）---- */
 
 /** 源素材详情版 DTO（含 Caption 与署名义务字段，区别于列表版） */

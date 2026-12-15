@@ -305,7 +305,9 @@ function CollectCard({ trace }: { trace: MaterialTraceRsp }) {
             </Badge>
           </KV>
           <KV label={t('common.keyword')}>{c.keyword}</KV>
-          <KV label={t('collect.licenses')}>{c.licenses.join(', ')}</KV>
+          <KV label={t('collect.licenses')}>
+            {c.licenses && c.licenses.length > 0 ? c.licenses.join(', ') : '—'}
+          </KV>
           <KV label={t('common.progress')}>
             {t('trace.collectProgress', {
               done: c.donePages,

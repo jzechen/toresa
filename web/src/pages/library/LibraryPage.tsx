@@ -11,9 +11,9 @@ import {
   ListSourcesRsp,
   RefinementRsp,
   SourceMaterialListRsp,
-  getRefinement,
   isRefineFailed,
   isRefineTerminal,
+  listRefinements,
   listSources,
   sourceThumbnailURL,
   triggerRefinement,
@@ -29,7 +29,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
 const PAGE_SIZE = 20
-const POLL_INTERVAL_MS = 1000
+/** 改造任务面板轮询间隔：有进行中任务时按此刷新列表，全部终态即停 */
+const REFINE_LIST_POLL_MS = 3000
 
 /** 上次成功使用的改造参数（localStorage 持久化，重发/再次选材时带出） */
 const REFINE_PARAMS_KEY = 'toresa.refineParams'
@@ -107,8 +108,9 @@ export default function LibraryPage() {
   const [refineParams, setRefineParams] = useState<RefineParams>(loadRefineParams)
   const [triggerError, setTriggerError] = useState('')
 
-  const [task, setTask] = useState<RefinementRsp | null>(null)
-  const [pollError, setPollError] = useState('')
+  // 改造任务面板：近期任务列表（含历史与 agent 触发的任务），有进行中任务时轮询
+  const [refTasks, setRefTasks] = useState<RefinementRsp[] | null>(null)
+  const [refListError, setRefListError] = useState('')
 
   // 自有音频上传（#79，POST /sources/upload，管理端 JWT 门禁）
   const [uploadOpen, setUploadOpen] = useState(false)
@@ -141,36 +143,36 @@ export default function LibraryPage() {
     void fetchList({}, 0)
   }, [fetchList])
 
-  // 改造任务进度轮询：至终态停止，终态后刷新列表
-  const timerRef = useRef<number | null>(null)
-  const stopPolling = useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current)
-      timerRef.current = null
-    }
-  }, [])
-  useEffect(() => stopPolling, [stopPolling])
+  /** 各任务上次状态：用于侦测「进入终态」→ 刷新源素材列表（refining → pending_review） */
+  const prevStatusesRef = useRef<Map<string, string>>(new Map())
 
-  const poll = useCallback(
-    (taskID: string) => {
-      stopPolling()
-      timerRef.current = window.setInterval(async () => {
-        try {
-          const rsp = await getRefinement(taskID)
-          setTask(rsp)
-          setPollError('')
-          if (isRefineTerminal(rsp.status)) {
-            stopPolling()
-            void fetchList(filters, offset)
-          }
-        } catch (err) {
-          // 单次轮询失败不终止任务，保留上一次进度继续轮询
-          setPollError(err instanceof Error ? err.message : t('library.errPoll'))
-        }
-      }, POLL_INTERVAL_MS)
-    },
-    [stopPolling, fetchList, filters, offset],
-  )
+  const loadRefTasks = useCallback(async () => {
+    try {
+      const rsp = await listRefinements()
+      setRefTasks(rsp.refinements)
+      setRefListError('')
+      let becameTerminal = false
+      for (const task of rsp.refinements) {
+        const prev = prevStatusesRef.current.get(task.taskID)
+        if (prev && !isRefineTerminal(prev) && isRefineTerminal(task.status)) becameTerminal = true
+        prevStatusesRef.current.set(task.taskID, task.status)
+      }
+      if (becameTerminal) void fetchList(filters, offset)
+    } catch (err) {
+      // 单次轮询失败（网络抖动/限流）不清空已有列表，下一轮继续
+      setRefListError(err instanceof Error ? err.message : t('library.errPoll'))
+    }
+  }, [t, fetchList, filters, offset])
+
+  useEffect(() => {
+    void loadRefTasks()
+  }, [loadRefTasks])
+
+  useEffect(() => {
+    if (!refTasks?.some((task) => !isRefineTerminal(task.status))) return
+    const id = window.setInterval(() => void loadRefTasks(), REFINE_LIST_POLL_MS)
+    return () => window.clearInterval(id)
+  }, [refTasks, loadRefTasks])
 
   const applyFilters = () => {
     setOffset(0)
@@ -210,7 +212,7 @@ export default function LibraryPage() {
   const trigger = async (sourceIDs: string[], params: RefineParams) => {
     setTriggerError('')
     try {
-      const rsp = await triggerRefinement({
+      await triggerRefinement({
         sourceIDs,
         mediaType: params.mediaType,
         mode: params.mode,
@@ -219,21 +221,7 @@ export default function LibraryPage() {
         variantCount: params.variantCount,
       })
       saveParams(params)
-      setTask({
-        taskID: rsp.taskID,
-        status: 'pending',
-        mediaType: params.mediaType,
-        mode: params.mode,
-        captionProfile: params.captionProfile,
-        generateProfile: params.generateProfile,
-        variantCount: params.variantCount,
-        total: sourceIDs.length,
-        doneCount: 0,
-        succeededCount: 0,
-        failedCount: 0,
-        sourceIDs,
-      })
-      poll(rsp.taskID)
+      void loadRefTasks()
       return true
     } catch (err) {
       setTriggerError(err instanceof ApiError ? err.message : t('library.errTrigger'))
@@ -267,10 +255,9 @@ export default function LibraryPage() {
     openAgentDrawer()
   }
 
-  /** 失败素材同参重发：直接复用终态任务里的 sourceIDs 与参数，
-   *  已成功的源素材（pending_review）会被服务端跳过，只补跑失败的那部分 */
-  const retryFailed = async () => {
-    if (!task) return
+  /** 列表项失败同参重发：复用该任务的 sourceIDs 与参数——已成功的源素材
+   *  （pending_review）会被服务端跳过，只补跑失败的那部分 */
+  const retryTask = async (task: RefinementRsp) => {
     await trigger(task.sourceIDs, {
       mediaType: task.mediaType,
       mode: task.mode,
@@ -476,8 +463,25 @@ export default function LibraryPage() {
         </CardContent>
       </Card>
 
-      {task && (
-        <RefineProgress task={task} pollError={pollError} onRetryFailed={retryFailed} />
+      {refTasks !== null && refTasks.length > 0 && (
+        <div className="mb-4 flex flex-col gap-3" data-testid="refine-task-list">
+          <h3 className="text-sm font-semibold text-muted-foreground">
+            {t('library.refineTaskListTitle')}
+          </h3>
+          {refListError && (
+            <p className="text-sm text-destructive" role="alert">
+              {refListError}
+            </p>
+          )}
+          {refTasks.map((rt) => (
+            <RefineProgress
+              key={rt.taskID}
+              task={rt}
+              pollError=""
+              onRetryFailed={() => void retryTask(rt)}
+            />
+          ))}
+        </div>
       )}
 
       <Card>

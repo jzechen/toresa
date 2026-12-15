@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   CollectMediaType,
   CollectTaskRsp,
   CreateCollectTaskReq,
   createCollectTask,
-  getCollectTask,
   isTerminal,
+  listCollectTasks,
 } from '../../api/collect'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -33,7 +33,8 @@ const STATUS_KEYS: Record<string, string> = {
   failed: 'status.collect.failed',
 }
 
-const POLL_INTERVAL_MS = 1000
+/** 任务面板轮询间隔：有进行中任务时按此刷新列表，全部终态即停 */
+const TASK_LIST_POLL_MS = 3000
 
 /** video 专用来源（#73，全库 PD 零许可歧义）；model 仅 polyhaven（全库 CC0） */
 const VIDEO_SOURCE_OPTIONS = [
@@ -61,37 +62,31 @@ export default function CollectPage() {
   const [form, setForm] = useState<CreateCollectTaskReq>(DEFAULT_FORM)
   const [creating, setCreating] = useState(false)
   const [formError, setFormError] = useState('')
-  const [task, setTask] = useState<CollectTaskRsp | null>(null)
-  const [pollError, setPollError] = useState('')
 
-  // 轮询：创建成功后每秒拉取任务进度，至终态停止；组件卸载或换任务时清理。
-  const timerRef = useRef<number | null>(null)
-  const stopPolling = useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current)
-      timerRef.current = null
+  // 任务面板：近期任务列表（含历史与 agent 创建的任务），有进行中任务时轮询
+  const [tasks, setTasks] = useState<CollectTaskRsp[] | null>(null)
+  const [listError, setListError] = useState('')
+
+  const loadTasks = useCallback(async () => {
+    try {
+      const rsp = await listCollectTasks()
+      setTasks(rsp.tasks)
+      setListError('')
+    } catch (err) {
+      // 单次轮询失败（网络抖动/限流）不清空已有列表，下一轮继续
+      setListError(err instanceof Error ? err.message : t('collect.errPoll'))
     }
-  }, [])
+  }, [t])
 
-  useEffect(() => stopPolling, [stopPolling])
+  useEffect(() => {
+    void loadTasks()
+  }, [loadTasks])
 
-  const poll = useCallback(
-    (taskID: string) => {
-      stopPolling()
-      timerRef.current = window.setInterval(async () => {
-        try {
-          const rsp = await getCollectTask(taskID)
-          setTask(rsp)
-          setPollError('')
-          if (isTerminal(rsp.status)) stopPolling()
-        } catch (err) {
-          // 单次轮询失败（网络抖动/限流）不终止任务，保留上一次进度继续轮询
-          setPollError(err instanceof Error ? err.message : t('collect.errPoll'))
-        }
-      }, POLL_INTERVAL_MS)
-    },
-    [stopPolling],
-  )
+  useEffect(() => {
+    if (!tasks?.some((task) => !isTerminal(task.status))) return
+    const id = window.setInterval(() => void loadTasks(), TASK_LIST_POLL_MS)
+    return () => window.clearInterval(id)
+  }, [tasks, loadTasks])
 
   const toggleLicense = (code: string) => {
     setForm((prev) => ({
@@ -119,7 +114,7 @@ export default function CollectPage() {
     setFormError('')
     setCreating(true)
     try {
-      const rsp = await createCollectTask({
+      await createCollectTask({
         keyword,
         pages: form.pages,
         licenses: form.licenses,
@@ -127,19 +122,7 @@ export default function CollectPage() {
         // video 可选专用来源（缺省 nasa）；model 仅 polyhaven
         source: mediaType === 'video' ? form.source || 'nasa' : mediaType === 'model' ? 'polyhaven' : undefined,
       })
-      setTask({
-        taskID: rsp.taskID,
-        status: 'pending',
-        mediaType,
-        source: mediaType === 'video' ? form.source || 'nasa' : mediaType === 'model' ? 'polyhaven' : 'openverse',
-        keyword,
-        pages: form.pages,
-        donePages: 0,
-        foundCount: 0,
-        savedCount: 0,
-        licenses: form.licenses,
-      })
-      poll(rsp.taskID)
+      void loadTasks()
     } catch (err) {
       setFormError(err instanceof Error ? err.message : t('collect.errCreate'))
     } finally {
@@ -259,11 +242,25 @@ export default function CollectPage() {
         </CardContent>
       </Card>
 
-      {task && <TaskProgress task={task} pollError={pollError} />}
-      {!task && (
+      {tasks !== null && tasks.length === 0 && !listError && (
         <p className="mt-4 text-[13px] text-muted-foreground">
-          {t('collect.emptyHint')}
+          {t('collect.taskListEmpty')}
         </p>
+      )}
+      {tasks !== null && tasks.length > 0 && (
+        <div className="mt-4 flex flex-col gap-3" data-testid="collect-task-list">
+          <h3 className="text-sm font-semibold text-muted-foreground">
+            {t('collect.taskListTitle')}
+          </h3>
+          {listError && (
+            <p className="text-sm text-destructive" role="alert">
+              {listError}
+            </p>
+          )}
+          {tasks.map((task) => (
+            <TaskProgress key={task.taskID} task={task} pollError="" />
+          ))}
+        </div>
       )}
     </div>
   )
@@ -302,9 +299,11 @@ function TaskProgress({ task, pollError }: { task: CollectTaskRsp; pollError: st
           <span>{t('collect.found', { n: task.foundCount })}</span>
           <span>{t('collect.saved', { n: task.savedCount })}</span>
           <span className="flex-1" />
-          <span className="text-muted-foreground">
-            {t('collect.licenseList', { list: task.licenses.join(', ') })}
-          </span>
+          {task.licenses && task.licenses.length > 0 && (
+            <span className="text-muted-foreground">
+              {t('collect.licenseList', { list: task.licenses.join(', ') })}
+            </span>
+          )}
         </div>
         {task.status === 'failed' && task.error && (
           <p className="text-sm text-destructive">{task.error}</p>

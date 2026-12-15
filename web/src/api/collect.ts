@@ -38,8 +38,13 @@ export interface CollectTaskRsp {
   donePages: number
   foundCount: number
   savedCount: number
-  licenses: string[]
+  /** 历史任务/专用源任务可能缺省（licenses 仅 openverse 任务生效） */
+  licenses?: string[]
   error?: string
+}
+
+export interface ListCollectTasksRsp {
+  tasks: CollectTaskRsp[]
 }
 
 /** 任务终态：succeeded / failed 之后进度不再变化 */
@@ -53,4 +58,11 @@ export function createCollectTask(req: CreateCollectTaskReq): Promise<CreateColl
 
 export function getCollectTask(taskID: string): Promise<CollectTaskRsp> {
   return getJSON<CollectTaskRsp>(`${MATERIAL_BASE}/collections/${encodeURIComponent(taskID)}`)
+}
+
+/** 近期采集任务（创建时间倒序，缺省 20 条）：采集页任务面板数据源，
+ * 进行中与历史任务同列可见，含 agent 经工具创建的任务。 */
+export function listCollectTasks(limit = 20): Promise<ListCollectTasksRsp> {
+  const q = new URLSearchParams({ limit: String(limit) })
+  return getJSON<ListCollectTasksRsp>(`${MATERIAL_BASE}/collections?${q.toString()}`)
 }
