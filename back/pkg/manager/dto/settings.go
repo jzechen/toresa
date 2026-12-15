@@ -31,6 +31,9 @@ type ProviderProfileSetting struct {
 	RefAudioDir string `json:"refAudioDir,omitempty" bson:"refAudioDir,omitempty"`
 	// RefAudioRemote 共享目录在 GPT-SoVITS 服务端可见的路径前缀（gpt-sovits Adapter）
 	RefAudioRemote string `json:"refAudioRemote,omitempty" bson:"refAudioRemote,omitempty"`
+	// WaitTimeout comfyui Adapter 的产物等待上限，秒（选填，ADR-0010）：覆盖
+	// ComfyUI 队列等待（视频 profile 配 1800–3600）；0 表示缺省 600（10 分钟）
+	WaitTimeout int `json:"waitTimeout,omitempty" bson:"waitTimeout,omitempty"`
 }
 
 // ScreeningSetting 初筛参数：config.ScreeningConfig 的 settings/API 形状。

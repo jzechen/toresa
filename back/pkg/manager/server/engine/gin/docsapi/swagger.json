@@ -2483,6 +2483,10 @@
                     "type": "string",
                     "example": "image-generation"
                 },
+                "waitTimeout": {
+                    "description": "WaitTimeout comfyui Adapter 的产物等待上限，秒（选填，ADR-0010）：覆盖\nComfyUI 队列等待（视频 profile 配 1800–3600）；0 表示缺省 600（10 分钟）",
+                    "type": "integer"
+                },
                 "workflow": {
                     "description": "Workflow Adapter 附加配置（选填）：comfyui Adapter 的 workflow 模板 JSON",
                     "type": "string",

@@ -25,15 +25,29 @@ import (
 // AdapterNameComfyUI ComfyUI 本地生图 Adapter 名（ADR-0002）。
 const AdapterNameComfyUI = "comfyui"
 
-// IsLocalAdapter 本地 GPU 推理 Adapter 判定：调度层据此对改造任务做本地 GPU
-// 互斥（#62/#64：8GB 显存单卡，ComfyUI/ACE-Step/GPT-SoVITS 任务级串行换班）。
-// 新增本地 Adapter 时同步维护本名单。
-func IsLocalAdapter(name string) bool {
+// 模态域（ADR-0010）：本地 GPU 按「推理服务实例」分域互斥，不按任务全局互斥。
+// comfyui 域 = 生图/视频/3D 同走 ComfyUI 单实例，域内不互斥（并发提交入队，
+// 串行由 ComfyUI 自身任务队列保证）；ace-step 域 = 音乐/音效。域与域之间互斥
+// （8GB 单卡显存换班：ComfyUI 与 ACE-Step 不能同时占卡），gpt-sovits 常驻
+// （2–4GB）不参与互斥。新增本地 Adapter 时同步维护本映射。
+const (
+	// DomainComfyUI comfyui 域：生图 / 视频 / 3D（同走 ComfyUI 单实例）
+	DomainComfyUI = "comfyui"
+	// DomainACEStep ace-step 域：音乐 / 音效
+	DomainACEStep = "ace-step"
+)
+
+// LocalAdapterDomain adapter → 模态域映射（ADR-0010）：调度层据此决定改造
+// 任务占用哪个域槽。ok=false 表示该 Adapter 不参与域互斥（云端 Adapter、
+// OpenAI 兼容主干，以及常驻的 gpt-sovits）。
+func LocalAdapterDomain(name string) (domain string, ok bool) {
 	switch name {
-	case AdapterNameComfyUI, AdapterNameACEStep, AdapterNameGPTSoVITS:
-		return true
+	case AdapterNameComfyUI:
+		return DomainComfyUI, true
+	case AdapterNameACEStep:
+		return DomainACEStep, true
 	}
-	return false
+	return "", false
 }
 
 // ComfyUI 协议端点与等待参数。本地服务只听 127.0.0.1 回环（无内建鉴权，
@@ -75,15 +89,26 @@ type ComfyUIAdapter struct {
 
 var _ Interface = (*ComfyUIAdapter)(nil)
 
-// NewComfyUIAdapter 按 profile 构造 ComfyUI 适配器。
+// NewComfyUIAdapter 按 profile 构造 ComfyUI 适配器。等待上限随 profile 的
+// WaitTimeout（秒，ADR-0010）配置：非零时覆盖缺省值——域内多任务并发提交后
+// 单张产物的轮询等待含其他任务的排队耗时，视频等长任务 profile 取大值。
 func NewComfyUIAdapter(profile ProviderProfile) *ComfyUIAdapter {
+	waitTimeout := comfyWaitTimeout
+	if profile.WaitTimeout > 0 {
+		waitTimeout = time.Duration(profile.WaitTimeout) * time.Second
+	}
 	return &ComfyUIAdapter{
 		profile:      profile,
 		http:         &http.Client{Timeout: DefaultTimeout},
 		clientID:     uuid.NewString(),
 		pollInterval: comfyPollInterval,
-		waitTimeout:  comfyWaitTimeout,
+		waitTimeout:  waitTimeout,
 	}
+}
+
+// WaitTimeout 本 Adapter 的产物等待上限（构造期确定，含 profile 覆盖）。
+func (a *ComfyUIAdapter) WaitTimeout() time.Duration {
+	return a.waitTimeout
 }
 
 // Caption ComfyUI workflow 只产出图片，不支持特征描述；caption 走 OpenAI 兼容

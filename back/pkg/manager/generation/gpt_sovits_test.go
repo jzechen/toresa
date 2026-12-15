@@ -63,7 +63,7 @@ func (f *fakeGPTSoVITS) submitted() []map[string]interface{} {
 }
 
 // TestGPTSoVITSDispatch NewGenerator 按 adapter 名分发到 GPT-SoVITS 适配器
-// （ADR-0002 注册点），本地 Adapter 名单含 gpt-sovits（GPU 互斥）。
+// （ADR-0002 注册点）；gpt-sovits 常驻服务不参与模态域互斥（ADR-0010）。
 func TestGPTSoVITSDispatch(t *testing.T) {
 	gen, err := generation.NewGenerator(generation.ProviderProfile{
 		Name: "gpt-sovits-local", Adapter: "gpt-sovits", BaseURL: "http://127.0.0.1:9880",
@@ -73,7 +73,8 @@ func TestGPTSoVITSDispatch(t *testing.T) {
 	ag, ok := gen.(generation.AudioGenerator)
 	require.True(t, ok, "gpt-sovits 必须实现 AudioGenerator 能力接口")
 	_ = ag
-	require.True(t, generation.IsLocalAdapter("gpt-sovits"))
+	_, local := generation.LocalAdapterDomain("gpt-sovits")
+	require.False(t, local, "gpt-sovits 常驻，不占模态域槽")
 }
 
 // TestGPTSoVITSCloneAudio 语音克隆调用形状（api_v2.py 源码推导）：POST /tts
