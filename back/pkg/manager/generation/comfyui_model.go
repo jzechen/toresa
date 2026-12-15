@@ -8,19 +8,13 @@
 package generation
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"mime/multipart"
-	"net/http"
 	"net/url"
 	"path"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
-	"k8s.io/klog/v2"
 )
 
 // ComfyUI 图生 3D 下载限界（#75）：glb 模型产物可能远大于通用响应体上限
@@ -29,9 +23,11 @@ import (
 const comfyMaxModelSize = 200 << 20 // 200MiB
 
 // 模型/快照产物的扩展名分类（history outputs 的文件名后缀）：
-// modelExts 命中视为网格模型产物，imageExts 命中视为快照图。
+// modelExts 命中视为网格模型产物，imageExts 命中视为快照图。只认 glb——
+// 初筛的 ParseGLB 仅解析 glTF 二进制容器，.gltf 产物入库必被自动淘汰
+// （接受即自败），workflow 模板应落 SaveGLB 类输出节点。
 var (
-	modelExts = map[string]bool{".glb": true, ".gltf": true}
+	modelExts = map[string]bool{".glb": true}
 	imageExts = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".webp": true}
 )
 
@@ -48,7 +44,7 @@ func (a *ComfyUIAdapter) GenerateModel(ctx context.Context, req *GenerateModelRe
 		return nil, fmt.Errorf("generate model request requires a source image (image source material has no local object)")
 	}
 
-	imageName, err := a.uploadSourceImage(ctx, req.SourceImage)
+	imageName, err := a.uploadSourceImage(ctx, req.SourceImage, req.SourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -95,49 +91,8 @@ func (a *ComfyUIAdapter) GenerateModel(ctx context.Context, req *GenerateModelRe
 // uploadSourceVideo 同款）。确定性文件名 + 覆盖语义：重试不产生孤儿文件
 // （评审规则 5）。响应形状按 ComfyUI 官方 API 文档 fake 验证，真机核对项见
 // docs/integrations/comfyui-adapter.md（CODING_STANDARDS 规则 8）。
-func (a *ComfyUIAdapter) uploadSourceImage(ctx context.Context, data []byte) (string, error) {
-	name := "toresa-" + uuid.NewString() + ".png"
-
-	var buf bytes.Buffer
-	writer := multipart.NewWriter(&buf)
-	part, err := writer.CreateFormFile("image", name)
-	if err != nil {
-		return "", fmt.Errorf("build comfyui upload form failed with %w", err)
-	}
-	if _, err := part.Write(data); err != nil {
-		return "", fmt.Errorf("write comfyui upload form failed with %w", err)
-	}
-	if err := writer.Close(); err != nil {
-		return "", fmt.Errorf("close comfyui upload form failed with %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.profile.BaseURL+comfyUploadPath, &buf)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-
-	klog.V(4).InfoS("comfyui adapter upload", "url", a.profile.BaseURL+comfyUploadPath, "bytes", len(data))
-	rsp, err := a.http.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("upload comfyui source image failed with %w", err)
-	}
-	defer rsp.Body.Close()
-	raw, err := readLimitedSize(rsp.Body, maxProviderBodySize)
-	if err != nil {
-		return "", err
-	}
-	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
-		return "", fmt.Errorf("comfyui upload returned %d: %s", rsp.StatusCode, truncate(string(raw), 512))
-	}
-	var uploaded comfyUploadResponse
-	if err := json.Unmarshal(raw, &uploaded); err != nil || uploaded.Name == "" {
-		return "", fmt.Errorf("decode comfyui upload response failed (want name field) with %v", err)
-	}
-	if uploaded.Subfolder != "" {
-		return uploaded.Name + " [" + uploaded.Subfolder + "]", nil
-	}
-	return uploaded.Name, nil
+func (a *ComfyUIAdapter) uploadSourceImage(ctx context.Context, data []byte, sourceID string) (string, error) {
+	return a.uploadInputFile(ctx, data, comfySourceUploadName(sourceID, "png"), "image")
 }
 
 // submitWorkflow 提交渲染后的 workflow（POST /prompt），校验语义与共享

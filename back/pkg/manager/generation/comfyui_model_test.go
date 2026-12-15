@@ -37,6 +37,7 @@ type fakeComfyUI3D struct {
 	mu         sync.Mutex
 	server     *httptest.Server
 	uploads    [][]byte                 // /upload/image 收到的源图字节
+	uploadNms  []string                 // /upload/image 收到的文件名（确定性断言）
 	prompts    []map[string]interface{} // 提交的 workflow
 	history    string                   // history 响应体模板（%s = promptID）
 	viewByFile map[string][]byte        // /view 按文件名回放
@@ -56,13 +57,14 @@ func newFakeComfyUI3D(t *testing.T) *fakeComfyUI3D {
 		}
 		require.Equal(t, http.MethodPost, r.Method)
 		require.NoError(t, r.ParseMultipartForm(32<<20))
-		file, _, err := r.FormFile("image")
+		file, header, err := r.FormFile("image")
 		require.NoError(t, err)
 		defer file.Close()
 		raw, err := io.ReadAll(file)
 		require.NoError(t, err)
 		f.mu.Lock()
 		f.uploads = append(f.uploads, raw)
+		f.uploadNms = append(f.uploadNms, header.Filename)
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"name": "input.png", "subfolder": ""}`))
@@ -139,6 +141,13 @@ func (f *fakeComfyUI3D) uploaded() [][]byte {
 	return append([][]byte(nil), f.uploads...)
 }
 
+// uploadNames 记录的上传文件名（副本）。
+func (f *fakeComfyUI3D) uploadNames() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.uploadNms...)
+}
+
 // TestComfyUIGenerateModel 全链路：上传源图 → 提交 workflow（${image}/${seed}
 // 注入）→ 轮询 history → 下载 glb 与快照 PNG。
 func TestComfyUIGenerateModel(t *testing.T) {
@@ -174,6 +183,44 @@ func TestComfyUIGenerateModel(t *testing.T) {
 	seed, ok := h3d["seed"].(float64)
 	require.True(t, ok, "seed 占位符必须替换为数字, got %T", h3d["seed"])
 	require.EqualValues(t, 7, seed)
+}
+
+// TestComfyUIModelUploadDeterministicName 上传文件名确定性（评审规则 5）：
+// 同一源素材的多次生成（重试/多变体）上传同名输入文件，服务端覆盖不产生
+// 孤儿；文件名由源素材 ID 决定，不同源素材互不复用。
+func TestComfyUIModelUploadDeterministicName(t *testing.T) {
+	fake := newFakeComfyUI3D(t)
+	fake.viewByFile["mesh_00001_.glb"] = testGLBBytes
+	fake.historyWith(`{"20": {"gltf": [{"filename": "mesh_00001_.glb", "subfolder": "", "type": "output"}]}}`)
+	gen := generation.NewComfyUIAdapter(fake.model3DProfile())
+
+	for i := 0; i < 2; i++ {
+		_, err := gen.GenerateModel(context.Background(), &generation.GenerateModelRequest{
+			SourceImage: fakePNG,
+			Seed:        int64(i),
+			SourceID:    "665f1c0a9d3e2b4c8a7f0123",
+		})
+		require.NoError(t, err)
+	}
+	names := fake.uploadNames()
+	require.Len(t, names, 2)
+	require.Equal(t, names[0], names[1], "同一源素材重试必须复用同一输入文件名（覆盖语义）")
+	require.Equal(t, "toresa-665f1c0a9d3e2b4c8a7f0123.png", names[0], "确定性文件名 toresa-<sourceID>.<ext>")
+}
+
+// TestComfyUIModelGltfOutputNotAccepted 初筛的 ParseGLB 只解析 glb 二进制
+// 容器（screening.ParseGLB），.gltf 产物入库后必被自动淘汰——接受即自败。
+// history 只有 .gltf 产物时报「无模型产物」，模板应落 SaveGLB（glb）。
+func TestComfyUIModelGltfOutputNotAccepted(t *testing.T) {
+	fake := newFakeComfyUI3D(t)
+	fake.historyWith(`{"20": {"gltf": [{"filename": "mesh_00001_.gltf", "subfolder": "", "type": "output"}]}}`)
+	gen := generation.NewComfyUIAdapter(fake.model3DProfile())
+
+	_, err := gen.GenerateModel(context.Background(), &generation.GenerateModelRequest{
+		SourceImage: fakePNG,
+		Seed:        1,
+	})
+	require.ErrorContains(t, err, "produced no model output")
 }
 
 // TestComfyUIGenerateModelErrors 故障路径：模板缺失、空源图、上传失败、

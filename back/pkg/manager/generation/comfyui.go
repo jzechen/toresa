@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -62,6 +63,82 @@ const (
 	comfyWaitTimeout  = 10 * time.Minute
 	comfyDefaultSize  = "1024x1024"
 )
+
+// comfySourceUploadName 上传腿（uploadSourceImage/uploadSourceVideo）的确定性
+// 输入文件名：toresa-<清洗后的源素材 ID>.<ext>（评审规则 5：同一源素材的重试/
+// 多变体上传覆盖同一服务端文件，不残留孤儿）。sourceID 为空（非编排链路直调）
+// 回退随机名。源素材 ID 本为 ObjectID hex，清洗只为防御异常字符进文件名
+// （路径分隔符等）。
+func comfySourceUploadName(sourceID, ext string) string {
+	ext = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")
+	if ext == "" {
+		ext = "bin"
+	}
+	safe := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			return r
+		default:
+			return '-'
+		}
+	}, sourceID)
+	if safe == "" {
+		return "toresa-" + uuid.NewString() + "." + ext
+	}
+	return "toresa-" + safe + "." + ext
+}
+
+// uploadInputFile 上传腿共享实现（uploadSourceImage/uploadSourceVideo 同构：
+// 多媒体源素材经 POST /upload/image 送进 ComfyUI input 目录）：multipart 字段
+// image 携带 name，限界读响应、校验 2xx 与 name 字段，返回 LoadImage/
+// LoadVideo 类节点 ${source} 占位符所需的引用值——子目录非空时为
+// 「name [subfolder]」（ComfyUI 的文件引用约定）。leg 仅用于错误信息区分
+// 调用方（image/video）。覆盖语义由确定性文件名保证（comfySourceUploadName）。
+func (a *ComfyUIAdapter) uploadInputFile(ctx context.Context, data []byte, name, leg string) (string, error) {
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	part, err := writer.CreateFormFile("image", name)
+	if err != nil {
+		return "", fmt.Errorf("build comfyui upload form failed with %w", err)
+	}
+	if _, err := part.Write(data); err != nil {
+		return "", fmt.Errorf("write comfyui upload form failed with %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return "", fmt.Errorf("close comfyui upload form failed with %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.profile.BaseURL+comfyUploadPath, &buf)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+
+	klog.V(4).InfoS("comfyui adapter upload", "url", a.profile.BaseURL+comfyUploadPath, "bytes", len(data))
+	rsp, err := a.http.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("upload comfyui source %s failed with %w", leg, err)
+	}
+	defer rsp.Body.Close()
+	raw, err := readLimitedSize(rsp.Body, maxProviderBodySize)
+	if err != nil {
+		return "", err
+	}
+	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
+		return "", fmt.Errorf("comfyui upload returned %d: %s", rsp.StatusCode, truncate(string(raw), 512))
+	}
+	var uploaded comfyUploadResponse
+	if err := json.Unmarshal(raw, &uploaded); err != nil {
+		return "", fmt.Errorf("decode comfyui upload response failed with %w", err)
+	}
+	if uploaded.Name == "" {
+		return "", fmt.Errorf("comfyui upload response has no name")
+	}
+	if uploaded.Subfolder != "" {
+		return uploaded.Name + " [" + uploaded.Subfolder + "]", nil
+	}
+	return uploaded.Name, nil
+}
 
 // ComfyUIAdapter ComfyUI 本地生图服务适配器（ADR-0002，选型依据 #59）。
 //

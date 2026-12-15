@@ -162,7 +162,7 @@ func TestResolveModelProfiles(t *testing.T) {
 	h := &Handler{conf: &config.CollectorManager{}}
 
 	// 未配置任何 profile：拒绝且不出名字
-	generate, caption, reject := h.resolveModelProfiles()
+	caption, generate, reject := h.resolveModelProfiles()
 	require.Empty(t, generate)
 	require.Empty(t, caption)
 	require.Contains(t, reject, "未就绪")
@@ -180,7 +180,7 @@ func TestResolveModelProfiles(t *testing.T) {
 		{Name: "image-gen", Type: "generate", Model: "wanx-v1"},
 		{Name: "comfyui-3d", Type: "generate", Model: "hunyuan3d-2mini", Adapter: "comfyui"},
 	}})
-	generate, caption, reject = h.resolveModelProfiles()
+	caption, generate, reject = h.resolveModelProfiles()
 	require.Empty(t, reject)
 	require.Equal(t, "comfyui-3d", generate)
 	require.Empty(t, caption, "3D 无 caption 腿（#75）")

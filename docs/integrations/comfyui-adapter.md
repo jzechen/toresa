@@ -47,11 +47,11 @@ Adapter 渲染模板后提交，占位符共六种（`${source}` 仅视频 i2v �
 
 3D 改造（transform，源为 image 型素材）走 ComfyUI 的 `ModelGenerator` 能力接口（能力断言触发即拒，同音频 #81 纪律）：
 
-1. `POST {baseURL}/upload/image`（multipart，字段 `image`，确定性文件名 + 覆盖语义，#74 同款上传腿）上传源图，取响应 `name`（有 `subfolder` 时拼 `name [subfolder]`）；
+1. `POST {baseURL}/upload/image`（multipart，字段 `image`，确定性文件名 `toresa-<source_id>.png` + 覆盖语义——重试/多变体覆盖同一服务端输入文件，不残留孤儿，#74 同款上传腿）上传源图，取响应 `name`（有 `subfolder` 时拼 `name [subfolder]`）；
 2. 渲染模型 workflow 模板——占位符只有 `${source}`（上传后的源图引用名，与 i2v 源素材同一占位符，可内嵌）、`${seed}`（数字）、`${model}`；**无 `${prompt}`**（3D 变换源图直驱、无 caption 腿，GLOSSARY「图生 3D」），模板残留 `${prompt}` 提交前即报错；
 3. `POST /prompt` → 轮询 `/history/{prompt_id}` → `GET /view` 下载，与生图同协议；等待上限同样随 profile `waitTimeout`（3D 长任务配 1800–3600）。
 
-产物提取不锁定 `outputs` 键名（逐节点扫全部键，凡 `{filename, subfolder, type}` 文件数组都收），按扩展名分类：`.glb`/`.gltf` 为模型产物，`.png`/`.jpg`/`.jpeg`/`.webp` 为快照（打分输入与备查，`Asset.SnapshotKey`，UI 不消费）。已完成却无模型产物立即报错（不空等到超时，避免白占模态域槽）。glb 下载单独限界 200MiB（通用响应上限 20MiB 偏紧）。
+产物提取不锁定 `outputs` 键名（逐节点扫全部键，凡 `{filename, subfolder, type}` 文件数组都收），按扩展名分类：**只认 `.glb` 为模型产物**（初筛 `ParseGLB` 仅解析 glTF 二进制容器，`.gltf` 产物入库必被自动淘汰——模板须落 SaveGLB 类节点），`.png`/`.jpg`/`.jpeg`/`.webp` 为快照（打分输入与备查，`Asset.SnapshotKey`，UI 不消费）。已完成却无模型产物立即报错（不空等到超时，避免白占模态域槽）。glb 下载单独限界 200MiB（通用响应上限 20MiB 偏紧）。
 
 ### 3D workflow 模板样例（Hunyuan3D-2 shape-only / 2mini）
 
@@ -98,6 +98,7 @@ ComfyUI Adapter 同时具备 `VideoGenerator`（TextToVideo，t2v 再生成）�
 
 - **产物提取**：history outputs 不只认 `images` 键——VHS Video Combine 把产物记在 `gifs`（新版 `videos`）键下，提取按 images → gifs → videos 顺序取第一个；
 - **占位符**：视频模板可用全部生图占位符 + `${source}`（i2v 源视频上传后的服务端引用名，仅 transform 请求注入；t2v 模板不得含 `${source}`）；视频未下发 Size 时缺省 **832x480**（480P 级，#71 产物约束），生图缺省仍为 1024x1024；
+- **时长约束（#71「≤5s 480P 级」）是 workflow 模板的职责**：生成请求不含时长参数，模板内的帧数/时长设置须自行保证产物 ≤5s 且 480P 级；调度层初筛的 `videoPolicy.maxDurationMs` 只做事后兜底（超时产物淘汰、不入待审），不改变生成行为；
 - **下载限界**：视频产物 `/view` 下载上限按模态放宽为 **256 MiB**（`maxGeneratedVideoSize`），生图维持 20 MiB；
 - **i2v 源注入**：`POST {baseURL}/upload/image`（multipart，字段名 `image`），响应 `{"name", "subfolder", "type"}`，`${source}` 注入 `name`（子目录非空时 `name [subfolder]`）；
 - **等待上限**：视频 profile 配 `waitTimeout: 1800–3600`（ADR-0010）。
@@ -106,7 +107,7 @@ ComfyUI Adapter 同时具备 `VideoGenerator`（TextToVideo，t2v 再生成）�
 
 以下请求/响应形状仅在 httptest fake 上按 ComfyUI 官方文档与社区 VHS 节点文档验证，**未经真机核对，不视为已验证**（CODING_STANDARDS 规则 8）：
 
-1. **`/upload/image`**：multipart 字段名、响应 `name/subfolder/type` 结构、覆盖同名文件行为（当前以随机文件名上传，重试会残留输入目录孤儿文件）；
+1. **`/upload/image`**：multipart 字段名、响应 `name/subfolder/type` 结构、覆盖同名文件行为（确定性文件名 `toresa-<source_id>.<ext>`——重试/多变体应覆盖同一输入文件而非残留孤儿，覆盖语义需真机核对）；
 2. **`${source}` 引用值**：LoadImage/LoadVideo 类节点输入值是否接受裸 `name`（子目录非空时 `name [subfolder]` 的 ComfyUI 约定）；
 3. **VHS 产物键名**：`gifs` vs `videos`（VHS 版本差异），以及 filename 是否恒带扩展名（Adapter 由扩展名推导产物容器格式，回退请求期望值/`mp4`）；
 4. **视频 caption/评分的 `video_url` 内容块**：DashScope compatible-mode 对 qwen-vl 系的内嵌视频形态——v1 以 `{"type": "video_url", "video_url": {"url": "data:video/<fmt>;base64,..."}}` 下发，模型卡对内嵌 base64 视频（而非公网 URL/oss://）的实际接受度、大小上限需真机核对；载荷上限客户端侧现为 base64 40 MiB（原始约 30 MiB，`generation.MaxCaptionVideoRaw`）；
