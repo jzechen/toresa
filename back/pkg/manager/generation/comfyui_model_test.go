@@ -107,7 +107,7 @@ func newFakeComfyUI3D(t *testing.T) *fakeComfyUI3D {
 // modelWorkflow 模型 workflow 模板：LoadImage 引上传的源图（${image}），
 // Hunyuan3D 出 mesh，SaveGLB 落 glb、SaveImage 落快照 PNG。
 const modelWorkflow = `{
-  "10": {"class_type": "LoadImage", "inputs": {"image": "${image}"}},
+  "10": {"class_type": "LoadImage", "inputs": {"image": "${source}"}},
   "1": {"class_type": "Hunyuan3Dv2", "inputs": {"image": ["10", 0], "seed": "${seed}"}},
   "20": {"class_type": "SaveGLB", "inputs": {"mesh": ["1", 0], "filename_prefix": "toresa3d"}},
   "21": {"class_type": "SaveImage", "inputs": {"filename_prefix": "toresa3d", "images": ["1", 1]}}

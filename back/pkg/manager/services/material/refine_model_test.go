@@ -134,7 +134,7 @@ func (f *fakeLocalComfy3D) uploaded() [][]byte {
 // modelWorkflowTemplate 模型 workflow 模板（与 generation 包测试同构：
 // ${image}/${seed} 占位、SaveGLB 出 glb、SaveImage 出快照）。
 const modelWorkflow3D = `{
-  "10": {"class_type": "LoadImage", "inputs": {"image": "${image}"}},
+  "10": {"class_type": "LoadImage", "inputs": {"image": "${source}"}},
   "1": {"class_type": "Hunyuan3Dv2", "inputs": {"image": ["10", 0], "seed": "${seed}"}},
   "20": {"class_type": "SaveGLB", "inputs": {"mesh": ["1", 0], "filename_prefix": "toresa3d"}},
   "21": {"class_type": "SaveImage", "inputs": {"filename_prefix": "toresa3d", "images": ["1", 1]}}
