@@ -35,7 +35,7 @@ const (
 // fetcher 共享的源站取数器：同构复用 openverse 客户端骨架
 // （限速/退避/UA），各源以 baseURL + 自有端点方法组合。
 type fetcher struct {
-	baseURL string
+	baseURL   string
 	userAgent string
 	// http API 元数据取数客户端（响应 KB 级，60s 足够）
 	http *http.Client

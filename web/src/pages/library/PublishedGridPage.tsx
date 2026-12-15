@@ -5,7 +5,7 @@
  * 批量导出（spec §7.4，票 #36）：勾选多件 → 底部操作条发起导出 →
  * 轮询打包状态 → 就绪后触发 zip 下载。
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   BrowseAssetsRsp,
@@ -63,9 +63,8 @@ export default function PublishedGridPage() {
   const [checked, setChecked] = useState<Set<string>>(new Set())
   const [exporting, setExporting] = useState(false)
   const [exportMsg, setExportMsg] = useState('')
-  const exportMsgIsError = useRef(false)
+  const [exportMsgIsError, setExportMsgIsError] = useState(false)
 
-  const licenseParam = licenses.join(',')
 
   const load = useCallback(async (reqOffset: number) => {
     setLoading(true)
@@ -86,8 +85,7 @@ export default function PublishedGridPage() {
     } finally {
       setLoading(false)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [keyword, mediaType, licenseParam, sortBy, order])
+  }, [keyword, mediaType, licenses, sortBy, order, t])
 
   // 过滤/排序变化即重查并回到第一页
   useEffect(() => {
@@ -133,13 +131,13 @@ export default function PublishedGridPage() {
     if (exporting || checked.size === 0) return
     setExporting(true)
     setExportMsg(t('published.exportCreating'))
-    exportMsgIsError.current = false
+    setExportMsgIsError(false)
     try {
       const { exportID } = await createExport([...checked])
       setExportMsg(t('published.exportPacking'))
       const done = await pollExportUntilDone(exportID)
       if (done.status === 'failed') {
-        exportMsgIsError.current = true
+        setExportMsgIsError(true)
         setExportMsg(t('published.exportFailed'))
         return
       }
@@ -154,7 +152,7 @@ export default function PublishedGridPage() {
       setExportMsg(t('published.exportReady'))
       setChecked(new Set())
     } catch (err) {
-      exportMsgIsError.current = true
+      setExportMsgIsError(true)
       setExportMsg(err instanceof Error ? err.message : t('published.exportError'))
     } finally {
       setExporting(false)
@@ -311,7 +309,7 @@ export default function PublishedGridPage() {
               {t('common.sendToAgent')}
             </Button>
             {exportMsg && (
-              <span className={`text-xs ${exportMsgIsError.current ? 'text-destructive' : 'text-muted-foreground'}`}>
+              <span className={`text-xs ${exportMsgIsError ? 'text-destructive' : 'text-muted-foreground'}`}>
                 {exportMsg}
               </span>
             )}

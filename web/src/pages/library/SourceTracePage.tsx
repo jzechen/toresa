@@ -112,7 +112,7 @@ export default function SourceTracePage() {
     } finally {
       setLoading(false)
     }
-  }, [sourceID])
+  }, [sourceID, t])
 
   useEffect(() => {
     void load()

@@ -22,7 +22,11 @@ Single-context layout: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain
 
 ### Development environment
 
-Dev/CI environment & container deps (macOS Colima, **Windows+Podman**, testcontainers env vars, archived MinIO image), env doctor (`go run ./cmd/envcheck`), trap list (BSON tags, errcode mapping): `docs/development.md`.
+Dev/CI environment & container deps (macOS Colima, **Windows+Podman**, testcontainers env vars, archived MinIO image), env doctor (`go run ./cmd/envcheck`), trap list (BSON tags, errcode mapping): `docs/development.md`. Dev server: `make dev`（日志 tee 到 `/tmp/toresa-manager.log`，agent 可读）.
+
+### Backend API surface
+
+后端全部 HTTP 端点与请求/响应 DTO：`docs/openapi.json`（实时也经 manager `/openapi.json`；CI 校验新鲜度）。盘点前后端接入缺口、核对前端 `web/src/api/` 调用面时先看这里，勿从路由源码重扫。
 
 ### External integrations
 

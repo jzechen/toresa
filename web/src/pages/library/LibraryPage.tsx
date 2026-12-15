@@ -136,7 +136,7 @@ export default function LibraryPage() {
         setLoading(false)
       }
     },
-    [],
+    [t],
   )
 
   useEffect(() => {

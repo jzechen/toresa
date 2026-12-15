@@ -43,13 +43,13 @@ import (
 type fakeOpenverse struct {
 	mu           sync.Mutex
 	server       *httptest.Server
-	failWith     int          // >0 时图片搜索返回该状态码，模拟故障
-	failAudio    int          // >0 时音频搜索返回该状态码，模拟故障
+	failWith     int            // >0 时图片搜索返回该状态码，模拟故障
+	failAudio    int            // >0 时音频搜索返回该状态码，模拟故障
 	badAudioFile map[string]int // 音频文件名 → 状态码，模拟源站单条文件下载失败
-	reqs         []url.Values // 按到达顺序记录的 query
-	times        []time.Time  // 按到达顺序记录的请求时间
-	authHdrs     []string     // 搜索请求携带的 Authorization 头
-	tokens       []tokenReq   // 换取 token 的请求
+	reqs         []url.Values   // 按到达顺序记录的 query
+	times        []time.Time    // 按到达顺序记录的请求时间
+	authHdrs     []string       // 搜索请求携带的 Authorization 头
+	tokens       []tokenReq     // 换取 token 的请求
 }
 
 // failAudioFile 让指定文件名的音频文件下载返回指定状态码（源站故障替身）。

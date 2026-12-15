@@ -37,6 +37,8 @@ go test -p 1 ./...
 
 **`-p 1` 必须带**：并行起多个测试容器会被资源受限的 Docker（如 Colima）OOM kill。
 
+**已知抖动**：Colima 资源压力下个别测试偶发超时失败（单跑与复跑均过即环境性 flake，不是回归）——先 `-run` 单独复跑该用例再下结论，勿直接改代码。
+
 **MinIO 测试镜像**：MinIO 社区版镜像已归档（dl.min.io 返回 410），拉取 `minio/minio:RELEASE.2024-01-16T16-07-38Z` 或更早的 RELEASE 版本；拉不到时可从 Go module proxy 交叉编译对应版本静态二进制自建镜像（`FROM scratch`）。
 
 ### Windows + Podman

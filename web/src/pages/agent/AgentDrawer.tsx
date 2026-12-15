@@ -84,16 +84,7 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
       setListError(e instanceof Error ? e.message : t('agent.errList'))
       return []
     }
-  }, [])
-
-  // 首次进入：拉会话列表，选中最近会话；没有则不预建（点「新建会话」才建）
-  useEffect(() => {
-    void (async () => {
-      const chats = await refreshChats()
-      if (chats.length > 0) switchChat(chats[0].chatID)
-    })()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [t])
 
   // 消息流追加时滚到底部
   useEffect(() => {
@@ -115,8 +106,16 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
     } catch (e) {
       setListError(e instanceof Error ? e.message : t('agent.errLoadChat'))
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sending])
+  }, [t, sending])
+
+  // 首次进入：拉会话列表，选中最近会话；没有则不预建（点「新建会话」才建）。
+  // 定义在 switchChat 之后：effect 引用后声明的变量会在初始化前触达。
+  useEffect(() => {
+    void (async () => {
+      const chats = await refreshChats()
+      if (chats.length > 0) void switchChat(chats[0].chatID)
+    })()
+  }, [refreshChats, switchChat])
 
   const newChat = useCallback(async () => {
     if (sending) return
@@ -132,7 +131,7 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
     } catch (e) {
       setListError(e instanceof Error ? e.message : t('agent.errNewChat'))
     }
-  }, [sending])
+  }, [t, sending])
 
   /** 是否有待操作的确认卡（此时禁用输入，先处理卡片） */
   const hasPendingConfirm = bubbles.some((b) => b.confirm?.status === 'pending')

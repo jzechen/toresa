@@ -14,7 +14,7 @@ endif
 # 不经此处，不受影响。
 TORESA_TEST_LOCK := /tmp/toresa-go-test.lock
 
-.PHONY: test test-one test-web fmt check openapi
+.PHONY: test test-one test-web fmt check openapi dev
 
 # 完整门禁 = fmt + test + test-web，一条命令（推送/合并前用这个，勿只跑 test）
 check: fmt test test-web
@@ -65,3 +65,9 @@ test-web:
 # CI 同款检查：任何未格式化文件即失败（Go 模块根在 back/）
 fmt:
 	@out=$$(gofmt -l back/pkg back/cmd); if [ -n "$$out" ]; then echo "gofmt 未格式化："; echo "$$out"; exit 1; fi
+
+# 本地起 manager 并把日志落到 /tmp/toresa-manager.log（tee 同步进终端）：
+# agent（以及任何不在这个终端前的人）由此可读运行日志；分析问题勿从空白重造。
+# 前端另起：cd web && bun run dev（见 docs/development.md）。
+dev:
+	go -C back run ./cmd/manager -c ./cmd/manager/config.yaml --v 4 2>&1 | tee /tmp/toresa-manager.log

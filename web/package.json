@@ -10,7 +10,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "check:locales": "bun run scripts/check-locales.ts"
+    "check:locales": "bun run scripts/check-locales.ts",
+    "lint": "eslint src"
   },
   "dependencies": {
     "@google/model-viewer": "^4.4.0",
@@ -31,10 +32,15 @@
     "tw-animate-css": "^1.4.0"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
     "typescript": "^5.6.3",
+    "typescript-eslint": "^8.76.0",
     "vite": "^5.4.11"
   }
 }
