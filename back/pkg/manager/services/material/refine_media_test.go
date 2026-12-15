@@ -248,7 +248,8 @@ func TestTriggerRefinementMediaTypeMismatch(t *testing.T) {
 		doJSONStatus(t, h, http.MethodPost, "/v1/collector/manager/material/refinements",
 			triggerBody(mdb.MediaTypeAudio, "", append(imageIDs, audioID))))
 
-	// 非法取值：mediaType=video / mode=repaint（参数校验层拒绝）
+	// mediaType=video（#74 起合法取值）配 image 源素材：源类型映射不匹配
+	// 服务端拒绝；mode=repaint 仍是参数校验层拒绝
 	require.Equal(t, http.StatusBadRequest,
 		doJSONStatus(t, h, http.MethodPost, "/v1/collector/manager/material/refinements",
 			triggerBody("video", "", imageIDs)))

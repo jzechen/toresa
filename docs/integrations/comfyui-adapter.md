@@ -31,14 +31,15 @@ generation:
 
 ## Workflow 模板占位符
 
-Adapter 渲染模板后提交，占位符共五种：
+Adapter 渲染模板后提交，占位符共六种（`${source}` 仅视频 i2v 请求注入，#74）：
 
 | 占位符 | 注入值 | 语法约束 |
 |---|---|---|
 | `${prompt}` | Caption 驱动的生成提示词（ADR-0003） | 可内嵌在更长字符串中 |
 | `${model}` | `profile.Model` | 可内嵌 |
 | `${seed}` | 变体种子（整型，可追溯可复现） | 必须独占一个字符串值（替换为数字） |
-| `${width}` / `${height}` | 生成尺寸（`Size`「宽x高」解析；未下发时默认 1024x1024） | 同上 |
+| `${width}` / `${height}` | 生成尺寸（`Size`「宽x高」解析；图像未下发时默认 1024x1024，视频默认 832x480，#74） | 同上 |
+| `${source}` | i2v 源视频上传后的服务端引用名（`/upload/image`，#74） | 仅视频 transform 请求；t2v/生图模板不得含它 |
 
 模板中残留未注入的 `${...}` 在提交前即报错，不进服务端。
 
@@ -60,6 +61,26 @@ Adapter 渲染模板后提交，占位符共五种：
 ```
 
 > 上表节点名/参数以 ComfyUI 官方教程 workflow（docs.comfy.org/tutorials/flux/flux-2-klein，API 格式导出）为准；换 Z-Image Turbo / SDXL 时在 ComfyUI 内导出对应 API 格式 JSON，把 prompt/seed/宽高/模型名换成占位符即可，Adapter 不感知具体模型。
+
+## 视频链路（#74）
+
+ComfyUI Adapter 同时具备 `VideoGenerator`（TextToVideo，t2v 再生成）与 `VideoTransformer`（ImageToVideo，i2v 变换）能力（#74，镜像 AudioGenerator/AudioTransformer 先例）。与生图共用同一 profile 形态，差别只在 workflow 模板与产物键：
+
+- **产物提取**：history outputs 不只认 `images` 键——VHS Video Combine 把产物记在 `gifs`（新版 `videos`）键下，提取按 images → gifs → videos 顺序取第一个；
+- **占位符**：视频模板可用全部生图占位符 + `${source}`（i2v 源视频上传后的服务端引用名，仅 transform 请求注入；t2v 模板不得含 `${source}`）；视频未下发 Size 时缺省 **832x480**（480P 级，#71 产物约束），生图缺省仍为 1024x1024；
+- **下载限界**：视频产物 `/view` 下载上限按模态放宽为 **256 MiB**（`maxGeneratedVideoSize`），生图维持 20 MiB；
+- **i2v 源注入**：`POST {baseURL}/upload/image`（multipart，字段名 `image`），响应 `{"name", "subfolder", "type"}`，`${source}` 注入 `name`（子目录非空时 `name [subfolder]`）；
+- **等待上限**：视频 profile 配 `waitTimeout: 1800–3600`（ADR-0010）。
+
+### 真机核对项（仅假服务端按官方 API 形状验证，落地前必核）
+
+以下请求/响应形状仅在 httptest fake 上按 ComfyUI 官方文档与社区 VHS 节点文档验证，**未经真机核对，不视为已验证**（CODING_STANDARDS 规则 8）：
+
+1. **`/upload/image`**：multipart 字段名、响应 `name/subfolder/type` 结构、覆盖同名文件行为（当前以随机文件名上传，重试会残留输入目录孤儿文件）；
+2. **`${source}` 引用值**：LoadImage/LoadVideo 类节点输入值是否接受裸 `name`（子目录非空时 `name [subfolder]` 的 ComfyUI 约定）；
+3. **VHS 产物键名**：`gifs` vs `videos`（VHS 版本差异），以及 filename 是否恒带扩展名（Adapter 由扩展名推导产物容器格式，回退请求期望值/`mp4`）；
+4. **视频 caption/评分的 `video_url` 内容块**：DashScope compatible-mode 对 qwen-vl 系的内嵌视频形态——v1 以 `{"type": "video_url", "video_url": {"url": "data:video/<fmt>;base64,..."}}` 下发，模型卡对内嵌 base64 视频（而非公网 URL/oss://）的实际接受度、大小上限需真机核对；载荷上限客户端侧现为 base64 40 MiB（原始约 30 MiB，`generation.MaxCaptionVideoRaw`）；
+5. **i2v 首帧抽取**：v1 由 workflow 内 VHS_LoadVideo 在服务端抽帧（纯 Go 抽帧不可行且部署禁 ffmpeg CLI 的取舍，见票-resolution）——真机核对 LoadVideo 节点在 manager 触发的 i2v 工作流中取到的帧是否为预期首帧。
 
 ## GPU 互斥与失败语义（#62/#64，ADR-0010 域化）
 

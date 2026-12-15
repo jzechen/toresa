@@ -198,10 +198,10 @@ func TestCaptionInputValidation(t *testing.T) {
 		AudioData: []byte("audio"),
 		Prompt:    "p",
 	})
-	require.ErrorContains(t, err, "either ImageURL or AudioData")
+	require.ErrorContains(t, err, "either ImageURL, AudioData or VideoData")
 
 	_, err = client.Caption(context.Background(), &generation.CaptionRequest{Prompt: "p"})
-	require.ErrorContains(t, err, "requires ImageURL or AudioData")
+	require.ErrorContains(t, err, "requires ImageURL, AudioData or VideoData")
 
 	require.Empty(t, fake.captionBodies(), "被拒绝的请求不应到达 provider")
 }

@@ -258,12 +258,19 @@ export default function PublishedGridPage() {
               onClick={() => setSelected(a)}
               title={a.caption || a.prompt}
             >
-              <img
-                src={assetFileURL(a.assetID)}
-                alt={a.caption || a.prompt}
-                loading="lazy"
-                className="block aspect-square w-full bg-muted object-cover"
-              />
+              {a.mediaType === 'video' ? (
+                <video
+                  src={assetFileURL(a.assetID)}
+                  className="block aspect-square w-full bg-muted object-cover"
+                />
+              ) : (
+                <img
+                  src={assetFileURL(a.assetID)}
+                  alt={a.caption || a.prompt}
+                  loading="lazy"
+                  className="block aspect-square w-full bg-muted object-cover"
+                />
+              )}
               <div className="flex w-full items-center justify-between px-2 py-1">
                 <span className="text-xs text-muted-foreground">{a.license.toUpperCase()}</span>
                 {typeof a.score === 'number' && (
@@ -361,11 +368,19 @@ function AssetDetail({ asset, onClose }: { asset: PublishedAsset; onClose: () =>
               {t('common.close')}
             </Button>
           </div>
-          <img
-            className="max-h-[420px] w-full max-w-full rounded-md bg-muted object-contain"
-            src={assetFileURL(asset.assetID)}
-            alt={asset.caption || asset.prompt}
-          />
+          {asset.mediaType === 'video' ? (
+            <video
+              className="max-h-[420px] w-full max-w-full rounded-md bg-muted object-contain"
+              controls
+              src={assetFileURL(asset.assetID)}
+            />
+          ) : (
+            <img
+              className="max-h-[420px] w-full max-w-full rounded-md bg-muted object-contain"
+              src={assetFileURL(asset.assetID)}
+              alt={asset.caption || asset.prompt}
+            />
+          )}
           <dl className="text-sm">
             {asset.caption && (
               <>

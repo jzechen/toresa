@@ -795,7 +795,7 @@ func TestAgentSecondCollectRefused(t *testing.T) {
 
 // ---- A-T8：工具集恒为 6 个业务工具，管理端能力不进工具集 ----
 
-func TestAgentToolsetExactlySixBusinessTools(t *testing.T) {
+func TestAgentToolsetExactlySevenBusinessTools(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	llm := newToolLLM(t, func(seq int, req toolLLMRequest) toolLLMStep {
@@ -809,7 +809,7 @@ func TestAgentToolsetExactlySixBusinessTools(t *testing.T) {
 
 	require.Equal(t, []string{
 		"create_collect_task", "trigger_refinement", "trigger_audio_refinement",
-		"list_sources", "browse_assets", "get_material_detail",
+		"trigger_video_refinement", "list_sources", "browse_assets", "get_material_detail",
 	}, llm.toolNamesOf(0))
 
 	// 管理端能力不进工具集（终审/settings/review-queue/下载）

@@ -113,6 +113,12 @@ function ReviewCard({
             controls
             src={assetFileURL(item.assetID)}
           />
+        ) : item.mediaType === 'video' ? (
+          <video
+            className="max-h-[260px] w-full rounded bg-muted object-contain"
+            controls
+            src={assetFileURL(item.assetID)}
+          />
         ) : (
           <img
             className="h-[260px] w-full rounded bg-muted object-contain"
