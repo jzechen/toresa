@@ -18,6 +18,7 @@ import (
 
 	"github.com/jzechen/toresa/pkg/manager/dto"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
+	"github.com/jzechen/toresa/pkg/manager/storage"
 	"github.com/jzechen/toresa/pkg/manager/utils/errcode"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -104,9 +105,10 @@ func (h *Handler) ListSourceMaterials(ctx context.Context, req *dto.ListSourceMa
 	return rsp, nil
 }
 
-// GetSourceMaterialFile 读取源素材文件（缩略图优先，无缩略图回退原图）：
-// 文件在源站，服务端按已落库的 URL 拉取后转发。URL 只取自库内记录，
-// 不接受外部传入地址。
+// GetSourceMaterialFile 读取源素材文件：音频采集素材（#63）与自有素材（#79）
+// 已落本地对象存储，按 storage_key 从 MinIO 取流；图像采集素材维持实时代理
+// （缩略图优先，无缩略图回退原图）——文件在源站，服务端按已落库的 URL 拉取后
+// 转发。URL 只取自库内记录，不接受外部传入地址。
 func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceFileRsp, error) {
 	var sm mdb.SourceMaterial
 	err := h.source.FindOne(ctx, bson.D{{Key: "_id", Value: req.SourceID}}).Decode(&sm)
@@ -115,6 +117,12 @@ func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceM
 	}
 	if err != nil {
 		return nil, fmt.Errorf("find source material failed with %w", err)
+	}
+
+	// 已落本地对象存储（ADR-0004）：音频采集（#63）与自有素材（#79）直接取
+	// 对象流，不走源站代理；未配置对象存储属服务端故障，5xx（评审规则 2）
+	if sm.StorageKey != "" {
+		return h.getStoredSourceFile(ctx, &sm)
 	}
 
 	url := sm.Thumbnail
@@ -158,6 +166,28 @@ func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceM
 	contentType := resp.Header.Get("Content-Type")
 	if contentType == "" || contentType == "application/octet-stream" {
 		contentType = http.DetectContentType(data)
+	}
+	return &dto.SourceFileRsp{Data: data, ContentType: contentType}, nil
+}
+
+// getStoredSourceFile 读取已落本地对象存储的源素材文件：音频采集素材（#63，
+// 按 filetype 容器格式推导 Content-Type）与自有素材（#79，file_type 已落库）。
+// 对象缺失按 404 处理（存储被清理属于数据缺失，非服务端故障）。
+func (h *Handler) getStoredSourceFile(ctx context.Context, sm *mdb.SourceMaterial) (*dto.SourceFileRsp, error) {
+	if h.store == nil {
+		return nil, errcode.ServerErr // 未配置对象存储属服务端故障（评审规则 2）
+	}
+	data, err := h.store.Get(ctx, sm.StorageKey)
+	if err != nil {
+		if storage.IsNoSuchKey(err) {
+			return nil, errcode.NotFound // 对象缺失属数据缺失，非服务端故障
+		}
+		return nil, fmt.Errorf("read stored source file failed with %w", err)
+	}
+	// 自有素材（#79）直接落 file_type；采集音频（#63）按 filetype 容器推导
+	contentType := sm.FileType
+	if contentType == "" {
+		contentType = audioContentType(sm.Filetype)
 	}
 	return &dto.SourceFileRsp{Data: data, ContentType: contentType}, nil
 }

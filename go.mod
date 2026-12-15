@@ -3,9 +3,11 @@ module github.com/jzechen/toresa
 go 1.27.0
 
 require (
+	github.com/alexgorbatchev/gochromaprint v1.6.1-0.20261204215800-3712c052cb30
 	github.com/corona10/goimagehash v1.1.0
 	github.com/gin-gonic/gin v1.9.1
 	github.com/golang-jwt/jwt/v5 v5.4.0
+	github.com/google/uuid v1.6.0
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/nicksnyder/go-i18n/v2 v2.4.1
 	github.com/openai/openai-go/v4 v4.7.0
@@ -72,7 +74,6 @@ require (
 	github.com/golang/snappy v0.0.4 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/google/gofuzz v1.2.0 // indirect
-	github.com/google/uuid v1.6.0 // indirect
 	github.com/hashicorp/hcl v1.0.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/josharian/intern v1.0.0 // indirect

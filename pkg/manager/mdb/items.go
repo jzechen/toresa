@@ -2,6 +2,14 @@ package mdb
 
 import "time"
 
+// 自有素材（Own Upload，#61/#79）：内置虚拟来源，不经来源站点、由用户
+// 直接上传进平台。来源（creator）记上传人，许可证记自有（own），
+// 地址为平台内部存储（minio:// URI），不依赖外部 URL。
+const (
+	SourceOwnUpload = "own-upload" // 内置虚拟来源标识（SourceMaterial.source）
+	LicenseOwn      = "own"        // 自有许可证（SourceMaterial.license）
+)
+
 // 源素材状态（状态机：已采集 → 改造中 → 待审 → 上架/淘汰；
 // 改造失败停留"改造中"并记录错误，可重试）
 const (
@@ -16,6 +24,16 @@ const (
 	RefineTaskRunning   = "running"   // 执行中
 	RefineTaskSucceeded = "succeeded" // 全部源素材处理完成且无失败
 	RefineTaskFailed    = "failed"    // 存在失败，错误已记录
+)
+
+// 改造任务素材类型（一任务一类型，#61）与改造方式。
+// 历史任务（字段落库前创建）缺省视为 image + regeneration。
+const (
+	MediaTypeImage = "image" // 图像（现网流水线）
+	MediaTypeAudio = "audio" // 音频（音乐/音效/TTS，#61）
+
+	ModeRegeneration = "regeneration" // 再生成：源素材 → caption → 文生
+	ModeTransform    = "transform"    // 变换：源素材为底 remix/repaint（音频 a2a，#61）
 )
 
 // 采集任务状态（失败停留 failed 并记录错误，可重试）
@@ -63,15 +81,21 @@ const (
 // SourceMaterial 源素材：从开放许可聚合 API（Openverse）采集的原始素材元数据。
 // 来源 URL 全局唯一约束保证重复采集不产生重复源素材；
 // license/attribution/creator 字段满足 CC 署名义务。
+// 音频源素材（#63）：采集时即下载文件入 MinIO（duration/filetype 为音频元数据，
+// storage_key 指向 sources/… 对象）；图像链路维持实时代理，storage_key 为空。
+// 自有素材（#79）：业务端上传，License/Source 标记 own，storage_key/file_type
+// 指向本地对象（ADR-0004）。
 type SourceMaterial struct {
 	Id_               string    `bson:"_id"`        // Openverse 素材标识
-	MediaType         string    `bson:"media_type"` // 素材类型：image（音频/视频/3D 预留）
+	MediaType         string    `bson:"media_type"` // 素材类型：image/audio（#61）
 	TaskID            string    `bson:"task_id"`    // 采集自哪个任务
 	Keyword           string    `bson:"keyword"`    // 采集关键词
 	Title             string    `bson:"title"`
-	SourceURL         string    `bson:"source_url"`          // 原图 URL（源站 CDN），唯一
-	Thumbnail         string    `bson:"thumbnail"`           // 缩略图 URL（源站/聚合 API 提供，可空）
-	ForeignLandingURL string    `bson:"foreign_landing_url"` // 源站落地页，署名指向
+	SourceURL         string    `bson:"source_url"`            // 原图/音频 URL（源站 CDN），唯一
+	Thumbnail         string    `bson:"thumbnail"`             // 缩略图 URL（源站/聚合 API 提供，可空）
+	StorageKey        string    `bson:"storage_key,omitempty"` // 本地存储对象 key（ADR-0004）：音频采集（#63）与自有素材（#79）文件在 MinIO 的对象 key；图像采集为空
+	FileType          string    `bson:"file_type,omitempty"`   // 本地存储对象 Content-Type（取流回传用，#79）；采集音频为空（按 Filetype 推导）
+	ForeignLandingURL string    `bson:"foreign_landing_url"`   // 源站落地页，署名指向
 	License           string    `bson:"license"`
 	LicenseVersion    string    `bson:"license_version"`
 	LicenseURL        string    `bson:"license_url"`
@@ -82,6 +106,8 @@ type SourceMaterial struct {
 	Source            string    `bson:"source"`
 	Width             int32     `bson:"width"`
 	Height            int32     `bson:"height"`
+	Duration          int32     `bson:"duration"`     // 音频时长（毫秒，#63）；图像恒为 0
+	Filetype          string    `bson:"filetype"`     // 音频容器格式（mp3/ogg/wav…，#63）
 	Caption           string    `bson:"caption"`      // 特征描述：改造阶段生成（ADR-0003）
 	RefineError       string    `bson:"refine_error"` // 最近一次改造失败的错误，成功后清空
 	Status            string    `bson:"status"`
@@ -93,6 +119,8 @@ type SourceMaterial struct {
 // 失败的源素材停留"改造中"并记录错误，可再次触发重试。
 type RefineTask struct {
 	Id_             string    `bson:"_id"`
+	MediaType       string    `bson:"media_type"`       // 素材类型：image/audio，一任务一类型（#61）
+	Mode            string    `bson:"mode"`             // 改造方式：regeneration/transform
 	CaptionProfile  string    `bson:"caption_profile"`  // 视觉理解 profile 名
 	GenerateProfile string    `bson:"generate_profile"` // 图片生成 profile 名
 	VariantCount    int32     `bson:"variant_count"`    // 每条源素材的变体数（4~8）
@@ -124,6 +152,7 @@ type Asset struct {
 	Seed         int64     `bson:"seed"`                    // 随机种子，可追溯可复现
 	Score        float64   `bson:"score"`                   // 初筛美学分（未启用初筛时为 0）
 	Phash        int64     `bson:"phash"`                   // 感知指纹（64 位 pHash，位型保存在 int64 中）
+	Afp          int64     `bson:"afp"`                     // 音频指纹（#84，chromaprint 64 位规约，位型保存在 int64 中，0 表示无指纹）
 	RejectReason string    `bson:"reject_reason,omitempty"` // 淘汰原因（未淘汰为空）
 	CreatedAt    time.Time `bson:"created_at"`
 }
@@ -132,6 +161,7 @@ type Asset struct {
 type CollectTask struct {
 	Id_        string    `bson:"_id"`
 	Type       string    `bson:"type"`
+	MediaType  string    `bson:"media_type"` // 素材类型：image（历史任务缺省）/audio（#63）
 	Keyword    string    `bson:"keyword"`
 	Pages      int32     `bson:"pages"`
 	Licenses   []string  `bson:"licenses"`

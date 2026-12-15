@@ -20,12 +20,22 @@ import (
 const scorePrompt = "请为这张图片的美学质量打分（1 到 10 分，可以是小数），" +
 	"只输出一个数字，不要输出其他内容。"
 
-// ScoreRequest 美学评分请求：待评分变体图片（初筛在变体入库前调用）。
+// audioScorePrompt 音频质量评分指令（#84 音频初筛，云端 omni，与音频
+// caption 同款模型形态）：综合清晰度/完整性/风格契合度，同样只输出数字。
+const audioScorePrompt = "请为这段音频的质量打分（1 到 10 分，可以是小数），" +
+	"综合清晰度、完整性与风格契合度评估，只输出一个数字，不要输出其他内容。"
+
+// ScoreRequest 评分请求（初筛在变体入库前调用）：图像型（ImageData/ImageURL）
+// 与音频型（AudioData，#84）二选一。
 type ScoreRequest struct {
 	// ImageData 待评分图片字节
 	ImageData []byte
 	// ImageURL 待评分图片 URL；与 ImageData 至少提供一个，同时提供时优先 URL
 	ImageURL string
+	// AudioData 待评分音频字节（音频初筛，云端 omni 的 input_audio 形态）
+	AudioData []byte
+	// AudioFormat 音频容器格式（wav/mp3…，随 input_audio 下发）
+	AudioFormat string
 }
 
 // ScoreResponse 美学评分结果。
@@ -41,10 +51,11 @@ type Scorer interface {
 	Score(ctx context.Context, req *ScoreRequest) (*ScoreResponse, error)
 }
 
-// Score 实现 Scorer：以 OpenAI 兼容 chat/completions 携带图片（URL 优先，
-// 否则 data URL 内嵌 base64），从回复中解析出分数。
+// Score 实现 Scorer：以 OpenAI 兼容 chat/completions 携带待评分媒体——
+// 音频型走 input_audio 内容块（#84），图像型走 image_url（URL 优先，否则
+// data URL 内嵌 base64），从回复中解析出分数。
 func (c *Client) Score(ctx context.Context, req *ScoreRequest) (*ScoreResponse, error) {
-	imageRef, err := imageReference(req)
+	prompt, mediaBlock, err := c.scoreContent(req)
 	if err != nil {
 		return nil, err
 	}
@@ -52,11 +63,8 @@ func (c *Client) Score(ctx context.Context, req *ScoreRequest) (*ScoreResponse, 
 	body := chatRequest{
 		Model: c.profile.Model,
 		Messages: []chatMessage{{
-			Role: "user",
-			Content: []map[string]interface{}{
-				{"type": "text", "text": scorePrompt},
-				{"type": "image_url", "image_url": map[string]string{"url": imageRef}},
-			},
+			Role:    "user",
+			Content: []map[string]interface{}{{"type": "text", "text": prompt}, mediaBlock},
 		}},
 	}
 
@@ -77,6 +85,27 @@ func (c *Client) Score(ctx context.Context, req *ScoreRequest) (*ScoreResponse, 
 		return nil, fmt.Errorf("parse score from %q failed with %w", rsp.Choices[0].Message.Content, err)
 	}
 	return &ScoreResponse{Score: score}, nil
+}
+
+// scoreContent 按评分请求的媒体形态构造指令与媒体内容块：
+// 音频型 text + input_audio，图像型 text + image_url；两者互斥。
+func (c *Client) scoreContent(req *ScoreRequest) (string, map[string]interface{}, error) {
+	switch {
+	case len(req.AudioData) > 0 && (len(req.ImageData) > 0 || req.ImageURL != ""):
+		return "", nil, fmt.Errorf("score request accepts either AudioData or image input, not both")
+	case len(req.AudioData) > 0:
+		audio, err := audioContentBlock(req.AudioData, req.AudioFormat)
+		if err != nil {
+			return "", nil, err
+		}
+		return audioScorePrompt, audio, nil
+	default:
+		imageRef, err := imageReference(req)
+		if err != nil {
+			return "", nil, err
+		}
+		return scorePrompt, map[string]interface{}{"type": "image_url", "image_url": map[string]string{"url": imageRef}}, nil
+	}
 }
 
 // imageReference 解析评分输入：URL 优先，否则图片字节编码为 data URL。

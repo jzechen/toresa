@@ -30,16 +30,26 @@ import (
 const reviewQueueTestSecret = "review-queue-test-secret"
 
 // newAdminRefineTestEngine 在缝隙 A 装配（Mongo + fakeOpenverse + fakeGeneration +
-// MinIO）之上补管理端配置并初始化 JWT 中间件，供终审队列（JWT 端点）测试使用。
-func newAdminRefineTestEngine(t *testing.T, fakeOV *fakeOpenverse, fakeGen *fakeGeneration, storageCfg config.StorageConfig) (http.Handler, mdb.Interface) {
+// fakeACEStep + MinIO）之上补管理端配置并初始化 JWT 中间件，供终审队列（JWT
+// 端点）测试使用。需向 ace-step 假服务注入故障时（服务不可用等场景），由调用方
+// 传入自有 fakeACEStep（可变参数省略时引擎自建一个）。
+func newAdminRefineTestEngine(t *testing.T, fakeOV *fakeOpenverse, fakeGen *fakeGeneration, storageCfg config.StorageConfig, fakes ...*fakeACEStep) (http.Handler, mdb.Interface) {
 	t.Helper()
 	middleware.InitJWT([]byte(reviewQueueTestSecret))
+	var ace *fakeACEStep
+	if len(fakes) > 0 && fakes[0] != nil {
+		ace = fakes[0]
+	} else {
+		ace = newFakeACEStep(t)
+	}
 	mgo := startMongo(t)
 	cfg := newTestConfig(fakeOV.baseURL())
 	cfg.Generation = config.GenerationConfig{
 		Profiles: []config.ProviderProfile{
 			{Name: "vlm-caption", Type: "caption", BaseURL: fakeGen.server.URL, APIKey: "sk-cap", Model: "qwen-vl"},
+			{Name: "omni-caption", Type: "audio-caption", BaseURL: fakeGen.server.URL, APIKey: "sk-omni", Model: "qwen3.8-omni-flash"},
 			{Name: "image-gen", Type: "generate", BaseURL: fakeGen.server.URL, APIKey: "sk-gen", Model: "wanx-v1"},
+			{Name: "ace-step-local", Type: "generate", BaseURL: ace.server.URL, Model: "ACE-Step-v1-3.5B", Adapter: "ace-step"},
 		},
 	}
 	cfg.Storage = storageCfg

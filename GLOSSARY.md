@@ -83,6 +83,10 @@ _Avoid_: 审核、在线
 用于识别内容雷同素材的哈希，是去重的依据。
 _Avoid_: MD5、校验和
 
+**音频指纹（Audio Fingerprint）**:
+音频内容的 chromaprint 指纹（上游算法产出子指纹序列，规约为定长 64bit），
+与感知指纹同构：比较汉明距离判雷同。_Avoid_: 声纹（语音身份特征，另一回事）
+
 ### toresa-shop
 
 **Shop 前端（Shop Web）**:

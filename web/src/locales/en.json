@@ -234,6 +234,7 @@
     "maxRefineSources": "Refinement batch limit",
     "maxRefineSourcesHint": "Max materials refined per round (spec §8: default 20)",
     "profileTypeCaption": "Vision caption (caption)",
+    "profileTypeAudioCaption": "Audio caption (audio-caption)",
     "profileTypeGenerate": "Image generation (generate)",
     "profileTypeScore": "Aesthetic scoring (score)"
   },
