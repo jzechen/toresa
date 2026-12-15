@@ -4,6 +4,15 @@
 > 拓扑：**manager、MongoDB、MinIO 跑 Podman 容器**（开机自启）；**ComfyUI（生图）、ACE-Step（音乐/音效）、GPT-SoVITS（TTS）原生 Windows 跑 GPU**（手动拉起）。
 > 方案依据：地图 [本地模型替代 toresa 生成链路](https://github.com/jzechen/toresa/issues/58) 与设计票 #62；选型依据 #59/#60。
 
+## 0. 从零到跑通路线图
+
+1. **装 Podman 与环境**（§5 前置）：`docs/development.md` Windows + Podman 节。
+2. **拉起容器栈**（§5）：clone 仓库 → 建 `config.local.yaml`（可先空文件）→ `container-up.bat` → `/healthz` 探活通过。
+3. **装推理服务**（§6）：GPT-SoVITS 整合包（常驻）→ ComfyUI 便携包 + 模型权重 → ACE-Step（与 ComfyUI 换班，可后装）。
+4. **配置 Profile 与管理员**（§7）：`config.local.yaml` 补 apiKey/admin 引导 → 管理端登录 → PUT settings 配置 4 个 profile。
+5. **端到端验收**（§8）：生图链路（采集→改造→初筛→待审）+ 音频链路（t2a/a2a/TTS）+ 吞吐实测记录。
+6. 回填实测数字到本文档与选型研究文档（#66 定稿收尾）。
+
 ## 1. 端口总表
 
 | 服务 | 地址 | 形态 | 探活 |
@@ -65,11 +74,39 @@ docker compose up -d --build   # mongo + MinIO + manager（manager 首次启动 
 - **manager 镜像**：仓库根 `Containerfile`（golang:1.27-alpine 构建 → alpine 运行，`CGO_ENABLED=0` 静态二进制）；仓库根 `.dockerignore` 已把 `*.local.yaml` 排除在构建上下文外，凭据不会进镜像。
 - **healthcheck**：compose 引用 `GET /healthz`（无 JWT、不探测依赖，进程存活即 ok）；管理页可看健康状态 `docker compose ps`。
 
-## 6. 推理服务安装要点
+## 6. 推理服务安装（从零）
 
-- **ComfyUI**：便携包 `ComfyUI_windows_portable_nvidia.7z`（固定 v0.48.x），解压即用；**不加任何 CLI flags**（默认 DynamicVRAM + async-offload 即最优），只在显存仍爆时加 `--lowvram` / `--vram-headroom 1.5`；安装目录避免中文与空格。详细坑清单见研究文档 `docs/integrations/local-image-gen.md`（research/local-image-gen 分支）。
-- **ACE-Step**：官方 Gradio 服务，启动带 `--cpu_offload true --overlapped_decode true`；Windows 需 cu126 PyTorch + `triton-windows`。
-- **GPT-SoVITS**：官方 Windows 一键整合包，跑 `api_v2.py`（HTTP + 流式）。
+统一约束：安装目录**避免中文与空格**（如 `D:\ai\`）；NVIDIA 驱动装最新 Studio/GameReady 均可；三服务都只听 127.0.0.1。
+
+### 6.1 GPT-SoVITS（TTS，唯一常驻，先装）
+
+1. 下载官方 **Windows 一键整合包**（7z，v2Pro/v5 系列，[Releases 页](https://github.com/RVC-Boss/GPT-SoVITS/releases)），7-Zip 解压到 `D:\ai\GPT-SoVITS`。
+2. 拉起：`scripts/windows/start-gpt-sovits.bat`（内部跑 `runtime\python.exe api_v2.py -a 127.0.0.1 -p 9880`，HTTP + 流式）。
+3. 探活：`curl http://127.0.0.1:9880/`。首次调用会按请求参数加载 v2Pro/v5 底模，无独立下载步骤（整合包自带）。
+4. **参考音频目录**：manager 容器写源音频到 bind mount 的 `仓库根\ref-audio\`（compose 已挂到容器 `/ref-audio`），GPT-SoVITS 直接读同一目录——profile 的 `refAudioRemote` 填该目录的 Windows 路径（如 `D:/toresa/ref-audio`），见 §7。
+
+### 6.2 ComfyUI（生图）
+
+1. 下载**便携包** `ComfyUI_windows_portable_nvidia.7z`（[v0.48.x release assets](https://github.com/Comfy-Org/ComfyUI/releases)，约 2GB），7-Zip 解压到 `D:\ai\ComfyUI_windows_portable`。无头 API 场景不用 Desktop 安装器。
+2. 下载模型权重到 `ComfyUI\models\` 对应子目录（FLUX.2-Klein 4B Distilled 首选组合，均出自 Comfy-Org 官方发布）：
+   - `diffusion_models/flux-2-klein-4b.safetensors`（7.75GB）
+   - `text_encoders/qwen_3_4b_fp4_flux2.safetensors`（3.85GB，fp4 文本编码器——8GB 卡第一优先手段）
+   - `vae/flux2-vae.safetensors`
+   - 对照候选：`checkpoints/` 放 `z_image_turbo_int8_convrot.safetensors`（6.2GB，中文字渲染强时切换）
+3. 拉起：`scripts/windows/start-comfyui.bat`（`python_embeded\python.exe main.py --port 8188`）。**不加任何 CLI flags**（默认 DynamicVRAM + async-offload 即最优）；只在显存仍爆时加 `--lowvram` / `--vram-headroom 1.5`；**不要装 GGUF 自定义节点**（原生量化快 2 倍+）。
+4. 探活：`curl http://127.0.0.1:8188/system_stats`。
+
+### 6.3 ACE-Step（音乐/音效，与 ComfyUI 换班）
+
+1. `git clone https://github.com/ACE-Step/ACE-Step` 到 `D:\ai\ACE-Step`，建 Python 3.10+ venv。
+2. 装依赖：`pip install torch --index-url https://download.pytorch.org/whl/cu126`，再 `pip install -r requirements.txt`，最后 `pip install triton-windows`。
+3. 首次启动自动从 HuggingFace 下载 v1-3.5B 权重（国内网络可设 `HF_ENDPOINT=https://hf-mirror.com`）。
+4. 拉起：`scripts/windows/start-ace-step.bat`（`python app.py --port 7865 --cpu_offload true --overlapped_decode true`；入口文件名以所装版本官方 README 为准）。
+5. 探活：`curl http://127.0.0.1:7865/`。**显存换班纪律**：与 ComfyUI 互斥，同时只跑一个（§3）。
+
+### 6.4 各服务要点与坑的完整清单
+
+见两份选型研究文档（分支 `research/local-image-gen` / `research/local-audio-gen`）：ComfyUI 版本策略与节点兼容、ACE-Step 显存优化、GPT-SoVITS RTF 基准等。Adapter 侧调用形状与 profile 字段的权威文档是 `docs/integrations/comfyui-adapter.md` / `ace-step-adapter.md` / `gpt-sovits-adapter.md`（均已入库）。
 
 ## 7. Provider Profile 配置样例
 
@@ -77,15 +114,71 @@ profile 存 MongoDB `settings` 集合，管理端 `GET/PUT /v1/collector/manager
 
 | 名字 | type | adapter | baseURL | model |
 |---|---|---|---|---|
-| `qwen-omni-audio-caption` | caption | （空=OpenAI 兼容主干） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen3.8-omni-flash` |
+| `qwen-vl-caption` | caption | （空=OpenAI 兼容主干） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen3-vl-plus` |
+| `qwen-omni-audio-caption` | audio-caption | （空=OpenAI 兼容主干） | 同上 | `qwen3.8-omni-flash` |
+| `aesthetic` | score | （空） | 同上 | `qwen3-vl-plus` |
 | `comfyui-local` | generate | `comfyui` | `http://host.containers.internal:8188` | FLUX.2-Klein 4B Distilled（workflow 内固定） |
 | `ace-step-local` | generate | `ace-step` | `http://host.containers.internal:7865` | ACE-Step v1-3.5B |
 | `gpt-sovits-local` | generate | `gpt-sovits` | `http://host.containers.internal:9880` | v2Pro/v5（api_v2 参数内指定） |
 
-adapter 取值对应 manager 侧待实现的三个 Adapter（#64/#65/#82/#83）；配了 adapter 名但服务未实现时任务触发即报「未知 adapter」。
+各 Adapter 的专属字段与调用协议见对应 adapter 文档（均已入库）：`comfyui` 必配 `workflow` 模板（占位符注入，样例见 `docs/integrations/comfyui-adapter.md`）；`gpt-sovits` 必配 `refAudioDir`（固定 `/ref-audio`，compose 已挂）+ `refAudioRemote`（宿主目录 Windows 路径，§6.1）；`ace-step` 无专属字段。配了 adapter 名但服务未拉起时任务触发即连接失败（§4 恢复语义）。
 
-## 8. 与验收的关系
+## 8. 端到端验收（#66 runbook）
 
-本文档为初版（#62）；端到端验收与部署文档定稿在 [#66](https://github.com/jzechen/toresa/issues/66) 收尾。
+验收目标：真实源素材（图片 + 音频各一）经本地模型走完 **采集→改造→初筛→待审** 全链路，记录吞吐实测。以下 base 地址 `MG=http://127.0.0.1:9302`；素材域端点匿名，管理端先登录取 JWT。
 
-运维基线（#85）已在 macOS Colima（Docker 环境）实测通过：manager 容器内完整构建拉起（低内存宿主需 `-p 1` + `GOGC=30`，见 Containerfile 注释）、`/healthz` 返回 200、compose healthcheck 置 healthy、容器内经服务名连通 mongo/MinIO、经 `host.docker.internal`（Podman 即 `host.containers.internal`，文档与 profile 样例统一用后者）访问宿主机服务。**Windows + Podman 真机复验与开机自启实测归 #66 定稿。**
+### 8.1 管理员与 Profile 配置
+
+```bash
+MG=http://127.0.0.1:9302
+# 1) admin 引导：config.local.yaml 的 admin.password 首启时落库（之后以库内为准）
+# 2) 登录取 JWT
+curl -s -X POST $MG/v1/collector/manager/admin/auth/login \
+  -H 'Content-Type: application/json' -d '{"username":"admin","password":"<密码>"}'
+# 3) PUT settings/generation 配 §7 的 6 个 profile（comfyui-local 的 workflow 模板
+#    从 docs/integrations/comfyui-adapter.md 样例整段粘贴；GET 可先看当前值）
+```
+
+### 8.2 生图链路（采集 → comfyui-local → 初筛 → 待审）
+
+```bash
+# 1) 采集 1 页真实图片（Openverse，keyword 按业务定）
+curl -s -X POST $MG/v1/collector/manager/material/collections \
+  -H 'Content-Type: application/json' \
+  -d '{"keyword":"textile pattern","mediaType":"image","pages":1}'
+# 2) 轮询至 succeeded，取入库 sourceID（命中入库数 > 0）
+curl -s $MG/v1/collector/manager/material/collections/<taskID>
+# 3) 触发本地生图改造（comfyui-local 需 ComfyUI 已拉起；variantCount 4）
+curl -s -X POST $MG/v1/collector/manager/material/refinements \
+  -H 'Content-Type: application/json' \
+  -d '{"sourceIDs":["<sourceID>"],"mediaType":"image","mode":"regeneration","variantCount":4,"captionProfile":"qwen-vl-caption","generateProfile":"comfyui-local"}'
+# 4) 轮询至终态，记录 done/succeeded/failed 与起止时间
+curl -s $MG/v1/collector/manager/material/refinements/<taskID>
+# 5) 待审确认（需 JWT）：变体在 review-queue 中可见
+curl -s -H "Authorization: Bearer <JWT>" \
+  "$MG/v1/collector/manager/material/review-queue?sourceID=<sourceID>"
+```
+
+### 8.3 音频链路
+
+**t2a 再生成 + a2a 变换（ACE-Step）**：采集 audio 源素材（同 §8.2，`mediaType":"audio"`）→ 触发 `mediaType":"audio","mode":"regeneration","generateProfile":"ace-step-local"`（t2a）与 `"mode":"transform"`（a2a remix，caption 照跑驱动变换方向）→ 轮询 → review-queue 确认变体可试听（`GET /sources/{id}/file` 返回 audio 流）。**未拉 ACE-Step 时触发即失败**（§4），属预期行为。
+
+**TTS 语音克隆（GPT-SoVITS）**：源语音走业务端上传（`POST /material/sources/upload`，multipart 字段 `file`，wav/mp3 ≤50MiB，license 自动记 own）→ 触发 `"mediaType":"audio","mode":"regeneration","generateProfile":"gpt-sovits-local"` → 变体 = 同源语音 × 同转写文本 × N 次克隆推理 → review-queue 试听。前提：`ref-audio/` 目录经 compose 挂载、`refAudioRemote` 指向宿主真实路径。
+
+### 8.4 吞吐实测记录（对照「接受慢跑」预期）
+
+| 项目 | 预期（选型估算） | 实测 | 记录 |
+|---|---|---|---|
+| FLUX.2-Klein 4 步单图 @8GB | 6~30s | 待实测 | #66 |
+| 单批 160 图（20 源 × 8 变体） | 20~80 分钟 | 待实测 | #66 |
+| ACE-Step t2a 单条（≤60s 音频） | 未估 | 待实测 | #66 |
+| a2a remix 单条 | 未估 | 待实测 | #66 |
+| GPT-SoVITS 克隆单条 | 未估 | 待实测 | #66 |
+
+实测数字回填本表与两份选型研究文档的「置信度说明」节；若生图单图 >60s 硬约束超标，触发调度排队改造票（地图雾区「调度排队改造」）。
+
+## 9. 与验收的关系
+
+本文档随 [#66](https://github.com/jzechen/toresa/issues/66) 定稿：§0 路线图、§6 从零安装、§8 端到端 runbook 为本次新增；§8.4 吞吐表待 Windows 真机实测后回填。
+
+运维基线（#85）已在 macOS Colima（Docker 环境）实测通过：manager 容器内完整构建拉起（低内存宿主需 `-p 1` + `GOGC=30`，见 Containerfile 注释）、`/healthz` 返回 200、compose healthcheck 置 healthy、容器内经服务名连通 mongo/MinIO、经 `host.docker.internal`（Podman 即 `host.containers.internal`，文档与 profile 样例统一用后者）访问宿主机服务。**Windows + Podman 真机复验与开机自启实测按 §0 路线图第 5 步执行，结果记录在 #66。**
