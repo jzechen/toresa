@@ -38,6 +38,9 @@ type Handler struct {
 	refine *mongo.Collection // 改造任务集合
 	asset  *mongo.Collection // 素材（变体）集合
 	expo   *mongo.Collection // 导出包集合
+	// localGPU 本地 GPU 池（容量 1，#62/#64）：本地推理 Adapter（comfyui 等）
+	// 的改造任务独占同机单卡，任务级串行换班；云端 Adapter 不经此信号量
+	localGPU chan struct{}
 }
 
 // NewMaterialHandler 构造素材域服务，集合与索引在构造期初始化
@@ -80,12 +83,13 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 			ClientSecret:    cfg.Openverse.ClientSecret,
 			RequestInterval: cfg.Openverse.RequestInterval,
 		}),
-		store:  store,
-		source: source,
-		task:   task,
-		refine: refine,
-		asset:  asset,
-		expo:   expo,
+		store:    store,
+		source:   source,
+		task:     task,
+		refine:   refine,
+		asset:    asset,
+		expo:     expo,
+		localGPU: make(chan struct{}, 1),
 	}
 	h.ensureIndexes()
 	return h
@@ -160,11 +164,21 @@ func (h *Handler) ensureIndexes() {
 }
 
 // CreateCollectTask 创建采集任务并异步触发执行。
+// audio 任务要求对象存储已配置（采集时即下载入 MinIO，#61/#63），缺配置在创建期拒绝。
 func (h *Handler) CreateCollectTask(ctx context.Context, req *dto.CreateCollectTaskReq) (*dto.CreateCollectTaskRsp, error) {
+	mediaType := req.MediaType
+	if mediaType == "" {
+		mediaType = mdb.MediaTypeImage // 历史行为：缺省图像，实时代理不落盘
+	}
+	if mediaType == mdb.MediaTypeAudio && h.store == nil {
+		return nil, errcode.InvalidArgument
+	}
+
 	now := time.Now()
 	task := mdb.CollectTask{
 		Id_:       primitive.NewObjectID().Hex(),
 		Type:      mdb.CollectTaskTypeOpenverse,
+		MediaType: mediaType,
 		Keyword:   req.Keyword,
 		Pages:     int32(req.Pages),
 		Licenses:  req.Licenses,
@@ -179,7 +193,7 @@ func (h *Handler) CreateCollectTask(ctx context.Context, req *dto.CreateCollectT
 	// 异步执行：任务进度通过 GetCollectTask 轮询
 	go h.run(task)
 
-	klog.V(2).InfoS("collect task created", "taskID", task.Id_, "keyword", task.Keyword, "pages", task.Pages)
+	klog.V(2).InfoS("collect task created", "taskID", task.Id_, "mediaType", task.MediaType, "keyword", task.Keyword, "pages", task.Pages)
 	return &dto.CreateCollectTaskRsp{TaskID: task.Id_}, nil
 }
 
@@ -193,8 +207,13 @@ func (h *Handler) GetCollectTask(ctx context.Context, req *dto.GetCollectTaskReq
 	if err != nil {
 		return nil, fmt.Errorf("find collect task failed with %w", err)
 	}
+	mediaType := task.MediaType
+	if mediaType == "" {
+		mediaType = mdb.MediaTypeImage
+	}
 	return &dto.CollectTaskRsp{
 		TaskID:     task.Id_,
+		MediaType:  mediaType,
 		Status:     task.Status,
 		Keyword:    task.Keyword,
 		Pages:      task.Pages,
@@ -208,6 +227,8 @@ func (h *Handler) GetCollectTask(ctx context.Context, req *dto.GetCollectTaskReq
 
 // run 执行采集任务：逐页串行请求 Openverse（遵循使用条款），逐条入库，
 // 进度实时落库供查询；失败记录错误并停留在 failed 状态（可重试）。
+// 按任务媒体类型分发：image 走 images 端点实时代理，audio 走 audio 端点
+// 采集即下载（#61/#63 的差异点）。
 func (h *Handler) run(task mdb.CollectTask) {
 	ctx := context.Background() // 不随创建任务的请求结束而取消
 
@@ -217,24 +238,25 @@ func (h *Handler) run(task mdb.CollectTask) {
 	}
 
 	licenses := strings.Join(task.Licenses, ",")
-	found, saved := int32(0), int32(0)
-	for page := int32(1); page <= task.Pages; page++ {
-		rsp, err := h.client.SearchImages(ctx, task.Keyword, licenses, int(page), h.conf.Openverse.PageSize)
-		if err != nil {
-			h.fail(task.Id_, fmt.Errorf("search openverse images (page %d): %w", page, err))
+	if task.MediaType == mdb.MediaTypeAudio {
+		// 音频采集把文件下载入 MinIO（#63）；桶在任务级确保一次
+		if err := h.store.EnsureBucket(ctx); err != nil {
+			h.fail(task.Id_, fmt.Errorf("ensure bucket: %w", err))
 			return
 		}
-
-		for _, item := range rsp.Results {
-			isNew, err := h.saveSourceMaterial(ctx, task, item)
-			if err != nil {
-				h.fail(task.Id_, fmt.Errorf("save source material %s: %w", item.ID, err))
-				return
-			}
-			found++
-			if isNew {
-				saved++
-			}
+	}
+	found, saved := int32(0), int32(0)
+	for page := int32(1); page <= task.Pages; page++ {
+		var err error
+		switch task.MediaType {
+		case mdb.MediaTypeAudio:
+			found, saved, err = h.collectAudioPage(ctx, task, page, licenses, found, saved)
+		default:
+			found, saved, err = h.collectImagePage(ctx, task, page, licenses, found, saved)
+		}
+		if err != nil {
+			h.fail(task.Id_, err)
+			return
 		}
 
 		// 每页完成即更新进度，查询端可见
@@ -247,6 +269,25 @@ func (h *Handler) run(task mdb.CollectTask) {
 		klog.ErrorS(err, "mark collect task succeeded failed", "taskID", task.Id_)
 	}
 	klog.V(2).InfoS("collect task succeeded", "taskID", task.Id_, "found", found, "saved", saved)
+}
+
+// collectImagePage 采集一页图像结果并逐条入库；返回累计 found/saved。
+func (h *Handler) collectImagePage(ctx context.Context, task mdb.CollectTask, page int32, licenses string, found, saved int32) (int32, int32, error) {
+	rsp, err := h.client.SearchImages(ctx, task.Keyword, licenses, int(page), h.conf.Openverse.PageSize)
+	if err != nil {
+		return found, saved, fmt.Errorf("search openverse images (page %d): %w", page, err)
+	}
+	for _, item := range rsp.Results {
+		isNew, err := h.saveSourceMaterial(ctx, task, item)
+		if err != nil {
+			return found, saved, fmt.Errorf("save source material %s: %w", item.ID, err)
+		}
+		found++
+		if isNew {
+			saved++
+		}
+	}
+	return found, saved, nil
 }
 
 // saveSourceMaterial 落库一条源素材；来源 URL 唯一约束冲突视为重复，跳过不报错。

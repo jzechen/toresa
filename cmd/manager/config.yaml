@@ -66,18 +66,81 @@ generation:
       model: "z-image-turbo"      # ADR-0007：实测量优且无水印；百炼生图无 /images/generations
                                   # 端点，走 dashscope 原生 multimodal-generation 协议
       adapter: "dashscope-image"  # 百炼生图原生协议 Adapter（ADR-0002/ADR-0007）
+    # 本地生图（#64，选型依据 #59）：ComfyUI 便携包跑 Windows 原生 127.0.0.1:8188，
+    # manager 容器内经 host.containers.internal 访问宿主机。workflow 为 ComfyUI
+    # API 格式模板，占位符 ${prompt}/${model}/${seed}/${width}/${height} 由
+    # Adapter 注入；完整样例与坑清单见 docs/integrations/comfyui-adapter.md。
+    # 配置此 profile 时与 ACE-Step 显存互斥换班（同机单卡，任务级串行由 manager 强制）
+    # - name: "comfyui-local"
+    #   type: "generate"
+    #   baseURL: "http://host.containers.internal:8188"
+    #   model: "flux2_klein_4b_fp8.safetensors"   # 仅入库存档用；实际模型由 workflow 固定
+    #   adapter: "comfyui"
+    #   workflow: '{"4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "${model}"}}, "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "${prompt}", "clip": ["4", 1]}}, "5": {"class_type": "EmptyLatentImage", "inputs": {"width": "${width}", "height": "${height}", "batch_size": 1}}, "3": {"class_type": "KSampler", "inputs": {"seed": "${seed}", "steps": 4, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1, "model": ["4", 0], "positive": ["6", 0], "negative": ["6", 0], "latent_image": ["5", 0]}}, "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}}, "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "toresa", "images": ["8", 0]}}}'
+    # 本地音频生成（#81 t2a 再生成 + #82 a2a 变换，选型依据 #60）：ACE-Step
+    # 官方 Gradio 跑 Windows 原生 127.0.0.1:7865（--cpu_offload true
+    # --overlapped_decode true），manager 容器内经 host.containers.internal
+    # 访问宿主机。音频任务走「audio caption（omni）→ ACE-Step」链路，两种
+    # 改造方式（regeneration=t2a 文生 / transform=a2a 源音频为底变换）共用本
+    # profile；与 ComfyUI 显存互斥换班，样例与协议说明见
+    # docs/integrations/ace-step-adapter.md。
+    # - name: "ace-step-local"
+    #   type: "generate"
+    #   baseURL: "http://host.containers.internal:7865"
+    #   model: "ACE-Step-v1-3.5B"   # 仅入库存档用（Asset.model）
+    #   adapter: "ace-step"
+    # 本地语音克隆（#83，选型依据 #60）：GPT-SoVITS 一键包 api_v2 跑 Windows
+    # 原生 127.0.0.1:9880（唯一常驻本地推理服务），manager 容器内经
+    # host.containers.internal 访问宿主机。音频任务走「audio caption 转写
+    # 形态（omni ASR）→ GPT-SoVITS 同转写文本 × N 次克隆推理」链路；
+    # refAudioDir/refAudioRemote 为参考音频共享目录映射（api_v2 的
+    # ref_audio_path 只接受服务端本地文件，须与容器 bind mount 同一宿主目录），
+    # 样例与协议说明见 docs/integrations/gpt-sovits-adapter.md
+    # - name: "gpt-sovits-local"
+    #   type: "generate"
+    #   baseURL: "http://host.containers.internal:9880"
+    #   model: "GPT-SoVITS-v2Pro"   # 仅入库存档用（Asset.model）
+    #   adapter: "gpt-sovits"
+    #   refAudioDir: "/ref-audio"        # manager 容器内导出目录（bind mount 宿主共享目录）
+    #   refAudioRemote: "D:/toresa/ref-audio"  # 同一目录在 GPT-SoVITS 服务端可见的路径
+    # 云端音频 caption（#80，t2a 链路的描述腿）：qwen3.8-omni-flash 兼容模式
+    # 直连，音频按 input_audio（base64 <10MB）下发
+    # - name: "qwen-omni-audio-caption"
+    #   type: "audio-caption"
+    #   baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    #   model: "qwen3.8-omni-flash"
     - name: "aesthetic"
       type: "score"
       baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
       apiKey: ""
       model: "qwen3-vl-plus"
       # adapter: "local-score"   # 本地评分模型（LAION aesthetic predictor 一类）时启用
+    # 音频初筛评分（#84）：云端 omni（与 audio caption 同款模型形态），
+    # 启用 screening.audio 时配置；音频不支持本地 aesthetic Adapter
+    # - name: "audio-score"
+    #   type: "score"
+    #   baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    #   apiKey: ""
+    #   model: "qwen3.8-omni-flash"
   # 初筛：变体进入待审前自动评分与感知指纹判重；profile 为空表示关闭初筛
   screening:
     profile: "aesthetic"        # score 类 profile 名
     aestheticThreshold: 5.0     # 评分低于该值淘汰；0 表示不按分数淘汰（评分仍持久化）
     dedupDistance: 8            # 感知指纹汉明距离 ≤ 该值判为雷同淘汰；0 表示仅完全相同判重
-# 对象存储（MinIO，S3 兼容）：素材文件入桶，MongoDB 只存元数据（ADR-0004）
+    # 音频初筛三件套（#84：本地规则 + 云端打分 + chromaprint 判重）；
+    # profile 为空表示音频初筛整体关闭（与图像链路行为一致）
+    # audio:
+    #   profile: "audio-score"    # score 类 profile 名（云端 omni）
+    #   scoreThreshold: 6.0       # 打分低于该值淘汰；0 表示不按分数淘汰（评分仍持久化）
+    #   minDurationMs: 3000       # 时长下限（毫秒），低于即淘汰；0 表示不设下限
+    #   maxDurationMs: 240000     # 时长上限（毫秒），超出即淘汰；0 表示不设上限（兼兜 omni 载荷上限）
+    #   maxSilenceRatio: 0.6      # 静音样本占比上限，超出即淘汰；0 表示不检测
+    #   maxClipRatio: 0.02        # 削波样本占比上限，超出即淘汰；0 表示不检测
+    #   dedupDistance: 6          # chromaprint 汉明距离 ≤ 该值判为雷同淘汰；0 表示仅完全相同判重
+# 对象存储（MinIO，S3 兼容）：素材文件入桶，MongoDB 只存元数据（ADR-0004）。
+# 注意：自有素材语音上传（#79）单文件上限 50MiB，但音频改造链路（caption/评分）
+# 的载荷能力只有 base64 <10MB 折算的原始字节（约 7.5MiB）——超大音频上传成功
+# 也无法被改造，响应会带 warning 提示，建议控制上传体积
 storage:
   endpoint: "127.0.0.1:9000"
   accessKey: "minioadmin"

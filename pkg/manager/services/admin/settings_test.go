@@ -12,11 +12,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -185,6 +187,87 @@ func TestPutGenerationSettings(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
 }
 
+// TestGenerationSettingsScreeningAudioRoundTrip 音频初筛配置（#84）随 settings
+// 往返不丢：yaml 引导值 GET 可见、PUT 回写不丢（库内 + 热生效）、整体替换
+// 语义下未配置时归零（音频初筛关闭，零值语义与 config 层一致）。
+func TestGenerationSettingsScreeningAudioRoundTrip(t *testing.T) {
+	mgo := startMongo(t)
+	cfg := newSettingsTestConfig()
+	cfg.Generation.Screening.Audio = config.AudioScreeningConfig{
+		Profile:         "aesthetic",
+		ScoreThreshold:  6.0,
+		MinDurationMs:   3000,
+		MaxDurationMs:   240000,
+		MaxSilenceRatio: 0.6,
+		MaxClipRatio:    0.02,
+		DedupDistance:   6,
+	}
+	h := newAdminTestEngine(t, cfg, mgo)
+	token, _ := login(t, h, "admin", "settings-pass-1")
+
+	screeningAudio := func(rec *httptest.ResponseRecorder) map[string]interface{} {
+		s, _ := decodeData(t, rec)["screening"].(map[string]interface{})
+		a, _ := s["audio"].(map[string]interface{})
+		return a
+	}
+
+	// GET（无 settings 文档）：yaml 引导的 audio 配置可见
+	rec := authedRaw(t, h, http.MethodGet, settingsGenerationPath, token, nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	audio := screeningAudio(rec)
+	require.NotNil(t, audio, "GET 应携带 screening.audio")
+	require.Equal(t, "aesthetic", audio["profile"])
+	require.Equal(t, float64(240000), audio["maxDurationMs"])
+	require.Equal(t, float64(0.6), audio["maxSilenceRatio"])
+
+	// PUT 带 audio 回写：库内与热生效都不丢
+	put := map[string]interface{}{
+		"profiles": []map[string]interface{}{
+			{"name": "aesthetic", "type": config.ProviderTypeScore, "baseURL": "https://score.example.com", "apiKey": "sk-score-secret-9999", "model": "aesthetic-v1"},
+		},
+		"screening": map[string]interface{}{
+			"profile": "aesthetic", "aestheticThreshold": 5.0, "dedupDistance": 8,
+			"audio": map[string]interface{}{
+				"profile": "aesthetic", "scoreThreshold": 6.0, "minDurationMs": 3000,
+				"maxDurationMs": 240000, "maxSilenceRatio": 0.6, "maxClipRatio": 0.02, "dedupDistance": 6,
+			},
+		},
+	}
+	data := authedJSON(t, h, http.MethodPut, settingsGenerationPath, token, put)
+	require.Equal(t, true, data["applied"])
+
+	rec = authedRaw(t, h, http.MethodGet, settingsGenerationPath, token, nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	audio = screeningAudio(rec)
+	require.Equal(t, "aesthetic", audio["profile"], "PUT 回写后 GET 不丢 audio")
+	require.Equal(t, float64(3000), audio["minDurationMs"])
+	require.Equal(t, float64(0.02), audio["maxClipRatio"])
+
+	coll, err := mgo.GetCollection("toresa_test", mdb.SettingsCollection)
+	require.NoError(t, err)
+	var doc mdb.GenerationSettingsDoc
+	require.NoError(t, coll.FindOne(ctxBackground(), bson.D{{Key: "_id", Value: "generation"}}).Decode(&doc))
+	require.Equal(t, "aesthetic", doc.Screening.Audio.Profile, "audio 配置落库（重启叠加不丢）")
+	require.Equal(t, 240000, doc.Screening.Audio.MaxDurationMs)
+
+	snap := cfg.GenerationSnapshot()
+	require.Equal(t, "aesthetic", snap.Screening.Audio.Profile, "热生效保留 audio 初筛")
+	require.Equal(t, 0.6, snap.Screening.Audio.MaxSilenceRatio)
+	require.Equal(t, 6, snap.Screening.Audio.DedupDistance)
+
+	// 整体替换语义：PUT 不带 audio → 归零（音频初筛关闭，与"未配置"零值一致）
+	putNoAudio := map[string]interface{}{
+		"profiles": []map[string]interface{}{
+			{"name": "aesthetic", "type": config.ProviderTypeScore, "baseURL": "https://score.example.com", "apiKey": "", "model": "aesthetic-v1"},
+		},
+		"screening": map[string]interface{}{"profile": "aesthetic", "aestheticThreshold": 5.0, "dedupDistance": 8},
+	}
+	authedJSON(t, h, http.MethodPut, settingsGenerationPath, token, putNoAudio)
+	snap = cfg.GenerationSnapshot()
+	require.Empty(t, snap.Screening.Audio.Profile, "未配置的 audio 归零，音频初筛关闭")
+	require.Zero(t, snap.Screening.Audio.MaxDurationMs)
+}
+
 // ---- 热生效端到端：fake 生成服务 + MinIO，验证运行中的改造组件用到新配置 ----
 
 // fakeSettingsGen OpenAI 兼容生成服务假件：记录每次 caption 请求的
@@ -227,6 +310,43 @@ func newSettingsFakeGen(t *testing.T) *fakeSettingsGen {
 		})
 	})
 
+	f.server = httptest.NewServer(mux)
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+// fakeSettingsACEStep ACE-Step Gradio simple API 的最小假服务端（audio 改造
+// 生成腿用）：POST 受理返回 event_id，GET 事件流回 complete（FileData url），
+// /gradio_api/file= 返回音频字节。
+type fakeSettingsACEStep struct {
+	server *httptest.Server
+}
+
+func newSettingsACEStep(t *testing.T) *fakeSettingsACEStep {
+	t.Helper()
+	f := &fakeSettingsACEStep{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /gradio_api/call/__call__", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"event_id": "ev-1"}`))
+	})
+	mux.HandleFunc("GET /gradio_api/call/__call__/ev-1", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		data, _ := json.Marshal([]interface{}{map[string]interface{}{
+			"path": "/tmp/gradio/abc/output.wav",
+			"url":  fmt.Sprintf("http://%s/gradio_api/file=/tmp/gradio/abc/output.wav", r.Host),
+			"meta": map[string]string{"_type": "gradio.FileData"},
+		}})
+		_, _ = fmt.Fprintf(w, "event: complete\ndata: %s\n\n", data)
+	})
+	mux.HandleFunc("/gradio_api/", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/gradio_api/file=") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "audio/wav")
+		_, _ = w.Write([]byte("RIFF0000WAVEfmt fake-ace-step-output"))
+	})
 	f.server = httptest.NewServer(mux)
 	t.Cleanup(f.server.Close)
 	return f
@@ -353,6 +473,96 @@ func TestPutGenerationSettingsHotReload(t *testing.T) {
 	require.Len(t, auths, 2)
 	require.Equal(t, "Bearer sk-caption-new-8888", auths[1])
 	require.Equal(t, "vlm-new", models[1])
+}
+
+// TestPutGenerationSettingsAudioCaptionHotReload audio caption profile（#80）：
+// 经 settings 配置 audio-caption 型 profile 并热更新——audio 改造任务在 PUT
+// 前后分别以旧/新模型请求 fake 服务，无需重启（验收二）。
+func TestPutGenerationSettingsAudioCaptionHotReload(t *testing.T) {
+	mgo := startMongo(t)
+	fake := newSettingsFakeGen(t)
+	ace := newSettingsACEStep(t)
+	store, storageCfg := startSettingsMinIO(t)
+
+	cfg := newAdminTestConfig("admin", "settings-pass-1", "test-jwt-secret")
+	cfg.Generation = config.GenerationConfig{
+		Profiles: []config.ProviderProfile{
+			{Name: "omni-caption", Type: config.ProviderTypeAudioCaption, BaseURL: fake.server.URL, APIKey: "sk-omni-secret-1111", Model: "omni-old"},
+			{Name: "image-gen", Type: config.ProviderTypeGenerate, BaseURL: fake.server.URL, APIKey: "sk-gen-secret-4321", Model: "image-old"},
+			{Name: "ace-step-local", Type: config.ProviderTypeGenerate, BaseURL: ace.server.URL, Model: "ACE-Step-v1-3.5B", Adapter: "ace-step"},
+		},
+	}
+	cfg.Storage = storageCfg
+	h := newAdminTestEngine(t, cfg, mgo)
+	token, _ := login(t, h, "admin", "settings-pass-1")
+
+	// audio 源素材夹具：音频落 MinIO（采集 #63/自有素材 #79 同构），caption 按流取用
+	audio := []byte("RIFF0000WAVEfmt fake-audio-clip")
+	require.NoError(t, store.EnsureBucket(context.Background()))
+	require.NoError(t, store.Put(context.Background(), "sources/src-omni-hot.mp3", audio, "audio/mpeg"))
+	insertAudioSourceFixture(t, mgo, "src-omni-hot", "https://example.org/a.mp3", "mp3", "sources/src-omni-hot.mp3")
+
+	triggerAudio := func() string {
+		data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
+			"sourceIDs":       []string{"src-omni-hot"},
+			"mediaType":       "audio",
+			"mode":            "regeneration",
+			"captionProfile":  "omni-caption",
+			"generateProfile": "ace-step-local",
+			"variantCount":    4,
+		})
+		taskID, _ := data["taskID"].(string)
+		require.NotEmpty(t, taskID)
+		return taskID
+	}
+
+	// 第一次改造：旧模型
+	waitRefineSucceeded(t, h, triggerAudio())
+	require.Equal(t, []string{"omni-old"}, fake.captionModels())
+
+	// 复位源素材状态（改造成功后进入"待审"，二次触发要求"已采集/改造中"）
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	_, err = coll.UpdateOne(context.Background(), bson.D{{Key: "_id", Value: "src-omni-hot"}},
+		bson.D{{Key: "$set", Value: bson.D{{Key: "status", Value: mdb.SourceMaterialCollected}}}})
+	require.NoError(t, err)
+
+	// PUT：audio-caption profile 换模型名（apiKey 传空保留旧值）
+	put := map[string]interface{}{
+		"profiles": []map[string]interface{}{
+			{"name": "omni-caption", "type": config.ProviderTypeAudioCaption, "baseURL": fake.server.URL, "apiKey": "", "model": "omni-new"},
+			{"name": "ace-step-local", "type": config.ProviderTypeGenerate, "baseURL": ace.server.URL, "model": "ACE-Step-v1-3.5B", "adapter": "ace-step"},
+		},
+		"screening": map[string]interface{}{},
+	}
+	authedJSON(t, h, http.MethodPut, settingsGenerationPath, token, put)
+
+	// 第二次改造：立即以新模型请求（热生效，无需重启）
+	waitRefineSucceeded(t, h, triggerAudio())
+	models := fake.captionModels()
+	require.Len(t, models, 2)
+	require.Equal(t, "omni-new", models[1])
+}
+
+// insertAudioSourceFixture 直插一条已采集的 audio 源素材（存储对象由调用方落 MinIO）。
+func insertAudioSourceFixture(t *testing.T, mgo mdb.Interface, id, sourceURL, filetype, storageKey string) {
+	t.Helper()
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	now := time.Now()
+	_, err = coll.InsertOne(context.Background(), mdb.SourceMaterial{
+		Id_:         id,
+		MediaType:   "audio",
+		SourceURL:   sourceURL,
+		License:     "cc0",
+		Attribution: "test",
+		Filetype:    filetype,
+		StorageKey:  storageKey,
+		Status:      mdb.SourceMaterialCollected,
+		CollectedAt: now,
+		UpdatedAt:   now,
+	})
+	require.NoError(t, err)
 }
 
 // startSettingsMinIO 启动一次性 MinIO testcontainer，返回存储配置
@@ -551,6 +761,12 @@ func TestPutGenerationSettingsValidation(t *testing.T) {
 				{"name": "cap", "type": config.ProviderTypeCaption, "baseURL": "https://x.example.com", "apiKey": "sk-x-1234", "model": "m"},
 			},
 			"screening": map[string]interface{}{"profile": "no-such", "aestheticThreshold": 5, "dedupDistance": 8},
+		}},
+		{"音频初筛引用非 score 类 profile", map[string]interface{}{
+			"profiles": []map[string]interface{}{
+				{"name": "img", "type": config.ProviderTypeGenerate, "baseURL": "https://x.example.com", "apiKey": "sk-x-1234", "model": "m"},
+			},
+			"screening": map[string]interface{}{"profile": "", "audio": map[string]interface{}{"profile": "img"}},
 		}},
 	}
 

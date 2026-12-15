@@ -107,11 +107,19 @@ function ReviewCard({
   return (
     <Card className="gap-3 py-4" data-testid="review-card">
       <CardContent className="flex flex-col gap-2">
-        <img
-          className="h-[260px] w-full rounded bg-muted object-contain"
-          src={assetFileURL(item.assetID)}
-          alt={t('review.variantAlt', { no: item.variantNo })}
-        />
+        {item.mediaType === 'audio' ? (
+          <audio
+            className="h-10 w-full"
+            controls
+            src={assetFileURL(item.assetID)}
+          />
+        ) : (
+          <img
+            className="h-[260px] w-full rounded bg-muted object-contain"
+            src={assetFileURL(item.assetID)}
+            alt={t('review.variantAlt', { no: item.variantNo })}
+          />
+        )}
         <div className="flex items-center gap-2">
           <span className="font-semibold">{t('review.variantNo', { no: item.variantNo })}</span>
           {typeof item.score === 'number' && (

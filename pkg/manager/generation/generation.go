@@ -31,6 +31,8 @@ const (
 
 // Interface 生成客户端接缝（缝隙 B，ADR-0002：OpenAI 兼容协议主干）。
 // 实现按 Provider Profile 构造请求，可被假服务端（httptest）替换。
+// 各实现只支持自己的产出形态：不支持的方法返回明确错误（与 Caption 在
+// 生图 Adapter 上不可用的既有语义一致），调用方按任务媒体类型选方法。
 type Interface interface {
 	// Caption 调用视觉理解模型生成源素材的特征描述（Caption）
 	Caption(ctx context.Context, req *CaptionRequest) (string, error)
@@ -38,10 +40,51 @@ type Interface interface {
 	GenerateImage(ctx context.Context, req *GenerateRequest) (*GeneratedImage, error)
 }
 
-// CaptionRequest 特征描述请求。
+// AudioGenerator 文生音频能力接口（#81）：音频改造任务在触发时按此断言
+// generate profile 是否具备产出音频的能力，配生图型 profile 触发即拒。
+type AudioGenerator interface {
+	// GenerateAudio 以固定 seed 调用音频生成服务，产出一个变体音频
+	//（t2a 再生成：Caption 驱动文生音乐/音效；req.SourceAudio 非空时为
+	// a2a 变换，见 AudioTransformer）
+	GenerateAudio(ctx context.Context, req *GenerateAudioRequest) (*GeneratedAudio, error)
+}
+
+// AudioTransformer 音频到音频变换能力接缝（#82）：transform 模式的生成端
+// 断言，支持 t2a 但不支持 a2a 的音频生成 profile 不实现它——配置不匹配在
+// 触发时即拒（与生图 profile 配音频任务同语义），不静默把 a2a 降级为 t2a
+// （把源音频描述当提示词重生成不是变换，#81 触发即拒的同一条纪律）。
+type AudioTransformer interface {
+	AudioGenerator
+	// SupportAudio2Audio 报告本实现是否支持以源音频为底的 a2a 变换
+	SupportAudio2Audio() bool
+}
+
+// maxCaptionAudioB64 音频型多模态请求（caption 与初筛评分，#84）的 base64
+// 载荷上限：云端 omni 模型对 input_audio 的 base64 编码串要求 < 10MB（本地
+// 文件形态），超限在客户端即报错，不让含糊的 provider 4xx 出现在异步任务里。
+const maxCaptionAudioB64 = 10 << 20
+
+// MaxCaptionAudioRaw 上述 base64 上限对应的原始音频字节上限（base64 编码
+// 膨胀 4/3 倍，向上取整计入余量）：调用方在编码前用原始尺寸预判，如上传
+// 链路（#79）的链路消费能力提示、初筛规则层（#84）的载荷上限守卫。
+const MaxCaptionAudioRaw = maxCaptionAudioB64 / 4 * 3
+
+// AudioPayloadTooLarge 报告原始音频字节编码为 base64 后是否超过 provider
+// 的 input_audio 载荷上限（不实际编码，按 4/3 膨胀估算）。
+func AudioPayloadTooLarge(data []byte) bool {
+	return base64.StdEncoding.EncodedLen(len(data)) >= maxCaptionAudioB64
+}
+
+// CaptionRequest 特征描述请求。图像型（ImageURL）与音频型（AudioData）
+// 二选一，都给或都不给是调用方错误。
 type CaptionRequest struct {
 	// ImageURL 源素材原图 URL（源站 CDN）
 	ImageURL string
+	// AudioData 音频源素材字节（#80：音频不依赖外部 URL，按 storage_key
+	// 从 MinIO 取流后随请求下发）
+	AudioData []byte
+	// AudioFormat 音频容器格式（wav/mp3/ogg…，随 input_audio 下发）
+	AudioFormat string
 	// Prompt 特征描述指令
 	Prompt string
 }
@@ -64,6 +107,39 @@ type GeneratedImage struct {
 	Seed int64
 	// URL 生成服务的临时 URL（b64 响应时为空）
 	URL string
+}
+
+// GenerateAudioRequest 文生音频请求（#81 t2a 再生成）。
+type GenerateAudioRequest struct {
+	// Prompt 由 Caption 驱动的生成提示词（音频特征描述）
+	Prompt string
+	// Seed 随机种子，保证产物可追溯可复现（ADR-0003）
+	Seed int64
+	// Duration 音频时长（秒）；<=0 用服务端默认/随机
+	Duration float64
+	// Format 产物容器格式（wav/mp3/ogg/flac）；空用服务端默认。
+	// 变体 MinIO key 由请求的 format 决定（确定性，重试覆盖同一对象）
+	Format string
+	// SourceAudio a2a 变换的源音频字节（#82，按 storage_key 从 MinIO 取流）；
+	// 非空时请求为 a2a（remix/repaint），空为 t2a 再生成。仅实现
+	// AudioTransformer 的 Adapter 接受，编排层按任务 mode 决定是否携带
+	SourceAudio []byte
+	// SourceAudioFormat 源音频容器格式（wav/mp3/ogg/flac，随 a2a 上传）
+	SourceAudioFormat string
+	// RefAudioPath 语音克隆参考音频在推理服务端的路径（#83 GPT-SoVITS：
+	// api_v2 的 ref_audio_path 只接受服务端本地文件，无音频上传端点）；
+	// t2a 文生音频（ace-step）无此概念，忽略该字段
+	RefAudioPath string
+}
+
+// GeneratedAudio 生成的音频。
+type GeneratedAudio struct {
+	// Data 音频字节
+	Data []byte
+	// Seed 本次生成实际使用的种子（响应未回传时等于请求值）
+	Seed int64
+	// Format 实际容器格式（扩展名，无点）：Content-Type 与入库存档推导用
+	Format string
 }
 
 // Client OpenAI 兼容协议生成客户端。
@@ -101,16 +177,20 @@ type chatResponse struct {
 	} `json:"choices"`
 }
 
-// Caption 实现见接口注释：user 消息携带 text + image_url 两个内容块。
+// Caption 实现见接口注释：user 消息携带 text 内容块加一个媒体内容块——
+// 图像型为 image_url（源站 URL），音频型为 input_audio（裸 base64 + 容器
+// 格式字段，OpenAI 兼容多模态消息形态；DashScope compatible-mode 真机
+// 联调（#66）时需核对其实际接受形态）。
 func (c *Client) Caption(ctx context.Context, req *CaptionRequest) (string, error) {
+	content, err := c.captionContent(req)
+	if err != nil {
+		return "", err
+	}
 	body := chatRequest{
 		Model: c.profile.Model,
 		Messages: []chatMessage{{
-			Role: "user",
-			Content: []map[string]interface{}{
-				{"type": "text", "text": req.Prompt},
-				{"type": "image_url", "image_url": map[string]string{"url": req.ImageURL}},
-			},
+			Role:    "user",
+			Content: content,
 		}},
 	}
 
@@ -127,6 +207,50 @@ func (c *Client) Caption(ctx context.Context, req *CaptionRequest) (string, erro
 		return "", fmt.Errorf("caption response has no choices")
 	}
 	return rsp.Choices[0].Message.Content, nil
+}
+
+// captionContent 按 CaptionRequest 的媒体形态构造多模态内容块：
+// 图像型 text + image_url，音频型 text + input_audio；两者互斥。
+func (c *Client) captionContent(req *CaptionRequest) ([]map[string]interface{}, error) {
+	switch {
+	case req.ImageURL != "" && len(req.AudioData) > 0:
+		return nil, fmt.Errorf("caption request accepts either ImageURL or AudioData, not both")
+	case req.ImageURL != "":
+		return []map[string]interface{}{
+			{"type": "text", "text": req.Prompt},
+			{"type": "image_url", "image_url": map[string]string{"url": req.ImageURL}},
+		}, nil
+	case len(req.AudioData) > 0:
+		audio, err := audioContentBlock(req.AudioData, req.AudioFormat)
+		if err != nil {
+			return nil, err
+		}
+		return []map[string]interface{}{
+			{"type": "text", "text": req.Prompt},
+			audio,
+		}, nil
+	default:
+		return nil, fmt.Errorf("caption request requires ImageURL or AudioData")
+	}
+}
+
+// audioContentBlock 构造 input_audio 内容块（OpenAI 兼容多模态消息形态）：
+// data 字段为裸 base64 字符串（不带 data: 前缀），容器格式在单独的 format
+// 字段。载荷上限 maxCaptionAudioB64 对 caption 与评分（#84）同样适用——
+// 超限在客户端即报错，不让含糊的 provider 4xx 出现在异步任务里。
+// 注：OpenAI 规范为裸 base64；DashScope compatible-mode 对 input_audio 的
+// 实际接受形态在真机联调（#66）时核对。
+func audioContentBlock(data []byte, format string) (map[string]interface{}, error) {
+	b64 := base64.StdEncoding.EncodeToString(data)
+	if len(b64) >= maxCaptionAudioB64 {
+		return nil, fmt.Errorf("audio payload exceeds provider limit (base64 %d bytes, limit %d)",
+			len(b64), maxCaptionAudioB64)
+	}
+	audio := map[string]interface{}{"data": b64}
+	if format != "" {
+		audio["format"] = format
+	}
+	return map[string]interface{}{"type": "input_audio", "input_audio": audio}, nil
 }
 
 // imageRequest 仅覆盖 OpenAI Images API 的最小子集；seed 为大量 OpenAI 兼容

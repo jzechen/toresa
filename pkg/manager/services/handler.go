@@ -101,6 +101,10 @@ func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceM
 	return h.Material.GetSourceMaterialFile(ctx, req)
 }
 
+func (h *Handler) UploadAudioSource(ctx context.Context, req *dto.UploadAudioSourceReq) (*dto.UploadAudioSourceRsp, error) {
+	return h.Material.UploadAudioSource(ctx, req)
+}
+
 func (h *Handler) ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*dto.ListVariantsRsp, error) {
 	return h.Material.ListVariants(ctx, req)
 }

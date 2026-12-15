@@ -11,9 +11,10 @@ import "fmt"
 
 // Provider Profile 类型（ADR-0002：OpenAI 兼容协议主干，非标协议走 Adapter）
 const (
-	ProviderTypeCaption  = "caption"  // 视觉理解：源素材特征描述
-	ProviderTypeGenerate = "generate" // 图片生成：变体产出
-	ProviderTypeScore    = "score"    // 美学评分：初筛自动淘汰低分变体
+	ProviderTypeCaption      = "caption"       // 视觉理解：图像源素材特征描述
+	ProviderTypeAudioCaption = "audio-caption" // 音频理解（云端 omni）：音频源素材特征描述（#80）
+	ProviderTypeGenerate     = "generate"      // 图片生成：变体产出
+	ProviderTypeScore        = "score"         // 美学评分：初筛自动淘汰低分变体
 )
 
 // ProviderProfile 生成配置（Provider Profile）：指向某个生成服务的连接配置
@@ -21,7 +22,7 @@ const (
 type ProviderProfile struct {
 	// Name profile 名，任务按此引用，需唯一
 	Name string `yaml:"name"`
-	// Type 服务类型：caption / generate
+	// Type 服务类型：caption / audio-caption / generate / score
 	Type string `yaml:"type"`
 	// BaseURL OpenAI 兼容协议根地址
 	BaseURL string `yaml:"baseURL"`
@@ -32,6 +33,20 @@ type ProviderProfile struct {
 	// Adapter 非标协议适配器名（ADR-0002）：为空表示 OpenAI 兼容协议主干；
 	// 配置后由同名 Adapter 接入，其余连接参数仍从本 profile 读取
 	Adapter string `yaml:"adapter"`
+	// Workflow Adapter 附加配置（选填）：comfyui Adapter 的 workflow 模板
+	// （ComfyUI API 格式 JSON，占位符 ${prompt}/${model}/${seed}/${width}/
+	// ${height} 由 Adapter 注入，样例见 docs/integrations/comfyui-adapter.md）；
+	// 其余 Adapter 忽略本字段
+	Workflow string `yaml:"workflow"`
+	// RefAudioDir 语音克隆参考音频的 manager 侧导出目录（选填，gpt-sovits
+	// Adapter 用，#83）：容器内可写路径，须与 GPT-SoVITS 侧目录 bind mount
+	// 同一宿主目录（api_v2 的 ref_audio_path 只接受服务端本地文件）。
+	// 其余 Adapter 忽略本字段
+	RefAudioDir string `yaml:"refAudioDir"`
+	// RefAudioRemote 上述共享目录在 GPT-SoVITS 服务端可见的路径前缀（选填，
+	// gpt-sovits Adapter 用；Windows 一键包通常为 D:/... 形式），ref_audio_path
+	// = RefAudioRemote + /{source_id}.{ext}。其余 Adapter 忽略本字段
+	RefAudioRemote string `yaml:"refAudioRemote"`
 }
 
 // ScreeningConfig 初筛配置：变体进入待审队列前的自动评分与感知指纹去重。
@@ -44,6 +59,32 @@ type ScreeningConfig struct {
 	AestheticThreshold float64 `yaml:"aestheticThreshold"`
 	// DedupDistance 感知指纹判重距离（汉明距离 ≤ 该值判为雷同并淘汰）；
 	// 0 表示仅完全相同的指纹判重
+	DedupDistance int `yaml:"dedupDistance"`
+	// Audio 音频初筛配置（#84 三件套：规则 + 云端打分 + chromaprint 判重）；
+	// Profile 未配置时音频初筛整体关闭（与图像链路行为一致）
+	Audio AudioScreeningConfig `yaml:"audio"`
+}
+
+// AudioScreeningConfig 音频初筛配置（#84）。规则层与打分层的淘汰原因统一
+// 记 score_below_threshold，判重记 duplicate（复用图像初筛的既有枚举）。
+type AudioScreeningConfig struct {
+	// Profile score 类 profile 名（云端 omni 模型，与 audio caption 同款
+	// 模型形态）；为空表示音频初筛整体关闭
+	Profile string `yaml:"profile"`
+	// ScoreThreshold 打分阈值：评分低于该值的变体自动淘汰；
+	// 0 表示不按分数淘汰（评分仍持久化，供终审对照）
+	ScoreThreshold float64 `yaml:"scoreThreshold"`
+	// MinDurationMs 时长下限（毫秒），低于即淘汰；0 表示不设下限
+	MinDurationMs int `yaml:"minDurationMs"`
+	// MaxDurationMs 时长上限（毫秒），超出即淘汰；0 表示不设上限。
+	// 上限同时为云端 omni 的 base64 载荷兜底（input_audio 有 10MB 编码上限）
+	MaxDurationMs int `yaml:"maxDurationMs"`
+	// MaxSilenceRatio 静音样本占比上限，超出即淘汰；0 表示不做静音检测
+	MaxSilenceRatio float64 `yaml:"maxSilenceRatio"`
+	// MaxClipRatio 削波样本占比上限，超出即淘汰；0 表示不做削波检测
+	MaxClipRatio float64 `yaml:"maxClipRatio"`
+	// DedupDistance chromaprint 指纹判重距离（汉明距离 ≤ 该值判为雷同
+	// 并淘汰）；0 表示仅完全相同的指纹判重
 	DedupDistance int `yaml:"dedupDistance"`
 }
 

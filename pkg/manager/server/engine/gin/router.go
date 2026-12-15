@@ -42,6 +42,9 @@ func (g *Engine) CreateHandler() http.Handler {
 	materialAuthed.GET("/review-queue", g.listReviewQueue)
 	materialAuthed.POST("/assets/:assetID/decision", g.decideAsset)
 
+	// 素材域：自有素材上传（#79，写操作消耗存储，挂管理端 JWT 门禁）
+	materialAuthed.POST("/sources/upload", g.uploadAudioSource)
+
 	// 素材域：上架浏览与下载
 	material.GET("/assets", g.browseAssets)
 	material.GET("/assets/:assetID/file", g.getAssetFile)
@@ -254,7 +257,7 @@ func (g *Engine) adminPutAgentSettings(ctx *gin.Context) {
 // createCollectTask
 //
 //	@Summary		创建采集任务
-//	@Description	按关键词发起 Openverse 采集任务（异步执行）；页数上限 12（Openverse 单 query 最多可见约 12 页结果）。
+//	@Description	按关键词发起 Openverse 采集任务（异步执行）；mediaType 缺省 image，audio 走音频端点并在采集时下载入 MinIO（缺存储配置 400）。页数上限 12（Openverse 单 query 最多可见约 12 页结果）。
 //	@Tags			material
 //	@Accept			json
 //	@Produce		json

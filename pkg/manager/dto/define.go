@@ -32,11 +32,13 @@ type AdminLoginRsp struct {
 /// TODO: add common data struct here, like the protobuf files, json struct definition...
 
 // CreateCollectTaskReq 创建采集任务：关键词、页数、许可范围。
+// mediaType 缺省 image；audio 走 Openverse 音频端点并在采集时下载入 MinIO（#63）。
 // 页数上限 12：Openverse 单 query 最多可见约 12 页结果。
 type CreateCollectTaskReq struct {
-	Keyword  string   `json:"keyword" binding:"required,max=200" example:"sunset"`
-	Pages    int      `json:"pages" binding:"required,min=1,max=12" example:"3"`
-	Licenses []string `json:"licenses" binding:"required,min=1,max=16" example:"cc0,by"`
+	Keyword   string   `json:"keyword" binding:"required,max=200" example:"sunset"`
+	Pages     int      `json:"pages" binding:"required,min=1,max=12" example:"3"`
+	Licenses  []string `json:"licenses" binding:"required,min=1,max=16" example:"cc0,by"`
+	MediaType string   `json:"mediaType" binding:"omitempty,oneof=image audio" example:"image" enums:"image,audio"`
 }
 
 // CreateCollectTaskRsp 创建采集任务的返回。
@@ -52,6 +54,7 @@ type GetCollectTaskReq struct {
 // CollectTaskRsp 采集任务进度。
 type CollectTaskRsp struct {
 	TaskID     string   `json:"taskID" example:"665f1a2b3c4d5e6f70819293"`
+	MediaType  string   `json:"mediaType" example:"image" enums:"image,audio"`
 	Status     string   `json:"status" example:"running" enums:"running,succeeded,failed"`
 	Keyword    string   `json:"keyword" example:"sunset"`
 	Pages      int32    `json:"pages" example:"3"`
@@ -63,9 +66,12 @@ type CollectTaskRsp struct {
 }
 
 // TriggerRefinementReq 对一批源素材触发改造：Caption → 再生成（ADR-0003）。
-// 变体数 4~8；本票不做初筛，全部变体直接进入待审。
+// 变体数 4~8；mediaType/mode 缺省 image/regeneration（与既有行为一致）；
+// sourceIDs 必须与 mediaType 同类型（服务端校验）。
 type TriggerRefinementReq struct {
 	SourceIDs       []string `json:"sourceIDs" binding:"required,min=1,max=100" example:"665f1a2b3c4d5e6f70819293"`
+	MediaType       string   `json:"mediaType" binding:"omitempty,oneof=image audio" example:"image" enums:"image,audio"`
+	Mode            string   `json:"mode" binding:"omitempty,oneof=regeneration transform" example:"regeneration" enums:"regeneration,transform"`
 	CaptionProfile  string   `json:"captionProfile" binding:"required,max=64" example:"caption-default"`
 	GenerateProfile string   `json:"generateProfile" binding:"required,max=64" example:"gen-default"`
 	VariantCount    int      `json:"variantCount" binding:"required,min=4,max=8" example:"4"`
@@ -84,6 +90,8 @@ type GetRefinementReq struct {
 // RefinementRsp 改造任务进度。
 type RefinementRsp struct {
 	TaskID          string   `json:"taskID" example:"665f1a2b3c4d5e6f70819293"`
+	MediaType       string   `json:"mediaType" example:"image" enums:"image,audio"`
+	Mode            string   `json:"mode" example:"regeneration" enums:"regeneration,transform"`
 	Status          string   `json:"status" example:"running" enums:"running,succeeded,failed"`
 	CaptionProfile  string   `json:"captionProfile" example:"caption-default"`
 	GenerateProfile string   `json:"generateProfile" example:"gen-default"`
@@ -101,10 +109,36 @@ type GetSourceMaterialReq struct {
 	SourceID string `uri:"sourceID" binding:"required,max=64"`
 }
 
+// UploadAudioSourceReq 业务端语音上传（multipart 文件在 HTTP 层读出后传入，
+// #79）：Filename 用于扩展名校验与缺省标题，Uploader 为上传人（管理端 JWT
+// 账号），Data 为文件本体。落 MinIO sources/… key（ADR-0004），挂内置虚拟
+// 来源「自有素材」，许可证 own，mediaType=audio。
+type UploadAudioSourceReq struct {
+	Filename string // 原始文件名（含扩展名）
+	Title    string // 可选标题，缺省取文件名去扩展名
+	Uploader string // 上传人（来源=上传人，#61）
+	Data     []byte // 文件本体
+}
+
+// UploadAudioSourceRsp 上传结果：返回源素材 ID，后续与采集素材同构
+// （同列可查、可取流试听、可被改造任务选中）。
+type UploadAudioSourceRsp struct {
+	SourceID   string `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
+	MediaType  string `json:"mediaType" example:"audio"`
+	License    string `json:"license" example:"own"`
+	Creator    string `json:"creator" example:"admin"`
+	StorageKey string `json:"storageKey" example:"sources/665f1a2b3c4d5e6f70819293/audio.wav"`
+	// Warning 超过 caption/评分载荷能力的提示（不拒绝上传，#79 上限语义
+	// 保留；该音频的改造任务会因载荷超限失败，建议压缩后重传）
+	Warning string `json:"warning,omitempty" example:""`
+}
+
 // SourceMaterialRsp 源素材详情。
 type SourceMaterialRsp struct {
 	SourceID          string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
 	MediaType         string    `json:"mediaType" example:"image"`
+	Duration          int32     `json:"duration,omitempty" example:"180000"` // 音频时长毫秒（#63），图像无此值
+	Filetype          string    `json:"filetype,omitempty" example:"mp3"`    // 音频容器格式（#63）
 	Title             string    `json:"title" example:"Sunset over the bay"`
 	SourceURL         string    `json:"sourceURL" example:"https://example.org/images/sunset.jpg"`
 	ForeignLandingURL string    `json:"foreignLandingURL" example:"https://example.org/photos/sunset"`

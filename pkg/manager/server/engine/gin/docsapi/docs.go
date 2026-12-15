@@ -888,7 +888,7 @@ const docTemplate = `{
         },
         "/v1/collector/manager/material/collections": {
             "post": {
-                "description": "按关键词发起 Openverse 采集任务（异步执行）；页数上限 12（Openverse 单 query 最多可见约 12 页结果）。",
+                "description": "按关键词发起 Openverse 采集任务（异步执行）；mediaType 缺省 image，audio 走音频端点并在采集时下载入 MinIO（缺存储配置 400）。页数上限 12（Openverse 单 query 最多可见约 12 页结果）。",
                 "consumes": [
                     "application/json"
                 ],
@@ -1451,6 +1451,85 @@ const docTemplate = `{
                 }
             }
         },
+        "/v1/collector/manager/material/sources/upload": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "上传音频文件作为源素材（TTS 源语音的唯一入口）：落 MinIO 内部存储，挂虚拟来源「自有素材」——来源记上传人、许可证记 own，mediaType=audio；与采集素材同列可查、可取流试听、可被改造任务选中。仅接受音频扩展名（mp3/wav/ogg/opus/m4a/flac/aac/weba），非音频或超过 50 MiB 明确拒绝。",
+                "consumes": [
+                    "multipart/form-data"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "上传自有语音素材",
+                "parameters": [
+                    {
+                        "type": "file",
+                        "description": "音频文件（mp3/wav/ogg/opus/m4a/flac/aac/weba，≤50 MiB）",
+                        "name": "file",
+                        "in": "formData",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "标题，缺省取文件名去扩展名",
+                        "name": "title",
+                        "in": "formData"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "上传成功，返回源素材 ID 与存储 key",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.UploadAudioSourceRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "非音频文件、超限大小或空文件（InvalidArgument）",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "401": {
+                        "description": "缺失/无效/过期 JWT",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "500": {
+                        "description": "对象存储未部署或写入失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/collector/manager/material/sources/{sourceID}": {
             "get": {
                 "description": "按 ID 查询源素材详情（含 Caption 与改造状态、许可证与署名信息）。",
@@ -1512,7 +1591,7 @@ const docTemplate = `{
         },
         "/v1/collector/manager/material/sources/{sourceID}/file": {
             "get": {
-                "description": "返回源素材文件本体（缩略图/原图代理），Content-Type 与素材媒体类型一致，供列表 \u003cimg\u003e 直引。",
+                "description": "返回源素材文件本体：图像走缩略图/原图实时代理；音频在采集时已下载入 MinIO，直接返回存储的对象（#63）。Content-Type 与素材类型一致。",
                 "produces": [
                     "application/octet-stream"
                 ],
@@ -1940,6 +2019,39 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_jzechen_toresa_pkg_manager_dto.AudioScreeningSetting": {
+            "type": "object",
+            "properties": {
+                "dedupDistance": {
+                    "description": "DedupDistance chromaprint 指纹判重距离",
+                    "type": "integer"
+                },
+                "maxClipRatio": {
+                    "description": "MaxClipRatio 削波样本占比上限，0 表示不检测",
+                    "type": "number"
+                },
+                "maxDurationMs": {
+                    "description": "MaxDurationMs 时长上限（毫秒），0 表示不设上限",
+                    "type": "integer"
+                },
+                "maxSilenceRatio": {
+                    "description": "MaxSilenceRatio 静音样本占比上限，0 表示不检测",
+                    "type": "number"
+                },
+                "minDurationMs": {
+                    "description": "MinDurationMs 时长下限（毫秒），0 表示不设下限",
+                    "type": "integer"
+                },
+                "profile": {
+                    "description": "Profile score 类 profile 名（云端 omni）；空表示音频初筛整体关闭",
+                    "type": "string"
+                },
+                "scoreThreshold": {
+                    "description": "ScoreThreshold 打分阈值，0 表示不按分数淘汰",
+                    "type": "number"
+                }
+            }
+        },
         "github_com_jzechen_toresa_pkg_manager_dto.BrowseAssetsRsp": {
             "type": "object",
             "properties": {
@@ -1992,6 +2104,14 @@ const docTemplate = `{
                         "cc0",
                         "by"
                     ]
+                },
+                "mediaType": {
+                    "type": "string",
+                    "enum": [
+                        "image",
+                        "audio"
+                    ],
+                    "example": "image"
                 },
                 "pages": {
                     "type": "integer",
@@ -2077,6 +2197,14 @@ const docTemplate = `{
                         "cc0",
                         "by"
                     ]
+                },
+                "mediaType": {
+                    "type": "string",
+                    "enum": [
+                        "image",
+                        "audio"
+                    ],
+                    "example": "image"
                 },
                 "pages": {
                     "type": "integer",
@@ -2293,9 +2421,22 @@ const docTemplate = `{
                     "type": "string",
                     "example": "gen-default"
                 },
+                "refAudioDir": {
+                    "description": "RefAudioDir 语音克隆参考音频的 manager 侧导出目录（gpt-sovits Adapter，\n与 GPT-SoVITS 侧 bind mount 同一宿主目录）",
+                    "type": "string"
+                },
+                "refAudioRemote": {
+                    "description": "RefAudioRemote 共享目录在 GPT-SoVITS 服务端可见的路径前缀（gpt-sovits Adapter）",
+                    "type": "string"
+                },
                 "type": {
                     "type": "string",
                     "example": "image-generation"
+                },
+                "workflow": {
+                    "description": "Workflow Adapter 附加配置（选填）：comfyui Adapter 的 workflow 模板 JSON",
+                    "type": "string",
+                    "example": "{\"3\": {\"class_type\": \"KSampler\"}}"
                 }
             }
         },
@@ -2393,6 +2534,22 @@ const docTemplate = `{
                 "generateProfile": {
                     "type": "string",
                     "example": "gen-default"
+                },
+                "mediaType": {
+                    "type": "string",
+                    "enum": [
+                        "image",
+                        "audio"
+                    ],
+                    "example": "image"
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": [
+                        "regeneration",
+                        "transform"
+                    ],
+                    "example": "regeneration"
                 },
                 "sourceIDs": {
                     "type": "array",
@@ -2511,6 +2668,14 @@ const docTemplate = `{
                     "description": "AestheticThreshold 美学阈值，0 表示不按分淘汰",
                     "type": "number"
                 },
+                "audio": {
+                    "description": "Audio 音频初筛参数（#84）；Profile 空表示音频初筛整体关闭。\nsettings 是 generation 节的整段替换语义（PUT/落库/重启加载都走同一\n形状），audio 缺席即被清零——必须与 config.ScreeningConfig 字段一一\n对应，否则 yaml 配好的音频初筛会被一次 PUT（或重启叠加）静默关闭",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AudioScreeningSetting"
+                        }
+                    ]
+                },
                 "dedupDistance": {
                     "description": "DedupDistance 感知指纹判重距离",
                     "type": "integer"
@@ -2606,6 +2771,16 @@ const docTemplate = `{
                     "type": "string",
                     "example": "https://example.org/~jane"
                 },
+                "duration": {
+                    "description": "音频时长毫秒（#63），图像无此值",
+                    "type": "integer",
+                    "example": 180000
+                },
+                "filetype": {
+                    "description": "音频容器格式（#63）",
+                    "type": "string",
+                    "example": "mp3"
+                },
                 "foreignLandingURL": {
                     "type": "string",
                     "example": "https://example.org/photos/sunset"
@@ -2671,6 +2846,22 @@ const docTemplate = `{
                     "maxLength": 64,
                     "example": "gen-default"
                 },
+                "mediaType": {
+                    "type": "string",
+                    "enum": [
+                        "image",
+                        "audio"
+                    ],
+                    "example": "image"
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": [
+                        "regeneration",
+                        "transform"
+                    ],
+                    "example": "regeneration"
+                },
                 "sourceIDs": {
                     "type": "array",
                     "maxItems": 100,
@@ -2696,6 +2887,36 @@ const docTemplate = `{
                 "taskID": {
                     "type": "string",
                     "example": "665f1a2b3c4d5e6f70819293"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.UploadAudioSourceRsp": {
+            "type": "object",
+            "properties": {
+                "creator": {
+                    "type": "string",
+                    "example": "admin"
+                },
+                "license": {
+                    "type": "string",
+                    "example": "own"
+                },
+                "mediaType": {
+                    "type": "string",
+                    "example": "audio"
+                },
+                "sourceID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819293"
+                },
+                "storageKey": {
+                    "type": "string",
+                    "example": "sources/665f1a2b3c4d5e6f70819293/audio.wav"
+                },
+                "warning": {
+                    "description": "Warning 超过 caption/评分载荷能力的提示（不拒绝上传，#79 上限语义\n保留；该音频的改造任务会因载荷超限失败，建议压缩后重传）",
+                    "type": "string",
+                    "example": ""
                 }
             }
         },

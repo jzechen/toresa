@@ -97,6 +97,7 @@ func (h *Handler) generationSettingsFromConf() *dto.GenerationSettings {
 			Profile:            gen.Screening.Profile,
 			AestheticThreshold: gen.Screening.AestheticThreshold,
 			DedupDistance:      gen.Screening.DedupDistance,
+			Audio:              audioScreeningSetting(gen.Screening.Audio),
 		},
 	}
 	for _, p := range gen.Profiles {
@@ -110,12 +111,15 @@ func (h *Handler) generationSettingsFromConf() *dto.GenerationSettings {
 // APIKey 先原样带入，由 maskGenerationSettings 统一掩码后清空。
 func providerProfileSetting(p config.ProviderProfile) dto.ProviderProfileSetting {
 	return dto.ProviderProfileSetting{
-		Name:    p.Name,
-		Type:    p.Type,
-		BaseURL: p.BaseURL,
-		APIKey:  p.APIKey,
-		Model:   p.Model,
-		Adapter: p.Adapter,
+		Name:           p.Name,
+		Type:           p.Type,
+		BaseURL:        p.BaseURL,
+		APIKey:         p.APIKey,
+		Model:          p.Model,
+		Adapter:        p.Adapter,
+		Workflow:       p.Workflow,
+		RefAudioDir:    p.RefAudioDir,
+		RefAudioRemote: p.RefAudioRemote,
 	}
 }
 
@@ -181,9 +185,10 @@ func (h *Handler) PutGenerationSettings(ctx context.Context, req *dto.Generation
 // 初筛引用的必须是 score 类 profile。违规一律 InvalidArgument（HTTP 400）。
 func validateGenerationSettings(req *dto.GenerationSettings) error {
 	profileTypes := map[string]bool{
-		config.ProviderTypeCaption:  true,
-		config.ProviderTypeGenerate: true,
-		config.ProviderTypeScore:    true,
+		config.ProviderTypeCaption:      true,
+		config.ProviderTypeAudioCaption: true,
+		config.ProviderTypeGenerate:     true,
+		config.ProviderTypeScore:        true,
 	}
 	seen := map[string]bool{}
 	for _, p := range req.Profiles {
@@ -194,6 +199,11 @@ func validateGenerationSettings(req *dto.GenerationSettings) error {
 	}
 	if req.Screening.Profile != "" {
 		if p := findProfileSetting(req.Profiles, req.Screening.Profile); p == nil || p.Type != config.ProviderTypeScore {
+			return errcode.InvalidArgument
+		}
+	}
+	if req.Screening.Audio.Profile != "" {
+		if p := findProfileSetting(req.Profiles, req.Screening.Audio.Profile); p == nil || p.Type != config.ProviderTypeScore {
 			return errcode.InvalidArgument
 		}
 	}
@@ -305,6 +315,19 @@ func findProfileSetting(profiles []dto.ProviderProfileSetting, name string) *dto
 	return nil
 }
 
+// audioScreeningSetting config.AudioScreeningConfig → API 形状。
+func audioScreeningSetting(a config.AudioScreeningConfig) dto.AudioScreeningSetting {
+	return dto.AudioScreeningSetting{
+		Profile:         a.Profile,
+		ScoreThreshold:  a.ScoreThreshold,
+		MinDurationMs:   a.MinDurationMs,
+		MaxDurationMs:   a.MaxDurationMs,
+		MaxSilenceRatio: a.MaxSilenceRatio,
+		MaxClipRatio:    a.MaxClipRatio,
+		DedupDistance:   a.DedupDistance,
+	}
+}
+
 // generationConfigFromSettings API 形状 → config 层语义（写入运行中配置）。
 func generationConfigFromSettings(s *dto.GenerationSettings) config.GenerationConfig {
 	gen := config.GenerationConfig{
@@ -312,17 +335,35 @@ func generationConfigFromSettings(s *dto.GenerationSettings) config.GenerationCo
 			Profile:            s.Screening.Profile,
 			AestheticThreshold: s.Screening.AestheticThreshold,
 			DedupDistance:      s.Screening.DedupDistance,
+			Audio:              audioScreeningConfig(s.Screening.Audio),
 		},
 	}
 	for _, p := range s.Profiles {
 		gen.Profiles = append(gen.Profiles, config.ProviderProfile{
-			Name:    p.Name,
-			Type:    p.Type,
-			BaseURL: p.BaseURL,
-			APIKey:  p.APIKey,
-			Model:   p.Model,
-			Adapter: p.Adapter,
+			Name:           p.Name,
+			Type:           p.Type,
+			BaseURL:        p.BaseURL,
+			APIKey:         p.APIKey,
+			Model:          p.Model,
+			Adapter:        p.Adapter,
+			Workflow:       p.Workflow,
+			RefAudioDir:    p.RefAudioDir,
+			RefAudioRemote: p.RefAudioRemote,
 		})
 	}
 	return gen
+}
+
+// audioScreeningConfig API 形状 → config.AudioScreeningConfig（与
+// audioScreeningSetting 互为反向映射，字段一一对应）。
+func audioScreeningConfig(a dto.AudioScreeningSetting) config.AudioScreeningConfig {
+	return config.AudioScreeningConfig{
+		Profile:         a.Profile,
+		ScoreThreshold:  a.ScoreThreshold,
+		MinDurationMs:   a.MinDurationMs,
+		MaxDurationMs:   a.MaxDurationMs,
+		MaxSilenceRatio: a.MaxSilenceRatio,
+		MaxClipRatio:    a.MaxClipRatio,
+		DedupDistance:   a.DedupDistance,
+	}
 }

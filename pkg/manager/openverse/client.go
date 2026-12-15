@@ -25,8 +25,11 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// 图片搜索端点（MVP 只需 /v1/images/）
-const searchImagesPath = "/images/"
+// 搜索端点：/v1/images/ 与 /v1/audio/ 同构（音频 #63 复用同一请求/限速/退避链路）
+const (
+	searchImagesPath = "/images/"
+	searchAudioPath  = "/audio/"
+)
 
 // OAuth2 client credentials 换 token 端点（仅接受 form-urlencoded）
 const authTokenPath = "/auth_tokens/token/"
@@ -79,13 +82,13 @@ type ClientConfig struct {
 	RequestInterval time.Duration
 }
 
-// SearchResponse Openverse /v1/images/ 响应。
-type SearchResponse struct {
-	ResultCount int           `json:"result_count"`
-	PageCount   int           `json:"page_count"`
-	PageSize    int           `json:"page_size"`
-	Page        int           `json:"page"`
-	Results     []ImageResult `json:"results"`
+// SearchResponse Openverse 搜索响应；images/audio 端点同构，结果条目类型不同。
+type SearchResponse[T any] struct {
+	ResultCount int `json:"result_count"`
+	PageCount   int `json:"page_count"`
+	PageSize    int `json:"page_size"`
+	Page        int `json:"page"`
+	Results     []T `json:"results"`
 }
 
 // ImageResult Openverse 图片搜索结果，字段与官方 API 对齐。
@@ -107,22 +110,55 @@ type ImageResult struct {
 	Height            int    `json:"height"`
 }
 
+// AudioResult Openverse 音频搜索结果（GET /v1/audio/，#63）。
+// duration 为毫秒；filetype 为容器/编码格式（mp3/ogg/wav…）；
+// sample_rate 官方以字符串下发（如 "44100"），保持原样不转换。
+type AudioResult struct {
+	ID                string `json:"id"`
+	Title             string `json:"title"`
+	ForeignLandingURL string `json:"foreign_landing_url"`
+	URL               string `json:"url"`
+	Thumbnail         string `json:"thumbnail"`
+	Creator           string `json:"creator"`
+	CreatorURL        string `json:"creator_url"`
+	License           string `json:"license"`
+	LicenseVersion    string `json:"license_version"`
+	LicenseURL        string `json:"license_url"`
+	Provider          string `json:"provider"`
+	Source            string `json:"source"`
+	Attribution       string `json:"attribution"`
+	Duration          int    `json:"duration"` // 毫秒
+	BitRate           int    `json:"bit_rate"`
+	SampleRate        string `json:"sample_rate"`
+	Filetype          string `json:"filetype"`
+}
+
 // SearchImages 按关键词、许可范围与分页搜索图片。
 // page 从 1 开始；licenses 为逗号分隔的许可列表（如 "by,cc0"）。
-func (c *Client) SearchImages(ctx context.Context, keyword, licenses string, page, pageSize int) (*SearchResponse, error) {
+func (c *Client) SearchImages(ctx context.Context, keyword, licenses string, page, pageSize int) (*SearchResponse[ImageResult], error) {
+	return search[ImageResult](ctx, c, searchImagesPath, keyword, licenses, page, pageSize)
+}
+
+// SearchAudio 按关键词、许可范围与分页搜索音频（GET /v1/audio/，端点同构 #63）。
+func (c *Client) SearchAudio(ctx context.Context, keyword, licenses string, page, pageSize int) (*SearchResponse[AudioResult], error) {
+	return search[AudioResult](ctx, c, searchAudioPath, keyword, licenses, page, pageSize)
+}
+
+// search 泛型搜索：images/audio 共用 query 构造、限速与 429 退避。
+func search[T any](ctx context.Context, c *Client, path, keyword, licenses string, page, pageSize int) (*SearchResponse[T], error) {
 	q := url.Values{}
 	q.Set("q", keyword)
 	q.Set("license", licenses)
 	q.Set("page", fmt.Sprintf("%d", page))
 	q.Set("page_size", fmt.Sprintf("%d", pageSize))
 
-	body, err := c.get(ctx, searchImagesPath, q)
+	body, err := c.get(ctx, path, q)
 	if err != nil {
 		return nil, err
 	}
-	rsp := &SearchResponse{}
+	rsp := &SearchResponse[T]{}
 	if err := json.Unmarshal(body, rsp); err != nil {
-		return nil, fmt.Errorf("decode openverse image search response failed with %w", err)
+		return nil, fmt.Errorf("decode openverse %s search response failed with %w", path, err)
 	}
 	return rsp, nil
 }
