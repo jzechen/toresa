@@ -60,11 +60,11 @@ Adapter 渲染模板后提交，占位符共五种：
 
 > 上表节点名/参数以 ComfyUI 官方教程 workflow（docs.comfy.org/tutorials/flux/flux-2-klein，API 格式导出）为准；换 Z-Image Turbo / SDXL 时在 ComfyUI 内导出对应 API 格式 JSON，把 prompt/seed/宽高/模型名换成占位符即可，Adapter 不感知具体模型。
 
-## GPU 互斥与失败语义（#62/#64）
+## GPU 互斥与失败语义（#62/#64，ADR-0010 域化）
 
-- 本地 Adapter（`comfyui` / `ace-step` / `gpt-sovits`，见 `generation.IsLocalAdapter`）的改造任务由 manager 强制任务级串行：触发时信号量被占用即拒绝（HTTP 409 `Conflict`），任务终态释放。8GB 显存单卡，ComfyUI 与 ACE-Step 显存互斥换班。
-- 云端 Adapter（`dashscope-image` 等）与 OpenAI 兼容主干不经信号量，行为不变。
-- 失败语义不变：ComfyUI 连接拒绝即时失败、任务置 failed；重新触发同批幂等恢复（变体按 `(source_id, variant_no)` 覆盖）。
+- 本地推理 Adapter 按**模态域**占卡（`generation.LocalAdapterDomain`）：`comfyui` 域（生图/视频/3D 同走 ComfyUI 单实例，**域内不互斥**——并发提交入队，串行由 ComfyUI 自身任务队列保证）与 `ace-step` 域（音乐/音效）。域与域之间互斥（8GB 显存单卡换班）：占用方任务运行中时，另一域的触发拒绝（HTTP 409 `Conflict`，语义为「目标域被另一域占用」），任务终态释放。
+- 常驻服务（`gpt-sovits`，2–4GB）与云端 Adapter（`dashscope-image` 等）、OpenAI 兼容主干不经域槽，行为不变。
+- 失败语义不变：ComfyUI 连接拒绝即时失败、任务置 failed；重新触发同批幂等恢复（变体按 `(source_id, variant_no)` 覆盖）。云端兜底为手动切换 profile（同类型云端 profile 并存，ADR-0010），无自动 fallback。
 
 ## 实测待办（落地时回填）
 

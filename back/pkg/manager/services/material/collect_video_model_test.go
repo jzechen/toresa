@@ -19,9 +19,9 @@ import (
 
 	"github.com/jzechen/toresa/pkg/manager/config"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
-	"github.com/jzechen/toresa/pkg/manager/storage"
 	managergin "github.com/jzechen/toresa/pkg/manager/server/engine/gin"
 	"github.com/jzechen/toresa/pkg/manager/services"
+	"github.com/jzechen/toresa/pkg/manager/storage"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
 )

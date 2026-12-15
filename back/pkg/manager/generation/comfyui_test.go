@@ -262,12 +262,22 @@ func TestComfyUIPromptWithDollarBrace(t *testing.T) {
 	require.Equal(t, "展示价格标签：${价格} 元的促销视觉", text["text"])
 }
 
-// TestIsLocalAdapter 本地 GPU 互斥名单：comfyui 及后续音频 Adapter 命中，
-// 云端主干与百炼不命中。
-func TestIsLocalAdapter(t *testing.T) {
-	require.True(t, generation.IsLocalAdapter("comfyui"))
-	require.True(t, generation.IsLocalAdapter("ace-step"))
-	require.True(t, generation.IsLocalAdapter("gpt-sovits"))
-	require.False(t, generation.IsLocalAdapter(""))
-	require.False(t, generation.IsLocalAdapter("dashscope-image"))
+// TestLocalAdapterDomain adapter → 模态域映射（ADR-0010）：comfyui 域
+// （生图/视频/3D 同走 ComfyUI 单实例）与 ace-step 域各自成槽；gpt-sovits
+// 常驻服务不参与互斥（不映射任何域）；云端主干与百炼不映射。
+func TestLocalAdapterDomain(t *testing.T) {
+	domain, ok := generation.LocalAdapterDomain("comfyui")
+	require.True(t, ok)
+	require.Equal(t, generation.DomainComfyUI, domain)
+
+	domain, ok = generation.LocalAdapterDomain("ace-step")
+	require.True(t, ok)
+	require.Equal(t, generation.DomainACEStep, domain)
+
+	_, ok = generation.LocalAdapterDomain("gpt-sovits")
+	require.False(t, ok, "gpt-sovits 常驻（2-4GB），不参与域互斥")
+	_, ok = generation.LocalAdapterDomain("")
+	require.False(t, ok)
+	_, ok = generation.LocalAdapterDomain("dashscope-image")
+	require.False(t, ok)
 }

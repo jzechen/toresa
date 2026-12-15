@@ -68,6 +68,10 @@ _Avoid_: API 配置、渠道
 **适配器（Adapter）**:
 为不走标准协议的生成服务保留的接入封装。
 
+**模态域（Modality Domain）**:
+本地 GPU 互斥的划分单位，按推理服务实例划分而非业务模态：comfyui 域（生图/视频/3D 同走 ComfyUI 单实例，域内不互斥）与 ace-step 域（音乐/音效）；域与域之间互斥换班，常驻服务（gpt-sovits）不占域。
+_Avoid_: GPU 锁、全局互斥
+
 ### 质检与上架
 
 **初筛（Auto Screening）**:

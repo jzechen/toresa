@@ -127,20 +127,21 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 		return nil, err
 	}
 
-	// 本地 GPU 互斥（#62/#64）：本地推理 Adapter（comfyui 等）独占同机单卡，
-	// 同一时刻只放行一个改造任务。信号量在任务落库之前获取：占用中直接拒绝
-	//（HTTP 409，不产生任务记录、源素材不被置"改造中"），重新触发同批即可
-	// 幂等恢复（连接拒绝即时失败的同一失败语义）；云端 Adapter 不受影响。
-	// 获取后的各失败路径先释放再返回。
+	// 本地 GPU 模态域互斥（ADR-0010，取代 #62/#64 的单信号量）：本地推理
+	// Adapter 按模态域占卡——comfyui 域（生图/视频/3D）与 ace-step 域域间互斥
+	//（8GB 单卡显存换班），域内不互斥（ComfyUI 域并发提交入队，串行由其自身
+	// 任务队列保证）；gpt-sovits 常驻不占域。域槽在任务落库之前获取：目标域被
+	// 另一域占用时直接拒绝（HTTP 409，不产生任务记录、源素材不被置"改造中"），
+	// 重新触发同批即可幂等恢复（连接拒绝即时失败的同一失败语义）；云端
+	// Adapter 与常驻 Adapter 不受影响。获取后的各失败路径先释放再返回。
 	releaseGPU := func() {}
-	if generation.IsLocalAdapter(generateProfile.Adapter) {
-		select {
-		case h.localGPU <- struct{}{}:
-			releaseGPU = func() { <-h.localGPU }
-		default:
-			klog.InfoS("local GPU busy, refine task rejected", "profile", req.GenerateProfile)
+	if domain, ok := generation.LocalAdapterDomain(generateProfile.Adapter); ok {
+		release, acquired := h.acquireGPUDomain(domain)
+		if !acquired {
+			klog.InfoS("local GPU domain busy, refine task rejected", "domain", domain, "profile", req.GenerateProfile)
 			return nil, errcode.Conflict
 		}
+		releaseGPU = release
 	}
 
 	now := time.Now()
