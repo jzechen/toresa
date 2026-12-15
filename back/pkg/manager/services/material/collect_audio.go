@@ -29,6 +29,15 @@ import (
 // 上限取图像代理上限的量级但不小于典型无损音频）。
 const maxAudioSourceFileSize = 50 << 20 // 50 MiB
 
+// sourceAudioDownloadTimeout 音频文件下载的整请求超时：与缩略图代理客户端
+// （sourceFileClient，30s，KB 级小图）分离——音频在 50 MiB 上限内，源站
+// CDN 在部分网络下限速（实测 ~55 KB/s，3.4 MB 需 ~63s），30s 必然超时；
+// 按上限文件体积在慢链路下给足预算，任务取消仍由请求 ctx 兜底。
+const sourceAudioDownloadTimeout = 10 * time.Minute
+
+// sourceAudioClient 音频文件下载客户端（长超时，见 sourceAudioDownloadTimeout）。
+var sourceAudioClient = &http.Client{Timeout: sourceAudioDownloadTimeout}
+
 // collectAudioPage 采集一页音频结果并逐条落库；与图像页同构，差异点是
 // 采集时即下载音频文件入 MinIO（key sources/{sourceID}.{filetype}，#61/#63）。
 func (h *Handler) collectAudioPage(ctx context.Context, task mdb.CollectTask, page int32, licenses string, found, saved int32) (int32, int32, error) {
@@ -36,17 +45,18 @@ func (h *Handler) collectAudioPage(ctx context.Context, task mdb.CollectTask, pa
 	if err != nil {
 		return found, saved, fmt.Errorf("search openverse audio (page %d): %w", page, err)
 	}
-	for _, item := range rsp.Results {
-		isNew, err := h.saveAudioSourceMaterial(ctx, task, item)
-		if err != nil {
-			return found, saved, fmt.Errorf("save audio source material %s: %w", item.ID, err)
-		}
-		found++
-		if isNew {
-			saved++
-		}
+	f, s, err := saveEach(rsp.Results, "audio source materials",
+		func(i openverse.AudioResult) string { return i.ID },
+		func(i openverse.AudioResult) (bool, error) {
+			return h.saveAudioSourceMaterial(ctx, task, i)
+		},
+	)
+	found += f
+	saved += s
+	if err != nil {
+		err = fmt.Errorf("collect audio page %d: %w", page, err)
 	}
-	return found, saved, nil
+	return found, saved, err
 }
 
 // saveAudioSourceMaterial 落库一条音频源素材并把音频文件下载入 MinIO。
@@ -146,7 +156,7 @@ func (h *Handler) downloadAudio(ctx context.Context, url string) ([]byte, string
 	if err != nil {
 		return nil, "", fmt.Errorf("build audio download request failed with %w", err)
 	}
-	resp, err := sourceFileClient.Do(req)
+	resp, err := sourceAudioClient.Do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("download audio file failed with %w", err)
 	}

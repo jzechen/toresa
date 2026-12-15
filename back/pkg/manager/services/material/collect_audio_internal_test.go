@@ -8,7 +8,11 @@
 package material
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/jzechen/toresa/pkg/manager/openverse"
 	"github.com/stretchr/testify/require"
@@ -36,4 +40,39 @@ func TestAudioFiletypeSanitized(t *testing.T) {
 			require.Equal(t, tc.want, audioFiletype(tc.item))
 		})
 	}
+}
+
+// TestDownloadAudioUsesDedicatedTimeoutClient 回归：downloadAudio 走专用长
+// 超时客户端（sourceAudioClient），不再复用缩略图代理的 30s 客户端——慢链
+// 路（实测源站 CDN ~55 KB/s）下 3.4 MB 音频需 ~63s，30s 整请求超时必然把
+// 任务打成 failed 零数据。注入短超时 + 慢响应验证确实走该客户端。
+func TestDownloadAudioUsesDedicatedTimeoutClient(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		_, _ = w.Write([]byte("chunk-"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		time.Sleep(500 * time.Millisecond)
+		_, _ = w.Write([]byte("chunk-"))
+	}))
+	defer srv.Close()
+
+	orig := sourceAudioClient
+	t.Cleanup(func() { sourceAudioClient = orig })
+	sourceAudioClient = &http.Client{Timeout: 100 * time.Millisecond}
+
+	h := &Handler{}
+	_, _, err := h.downloadAudio(context.Background(), srv.URL+"/a.mp3")
+	require.Error(t, err, "短超时应在下载阶段切断慢响应")
+	// 读体阶段超时，报错与线上故障同文案（"read audio file failed with
+	// context deadline exceeded (Client.Timeout ... reading body)"）
+	require.Contains(t, err.Error(), "read audio file failed with")
+	require.Contains(t, err.Error(), "Client.Timeout")
+}
+
+// TestSourceAudioDownloadTimeoutBudget 锁定音频下载超时预算：50 MiB 上限体
+// 积在慢链路（~55 KB/s）下需分钟级预算，10min 为下限。
+func TestSourceAudioDownloadTimeoutBudget(t *testing.T) {
+	require.GreaterOrEqual(t, sourceAudioDownloadTimeout, 10*time.Minute)
 }
