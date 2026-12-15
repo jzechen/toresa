@@ -1,0 +1,13 @@
+# 构建上下文瘦身：manager 镜像只需 Go 源码与 cmd/manager 配置
+web/
+_legacy/
+scripts/
+docs/
+.account/
+browser/
+.git/
+.github/
+*.local.yaml
+docker-compose*.yml
+Containerfile
+.dockerignore
