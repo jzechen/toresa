@@ -73,6 +73,27 @@ type ScreeningConfig struct {
 	// Video 视频初筛配置（#74：容器规则 + 云端 vl 打分；指纹层 v1 缺席）；
 	// Profile 未配置时视频初筛整体关闭（与图像/音频链路行为一致）
 	Video VideoScreeningConfig `yaml:"video"`
+	// Model 3D 初筛配置（#75：规则 + 快照 vl 打分，无指纹）；Profile 未配置
+	// 时 3D 初筛整体关闭（变体直接进入待审）
+	Model ModelScreeningConfig `yaml:"model"`
+}
+
+// ModelScreeningConfig 3D 初筛配置（#75）。规则层（glb 可解析/面数/文件
+// 大小）在打分层之前短路；打分层把工作流快照 PNG 按图像形态喂 score 类
+// profile（复用图像评分形状）。淘汰原因复用既有枚举（规则/低分记
+// score_below_threshold）；3D 无感知指纹，不做判重（#71 明示待真机数据后议）。
+type ModelScreeningConfig struct {
+	// Profile score 类 profile 名（云端 vl 模型）；为空表示 3D 初筛整体关闭
+	Profile string `yaml:"profile"`
+	// ScoreThreshold 快照打分阈值：评分低于该值的变体自动淘汰；
+	// 0 表示不按分数淘汰（评分仍持久化，供终审对照）
+	ScoreThreshold float64 `yaml:"scoreThreshold"`
+	// MinTriangles 面数下限，低于即淘汰；0 表示不设下限
+	MinTriangles int `yaml:"minTriangles"`
+	// MaxTriangles 面数上限，超出即淘汰；0 表示不设上限
+	MaxTriangles int `yaml:"maxTriangles"`
+	// MaxFileMB 模型文件大小上限（MB），超出即淘汰；0 表示不设上限
+	MaxFileMB int `yaml:"maxFileMB"`
 }
 
 // AudioScreeningConfig 音频初筛配置（#84）。规则层与打分层的淘汰原因统一

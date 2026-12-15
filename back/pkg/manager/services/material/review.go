@@ -377,6 +377,10 @@ func fileContentType(key string) string {
 		return "audio/ogg"
 	case strings.HasSuffix(key, ".flac"):
 		return "audio/flac"
+	case strings.HasSuffix(key, ".glb"):
+		return "model/gltf-binary"
+	case strings.HasSuffix(key, ".gltf"):
+		return "model/gltf+json"
 	case strings.HasSuffix(key, ".mp4"):
 		return "video/mp4"
 	case strings.HasSuffix(key, ".webm"):

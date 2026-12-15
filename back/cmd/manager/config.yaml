@@ -77,6 +77,19 @@ generation:
     #   model: "flux2_klein_4b_fp8.safetensors"   # 仅入库存档用；实际模型由 workflow 固定
     #   adapter: "comfyui"
     #   workflow: '{"4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "${model}"}}, "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "${prompt}", "clip": ["4", 1]}}, "5": {"class_type": "EmptyLatentImage", "inputs": {"width": "${width}", "height": "${height}", "batch_size": 1}}, "3": {"class_type": "KSampler", "inputs": {"seed": "${seed}", "steps": 4, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1, "model": ["4", 0], "positive": ["6", 0], "negative": ["6", 0], "latent_image": ["5", 0]}}, "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}}, "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "toresa", "images": ["8", 0]}}}'
+    # 本地图生 3D（#75，选型依据 research/local-video-3d-models）：同 ComfyUI
+    # 单实例（comfyui 域，与生图共用），Hunyuan3D-2（shape-only / 2mini）
+    # 原生出 glb。workflow 为 ComfyUI API 格式模板，占位符 ${source}/（上传后的源图引用名）与 ${seed} 由 Adapter 注入（无 ${prompt}——源图直驱，
+    # 无 caption 腿）；快照 PNG 由工作流顺带产出（SaveImage 类节点），仅作
+    # 3D 初筛打分输入。3D 单张耗时长，waitTimeout 配大值（ADR-0010）。
+    # workflow/产物键名等仅 fake 验证的形状见 comfyui-adapter.md 真机核对项
+    # - name: "comfyui-3d"
+    #   type: "generate"
+    #   baseURL: "http://host.containers.internal:8188"
+    #   model: "hunyuan3d-2mini"   # 仅入库存档用（Asset.model）
+    #   adapter: "comfyui"
+    #   waitTimeout: 3600          # 3D 长任务：等待上限 60 分钟（秒，ADR-0010）
+    #   workflow: '{"10": {"class_type": "LoadImage", "inputs": {"image": "${source}"}}, "1": {"class_type": "Hunyuan3Dv2", "inputs": {"image": ["10", 0], "seed": "${seed}"}}, "20": {"class_type": "SaveGLB", "inputs": {"mesh": ["1", 0], "filename_prefix": "toresa3d"}}, "21": {"class_type": "SaveImage", "inputs": {"filename_prefix": "toresa3d", "images": ["1", 1]}}}'
     # 本地视频生成（#74 t2v 再生成 + i2v 变换）：与 comfyui-local 同一 ComfyUI
     # 实例（comfyui 域内排队，ADR-0010），workflow 换视频节点（VHS_LoadVideo/
     # VHS_VideoCombine，产物记在 gifs/videos 键），占位符 ${source} 为 i2v 源
@@ -142,6 +155,13 @@ generation:
     #   baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
     #   apiKey: ""
     #   model: "qwen3.8-omni-flash"
+    # 3D 快照评分（#75）：云端 vl 模型（复用图像评分形态），启用
+    # screening.model 时配置；3D 不支持本地 aesthetic Adapter
+    # - name: "model-score"
+    #   type: "score"
+    #   baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    #   apiKey: ""
+    #   model: "qwen3-vl-plus"
   # 初筛：变体进入待审前自动评分与感知指纹判重；profile 为空表示关闭初筛
   screening:
     profile: "aesthetic"        # score 类 profile 名
@@ -157,6 +177,14 @@ generation:
     #   maxSilenceRatio: 0.6      # 静音样本占比上限，超出即淘汰；0 表示不检测
     #   maxClipRatio: 0.02        # 削波样本占比上限，超出即淘汰；0 表示不检测
     #   dedupDistance: 6          # chromaprint 汉明距离 ≤ 该值判为雷同淘汰；0 表示仅完全相同判重
+    # 3D 初筛（#75：规则层 + 快照 vl 打分；无指纹判重，等真机数据后议）；
+    # profile 为空表示 3D 初筛整体关闭（变体直接进入待审）
+    # model:
+    #   profile: "model-score"    # score 类 profile 名（云端 vl，快照打分）
+    #   scoreThreshold: 6.0       # 快照打分低于该值淘汰；0 表示不按分数淘汰（评分仍持久化）
+    #   minTriangles: 100         # 面数下限，低于即淘汰；0 表示不设下限
+    #   maxTriangles: 500000      # 面数上限，超出即淘汰；0 表示不设上限
+    #   maxFileMB: 64             # 模型文件大小上限（MB），超出即淘汰；0 表示不设上限
     # 视频初筛（#74：容器规则 + 云端 vl 打分；指纹层 v1 缺席）；
     # profile 为空表示视频初筛整体关闭（与图像/音频链路行为一致）
     # video:

@@ -110,3 +110,78 @@ func TestResolveAudioProfiles(t *testing.T) {
 	require.Equal(t, "omni-caption", caption)
 	require.Equal(t, "ace-step-local", generate)
 }
+
+// ---- 3D 改造工具（#75）：参数解析与确认卡文本契约（与音频工具同构）----
+
+func TestParseModelRefineArgsDefaults(t *testing.T) {
+	args, reject := parseModelRefineArgs(`{"sourceIDs":["a","b"]}`, 0)
+	require.Empty(t, reject)
+	require.Equal(t, []string{"a", "b"}, args.SourceIDs)
+	require.Equal(t, 4, args.VariantCount, "variantCount 缺省 4")
+}
+
+func TestParseModelRefineArgsRejects(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"缺 sourceIDs", `{}`, "缺少 sourceIDs"},
+		{"variantCount 过大", `{"sourceIDs":["a"],"variantCount":9}`, "variantCount 超出范围"},
+		{"非法 JSON", `not-json`, "参数不是合法 JSON 对象"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, reject := parseModelRefineArgs(tc.raw, 0)
+			require.Contains(t, reject, tc.want)
+		})
+	}
+}
+
+func TestParseModelRefineArgsBatchOverLimit(t *testing.T) {
+	_, reject := parseModelRefineArgs(`{"sourceIDs":["s1","s2","s3"]}`, 2)
+	require.Contains(t, reject, "最多 2 条")
+}
+
+// 确认卡 Summary 契约（#87 同款）：媒体类型/变体数/源素材数，不含 profile
+// 信息；图生 3D 无 mode 维度（只有变换一态，#71）。
+func TestModelRefineSummaryContract(t *testing.T) {
+	args, reject := parseModelRefineArgs(`{"sourceIDs":["a","b","c"]}`, 0)
+	require.Empty(t, reject)
+	summary := modelRefineSummary(args)
+	require.Contains(t, summary, "图片源素材")
+	require.Contains(t, summary, "图生 3D")
+	require.Contains(t, summary, "3 条")
+	require.Contains(t, summary, "4 个变体")
+	require.NotContains(t, summary, "profile")
+}
+
+// resolveModelProfiles 真实解析（#75）：generate 取第一个 comfyui 型 generate
+// profile；未配置即「未就绪」拒绝（不静默）。3D 无 caption 腿，caption 位恒空。
+func TestResolveModelProfiles(t *testing.T) {
+	h := &Handler{conf: &config.CollectorManager{}}
+
+	// 未配置任何 profile：拒绝且不出名字
+	generate, caption, reject := h.resolveModelProfiles()
+	require.Empty(t, generate)
+	require.Empty(t, caption)
+	require.Contains(t, reject, "未就绪")
+	require.Contains(t, reject, "comfyui")
+
+	// 只有生图型 OpenAI 兼容 profile（无 comfyui）：仍拒绝
+	h.conf.SetGeneration(config.GenerationConfig{Profiles: []config.ProviderProfile{
+		{Name: "image-gen", Type: "generate", Model: "wanx-v1"},
+	}})
+	_, _, reject = h.resolveModelProfiles()
+	require.Contains(t, reject, "未就绪")
+
+	// comfyui 型 profile 在列：返回第一个匹配（其他型不干扰选名）
+	h.conf.SetGeneration(config.GenerationConfig{Profiles: []config.ProviderProfile{
+		{Name: "image-gen", Type: "generate", Model: "wanx-v1"},
+		{Name: "comfyui-3d", Type: "generate", Model: "hunyuan3d-2mini", Adapter: "comfyui"},
+	}})
+	generate, caption, reject = h.resolveModelProfiles()
+	require.Empty(t, reject)
+	require.Equal(t, "comfyui-3d", generate)
+	require.Empty(t, caption, "3D 无 caption 腿（#75）")
+}

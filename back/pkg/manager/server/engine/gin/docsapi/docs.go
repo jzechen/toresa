@@ -2448,6 +2448,31 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_jzechen_toresa_pkg_manager_dto.ModelScreeningSetting": {
+            "type": "object",
+            "properties": {
+                "maxFileMB": {
+                    "description": "MaxFileMB 模型文件大小上限（MB），0 表示不设上限",
+                    "type": "integer"
+                },
+                "maxTriangles": {
+                    "description": "MaxTriangles 面数上限，0 表示不设上限",
+                    "type": "integer"
+                },
+                "minTriangles": {
+                    "description": "MinTriangles 面数下限，0 表示不设下限",
+                    "type": "integer"
+                },
+                "profile": {
+                    "description": "Profile score 类 profile 名（云端 vl 模型）；空表示 3D 初筛整体关闭",
+                    "type": "string"
+                },
+                "scoreThreshold": {
+                    "description": "ScoreThreshold 快照打分阈值，0 表示不按分数淘汰",
+                    "type": "number"
+                }
+            }
+        },
         "github_com_jzechen_toresa_pkg_manager_dto.NullRsp": {
             "type": "object"
         },
@@ -2732,7 +2757,7 @@ const docTemplate = `{
                     "type": "number"
                 },
                 "audio": {
-                    "description": "Audio 音频初筛参数（#84）；Profile 空表示音频初筛整体关闭。\nsettings 是 generation 节的整段替换语义（PUT/落库/重启加载都走同一\n形状），audio 缺席即被清零——必须与 config.ScreeningConfig 字段一一\n对应，否则 yaml 配好的音频初筛会被一次 PUT（或重启叠加）静默关闭",
+                    "description": "Audio 音频初筛参数（#84）；Video 视频初筛参数（#74）；Model 3D 初筛\n参数（#75）。三者同样受整段替换语义约束——必须与 config.ScreeningConfig\n字段一一对应，否则 yaml 配好的段会被一次 PUT（或重启叠加）静默清零",
                     "allOf": [
                         {
                             "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AudioScreeningSetting"
@@ -2743,12 +2768,20 @@ const docTemplate = `{
                     "description": "DedupDistance 感知指纹判重距离",
                     "type": "integer"
                 },
+                "model": {
+                    "description": "Model 3D 初筛参数（#75）；Profile 空表示 3D 初筛整体关闭",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ModelScreeningSetting"
+                        }
+                    ]
+                },
                 "profile": {
                     "description": "Profile score 类 profile 名；空表示初筛关闭",
                     "type": "string"
                 },
                 "video": {
-                    "description": "Video 视频初筛参数（#74）；Profile 空表示视频初筛整体关闭。\n整段替换语义同 audio（缺席即清零，字段与 config 层一一对应）",
+                    "description": "Video 视频初筛参数（#74）；Profile 空表示视频初筛整体关闭。",
                     "allOf": [
                         {
                             "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.VideoScreeningSetting"
@@ -2901,7 +2934,6 @@ const docTemplate = `{
         "github_com_jzechen_toresa_pkg_manager_dto.TriggerRefinementReq": {
             "type": "object",
             "required": [
-                "captionProfile",
                 "generateProfile",
                 "sourceIDs",
                 "variantCount"

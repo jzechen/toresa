@@ -96,6 +96,45 @@ func (h *Handler) buildAudioScreeningPolicy() (*audioScreeningPolicy, error) {
 	}, nil
 }
 
+// modelScreeningPolicy 3D 初筛策略（#75：本地规则 + 快照 vl 打分，无指纹
+// 判重），与图像/音频策略同构分层。打分把工作流快照 PNG 按图像形态喂
+// score 类 profile（复用图像评分形状，无需 input_audio 式扩展）；快照缺失
+// 时跳过打分（工作流未产出快照不阻断链路，变体直接待审）。
+// 未配置 score 类 profile 时为 nil，3D 初筛整体关闭。
+type modelScreeningPolicy struct {
+	scorer         generation.Scorer
+	scoreThreshold float64 // 快照打分阈值，低于即淘汰；0 表示不按分数淘汰
+	minTriangles   int     // 面数下限，低于即淘汰；0 表示不设下限
+	maxTriangles   int     // 面数上限，超出即淘汰；0 表示不设上限
+	maxFileMB      int     // 模型文件大小上限（MB），超出即淘汰；0 表示不设上限
+}
+
+// buildModelScreeningPolicy 从生成配置构造 3D 初筛策略（#75）。
+// profile 未配置返回 nil（3D 初筛整体关闭，链路不中断）；快照打分要求云端
+// OpenAI 兼容形态（image data/URL），非标 Adapter 视为配置错误（与音频
+// 打分同一口径，#84 先例）。
+func (h *Handler) buildModelScreeningPolicy() (*modelScreeningPolicy, error) {
+	gen := h.conf.GenerationSnapshot()
+	m := gen.Screening.Model
+	if m.Profile == "" {
+		return nil, nil
+	}
+	profile, err := gen.Profile(m.Profile, config.ProviderTypeScore)
+	if err != nil {
+		return nil, err
+	}
+	if profile.Adapter != "" {
+		return nil, fmt.Errorf("model score profile %q must use the OpenAI-compatible image form, got adapter %q", m.Profile, profile.Adapter)
+	}
+	return &modelScreeningPolicy{
+		scorer:         generation.NewClient(*profile),
+		scoreThreshold: m.ScoreThreshold,
+		minTriangles:   m.MinTriangles,
+		maxTriangles:   m.MaxTriangles,
+		maxFileMB:      m.MaxFileMB,
+	}, nil
+}
+
 // videoScreeningPolicy 视频初筛策略（#74：容器规则 + 云端 vl 打分；指纹层
 // v1 缺席——纯 Go 抽帧不可行且部署禁 ffmpeg CLI，Asset.Vfp 恒 0、判重跳过，
 // 取舍记录见票-resolution），与图像/音频策略同构分层。
@@ -134,6 +173,50 @@ func (h *Handler) buildVideoScreeningPolicy() (*videoScreeningPolicy, error) {
 		maxWidth:       v.MaxWidth,
 		maxHeight:      v.MaxHeight,
 	}, nil
+}
+
+// screenModelVariant 对 3D 变体执行初筛（#75，与 audio screenVariant 同构
+// 分层）：本地规则（glb 可解析/面数/文件大小）→ 快照 vl 打分；无指纹判重
+// （#71 明示 3D 感知指纹等真机数据后议）。
+// data 为 glb 字节，snapshot 为工作流快照图字节（可为空）。
+// 规则层在打分之前短路：被规则淘汰的变体不再消耗云端评分调用，分数落 0；
+// glb 不可解析是硬缺陷（无云端兜底），直接淘汰（复用 score_below_threshold）。
+// 快照缺失时跳过打分（不淘汰，链路不中断）；打分调用失败返回 error。
+func (h *Handler) screenModelVariant(ctx context.Context, policy *modelScreeningPolicy, data, snapshot []byte) (status string, score float64, rejectReason string, err error) {
+	// 规则层
+	if policy.maxFileMB > 0 && int64(policy.maxFileMB)<<20 < int64(len(data)) {
+		klog.InfoS("model variant rejected by local rules", "rule", "fileSize", "bytes", len(data), "maxMB", policy.maxFileMB)
+		return mdb.AssetRejected, 0, mdb.AssetRejectLowScore, nil
+	}
+	info, parseErr := screening.ParseGLB(data)
+	if parseErr != nil {
+		klog.InfoS("model variant rejected: glb unparseable", "reason", parseErr)
+		return mdb.AssetRejected, 0, mdb.AssetRejectLowScore, nil
+	}
+	switch {
+	case policy.minTriangles > 0 && info.Triangles < policy.minTriangles:
+		klog.InfoS("model variant rejected by local rules", "rule", "minTriangles", "triangles", info.Triangles, "min", policy.minTriangles)
+		return mdb.AssetRejected, 0, mdb.AssetRejectLowScore, nil
+	case policy.maxTriangles > 0 && info.Triangles > policy.maxTriangles:
+		klog.InfoS("model variant rejected by local rules", "rule", "maxTriangles", "triangles", info.Triangles, "max", policy.maxTriangles)
+		return mdb.AssetRejected, 0, mdb.AssetRejectLowScore, nil
+	}
+
+	// 快照 vl 打分（快照 PNG 按 image data 喂 score 类 profile）；无快照可
+	// 打分时跳过（分数 0，供终审对照），不淘汰
+	if len(snapshot) == 0 {
+		klog.V(4).InfoS("skip model scoring: workflow produced no snapshot")
+		return mdb.AssetPendingReview, 0, "", nil
+	}
+	rsp, scoreErr := policy.scorer.Score(ctx, &generation.ScoreRequest{ImageData: snapshot})
+	if scoreErr != nil {
+		return "", 0, "", fmt.Errorf("model snapshot scoring failed with %w", scoreErr)
+	}
+	score = rsp.Score
+	if policy.scoreThreshold > 0 && score < policy.scoreThreshold {
+		return mdb.AssetRejected, score, mdb.AssetRejectLowScore, nil
+	}
+	return mdb.AssetPendingReview, score, "", nil
 }
 
 // screenVariant 对变体执行初筛：美学评分 + 感知指纹判重。

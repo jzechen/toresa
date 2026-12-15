@@ -20,6 +20,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -793,7 +794,7 @@ func TestAgentSecondCollectRefused(t *testing.T) {
 	require.EqualValues(t, 1, countDocs(t, mgo, mdb.CollectTaskCollection))
 }
 
-// ---- A-T8：工具集恒为 6 个业务工具，管理端能力不进工具集 ----
+// ---- A-T8：工具集恒为 8 个业务工具（#74 视频改造、#75 3D 改造入集），管理端能力不进工具集 ----
 
 func TestAgentToolsetExactlySevenBusinessTools(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
@@ -809,7 +810,8 @@ func TestAgentToolsetExactlySevenBusinessTools(t *testing.T) {
 
 	require.Equal(t, []string{
 		"create_collect_task", "trigger_refinement", "trigger_audio_refinement",
-		"trigger_video_refinement", "list_sources", "browse_assets", "get_material_detail",
+		"trigger_video_refinement", "trigger_model_refinement",
+		"list_sources", "browse_assets", "get_material_detail",
 	}, llm.toolNamesOf(0))
 
 	// 管理端能力不进工具集（终审/settings/review-queue/下载）
@@ -1128,4 +1130,167 @@ func TestAgentAudioRefineConfirmedExecutesTransform(t *testing.T) {
 	}
 	require.GreaterOrEqual(t, ace.uploads, 4, "每变体先上传源音频")
 	require.Equal(t, true, ace.submitted()[0][19], "a2a 提交 audio2audio_enable 打开")
+}
+
+// ---- 3D 改造工具（#75）：链路就绪后确认卡 → 端到端执行 ----
+
+// newAgentImageServer 图片源假服务端：任意路径回放 agentTestPNG（图生 3D
+// 的源图实时代理形态）。
+func newAgentImageServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(testPNG(t))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// fakeAgentComfy3D 图生 3D 假服务端（agent 用例）：受理 workflow 并产出
+// glb + 快照（/upload/image 接受源图）。
+type fakeAgentComfy3D struct {
+	mu      sync.Mutex
+	server  *httptest.Server
+	prompts []map[string]interface{}
+	uploads int
+}
+
+func newAgentComfy3D(t *testing.T) *fakeAgentComfy3D {
+	t.Helper()
+	f := &fakeAgentComfy3D{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/upload/image", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		f.mu.Lock()
+		f.uploads++
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"name": "source.png", "subfolder": ""}`))
+	})
+	mux.HandleFunc("/prompt", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Prompt map[string]interface{} `json:"prompt"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		f.mu.Lock()
+		f.prompts = append(f.prompts, body.Prompt)
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"prompt_id": "m1", "number": 1}`))
+	})
+	mux.HandleFunc("/history/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"m1": {"status": {"status_str": "success", "completed": true, "messages": []}, "outputs": {` +
+			`"20": {"gltf": [{"filename": "mesh_00001_.glb", "subfolder": "", "type": "output"}]},` +
+			`"21": {"images": [{"filename": "snap_00001_.png", "subfolder": "", "type": "output"}]}}}}`))
+	})
+	mux.HandleFunc("/view", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("glTF-mesh-or-snap-bytes"))
+	})
+	f.server = httptest.NewServer(mux)
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+func (f *fakeAgentComfy3D) submitted() []map[string]interface{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]map[string]interface{}(nil), f.prompts...)
+}
+
+func (f *fakeAgentComfy3D) uploadCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.uploads
+}
+
+// insertAgentImageSource 图片源素材夹具（3D 改造的源，实时代理形态无对象）。
+func insertAgentImageSource(t *testing.T, mgo mdb.Interface, sourceURL, keyword string) string {
+	t.Helper()
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	now := time.Now()
+	sm := mdb.SourceMaterial{
+		Id_:         "agent-img-" + keyword,
+		MediaType:   mdb.MediaTypeImage,
+		Keyword:     keyword,
+		Title:       "Agent photo " + keyword,
+		SourceURL:   sourceURL,
+		Thumbnail:   sourceURL,
+		License:     "by",
+		Attribution: "Agent photo",
+		Status:      mdb.SourceMaterialCollected,
+		CollectedAt: now,
+		UpdatedAt:   now,
+	}
+	_, err = coll.InsertOne(context.Background(), sm)
+	require.NoError(t, err)
+	return sm.Id_
+}
+
+const agentModelWorkflow = `{
+  "10": {"class_type": "LoadImage", "inputs": {"image": "${source}"}},
+  "1": {"class_type": "Hunyuan3Dv2", "inputs": {"image": ["10", 0], "seed": "${seed}"}},
+  "20": {"class_type": "SaveGLB", "inputs": {"mesh": ["1", 0], "filename_prefix": "toresa3d"}},
+  "21": {"class_type": "SaveImage", "inputs": {"filename_prefix": "toresa3d", "images": ["1", 1]}}
+}`
+
+// TestAgentModelRefineConfirmedExecutes 链路就绪后（#75）：模型调
+// trigger_model_refinement → 出确认卡 → 确认后按服务端解析的 comfyui-3d
+// profile 端到端执行，ComfyUI 收到图生 3D 提交，任务落库 media_type=model、
+// mode=transform、CaptionProfile 空（无 caption 腿）。
+func TestAgentModelRefineConfirmedExecutes(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	comfy := newAgentComfy3D(t)
+	imgSrv := newAgentImageServer(t)
+	llm := newToolLLM(t, func(seq int, req toolLLMRequest) toolLLMStep {
+		if seq == 0 {
+			return toolLLMStep{ToolCalls: []toolLLMCall{{
+				ID: "call-a", Name: "trigger_model_refinement",
+				Args: `{"sourceIDs":["agent-img-cover"],"variantCount":4}`,
+			}}}
+		}
+		return toolLLMStep{Content: "3D 改造任务已发起。"}
+	})
+	storageCfg := startMinIOStorage(t)
+	h, mgo := newToolEngineWithStorage(t, llm, fakeOV, fakeGen, 0, 0, storageCfg,
+		config.ProviderProfile{Name: "comfyui-3d", Type: "generate", BaseURL: comfy.server.URL, Model: "hunyuan3d-2mini", Adapter: "comfyui", Workflow: agentModelWorkflow},
+	)
+	insertAgentImageSource(t, mgo, imgSrv.URL+"/source.png", "cover")
+
+	d := doJSON(t, h, http.MethodPost, agentBase+"/chats", nil)
+	chatID, _ := d["chatID"].(string)
+	frames, _ := postMessage(t, h, chatID, map[string]string{"content": "把这张图生成 4 个 3D 变体"})
+
+	cf, ok := frameOf(t, frames, "pending_confirm")
+	require.True(t, ok, "链路就绪应出确认卡，实际帧: %+v", frames)
+	cid, tool, _, _ := confirmPayload(t, cf)
+	require.Equal(t, "trigger_model_refinement", tool)
+	require.EqualValues(t, 0, countDocs(t, mgo, mdb.RefineTaskCollection), "确认前不落任务")
+
+	// 确认后真实执行：改造任务落库 media_type=model / mode=transform，
+	// CaptionProfile 为空（无 caption 腿，#75）
+	frames, _ = postConfirm(t, h, chatID, fmt.Sprintf(`{"confirmID":%q,"action":"confirm"}`, cid))
+	_, hasDone := frameOf(t, frames, "done")
+	require.True(t, hasDone)
+
+	coll, err := mgo.GetCollection("toresa_test", mdb.RefineTaskCollection)
+	require.NoError(t, err)
+	var task mdb.RefineTask
+	require.NoError(t, coll.FindOne(context.Background(), bson.D{}).Decode(&task))
+	require.Equal(t, mdb.MediaTypeModel, task.MediaType)
+	require.Equal(t, mdb.ModeTransform, task.Mode)
+	require.Equal(t, "", task.CaptionProfile)
+	require.Equal(t, "comfyui-3d", task.GenerateProfile, "generate profile 由服务端解析")
+
+	// ComfyUI 收到图生 3D 提交（每变体上传源图一次）
+	deadline := time.Now().Add(30 * time.Second)
+	for comfy.uploadCount() < 4 {
+		require.True(t, time.Now().Before(deadline), "comfyui not called in time")
+		time.Sleep(20 * time.Millisecond)
+	}
+	require.Len(t, comfy.submitted(), 4)
 }

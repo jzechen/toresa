@@ -841,3 +841,68 @@ func TestPutGenerationSettingsValidation(t *testing.T) {
 		})
 	}
 }
+
+// TestGenerationSettingsScreeningModelRoundTrip 3D 初筛配置（#75）随 settings
+// 往返不丢：yaml 引导值 GET 可见、PUT 回写不丢（库内 + 热生效）——settings
+// 是 generation 节的整段替换语义，DTO 缺 model 节会把 yaml 配好的 3D 初筛
+// 一次 PUT 静默清零。
+func TestGenerationSettingsScreeningModelRoundTrip(t *testing.T) {
+	mgo := startMongo(t)
+	cfg := newSettingsTestConfig()
+	cfg.Generation.Screening.Model = config.ModelScreeningConfig{
+		Profile:        "vlm-score",
+		ScoreThreshold: 6.0,
+		MinTriangles:   100,
+		MaxTriangles:   500000,
+		MaxFileMB:      64,
+	}
+	h := newAdminTestEngine(t, cfg, mgo)
+	token, _ := login(t, h, "admin", "settings-pass-1")
+
+	screeningModel := func(rec *httptest.ResponseRecorder) map[string]interface{} {
+		s, _ := decodeData(t, rec)["screening"].(map[string]interface{})
+		m, _ := s["model"].(map[string]interface{})
+		return m
+	}
+
+	// GET（无 settings 文档）：yaml 引导的 model 配置可见
+	rec := authedRaw(t, h, http.MethodGet, settingsGenerationPath, token, nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	m := screeningModel(rec)
+	require.NotNil(t, m, "GET 应携带 screening.model")
+	require.Equal(t, "vlm-score", m["profile"])
+	require.Equal(t, float64(100), m["minTriangles"])
+	require.Equal(t, float64(64), m["maxFileMB"])
+
+	// PUT 带 model 回写：库内与热生效都不丢
+	put := map[string]interface{}{
+		"profiles": []map[string]interface{}{
+			{"name": "vlm-score", "type": config.ProviderTypeScore, "baseURL": "https://score.example.com", "apiKey": "sk-score-secret-9999", "model": "qwen-vl"},
+		},
+		"screening": map[string]interface{}{
+			"model": map[string]interface{}{
+				"profile": "vlm-score", "scoreThreshold": 6.0,
+				"minTriangles": 100, "maxTriangles": 500000, "maxFileMB": 64,
+			},
+		},
+	}
+	data := authedJSON(t, h, http.MethodPut, settingsGenerationPath, token, put)
+	require.Equal(t, true, data["applied"])
+
+	rec = authedRaw(t, h, http.MethodGet, settingsGenerationPath, token, nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	m = screeningModel(rec)
+	require.Equal(t, "vlm-score", m["profile"], "PUT 回写后 GET 不丢 model")
+	require.Equal(t, float64(500000), m["maxTriangles"])
+
+	coll, err := mgo.GetCollection("toresa_test", mdb.SettingsCollection)
+	require.NoError(t, err)
+	var doc mdb.GenerationSettingsDoc
+	require.NoError(t, coll.FindOne(ctxBackground(), bson.D{{Key: "_id", Value: "generation"}}).Decode(&doc))
+	require.Equal(t, "vlm-score", doc.Screening.Model.Profile, "model 配置落库（重启叠加不丢）")
+
+	// 热生效：运行中配置同步替换
+	gen := cfg.GenerationSnapshot()
+	require.Equal(t, "vlm-score", gen.Screening.Model.Profile)
+	require.Equal(t, 100, gen.Screening.Model.MinTriangles)
+}

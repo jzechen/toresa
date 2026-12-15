@@ -98,6 +98,7 @@ func (h *Handler) generationSettingsFromConf() *dto.GenerationSettings {
 			AestheticThreshold: gen.Screening.AestheticThreshold,
 			DedupDistance:      gen.Screening.DedupDistance,
 			Audio:              audioScreeningSetting(gen.Screening.Audio),
+			Model:              modelScreeningSetting(gen.Screening.Model),
 			Video:              videoScreeningSetting(gen.Screening.Video),
 		},
 	}
@@ -207,6 +208,11 @@ func validateGenerationSettings(req *dto.GenerationSettings) error {
 	}
 	if req.Screening.Audio.Profile != "" {
 		if p := findProfileSetting(req.Profiles, req.Screening.Audio.Profile); p == nil || p.Type != config.ProviderTypeScore {
+			return errcode.InvalidArgument
+		}
+	}
+	if req.Screening.Model.Profile != "" {
+		if p := findProfileSetting(req.Profiles, req.Screening.Model.Profile); p == nil || p.Type != config.ProviderTypeScore {
 			return errcode.InvalidArgument
 		}
 	}
@@ -356,6 +362,7 @@ func generationConfigFromSettings(s *dto.GenerationSettings) config.GenerationCo
 			AestheticThreshold: s.Screening.AestheticThreshold,
 			DedupDistance:      s.Screening.DedupDistance,
 			Audio:              audioScreeningConfig(s.Screening.Audio),
+			Model:              modelScreeningConfig(s.Screening.Model),
 			Video:              videoScreeningConfig(s.Screening.Video),
 		},
 	}
@@ -387,6 +394,29 @@ func audioScreeningConfig(a dto.AudioScreeningSetting) config.AudioScreeningConf
 		MaxSilenceRatio: a.MaxSilenceRatio,
 		MaxClipRatio:    a.MaxClipRatio,
 		DedupDistance:   a.DedupDistance,
+	}
+}
+
+// modelScreeningSetting config.ModelScreeningConfig → API 形状（#75）。
+func modelScreeningSetting(m config.ModelScreeningConfig) dto.ModelScreeningSetting {
+	return dto.ModelScreeningSetting{
+		Profile:        m.Profile,
+		ScoreThreshold: m.ScoreThreshold,
+		MinTriangles:   m.MinTriangles,
+		MaxTriangles:   m.MaxTriangles,
+		MaxFileMB:      m.MaxFileMB,
+	}
+}
+
+// modelScreeningConfig API 形状 → config.ModelScreeningConfig（与
+// modelScreeningSetting 互为反向映射，字段一一对应）。
+func modelScreeningConfig(m dto.ModelScreeningSetting) config.ModelScreeningConfig {
+	return config.ModelScreeningConfig{
+		Profile:        m.Profile,
+		ScoreThreshold: m.ScoreThreshold,
+		MinTriangles:   m.MinTriangles,
+		MaxTriangles:   m.MaxTriangles,
+		MaxFileMB:      m.MaxFileMB,
 	}
 }
 

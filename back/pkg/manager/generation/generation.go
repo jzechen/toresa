@@ -59,6 +59,17 @@ type AudioTransformer interface {
 	SupportAudio2Audio() bool
 }
 
+// ModelGenerator 图生 3D 能力接口（#75）：3D 改造任务（transform，源为
+// image 型素材、无 caption 腿）在触发时按此断言 generate profile 是否具备
+// 产出网格模型的能力，配生图/生音频型 profile 触发即拒（#81 触发即拒的
+// 同一纪律）。不塞进 Interface：塞进去则所有 adapter「名义支持」，触发侧
+// 断言失效（ace-step #81 决策 3）。
+type ModelGenerator interface {
+	// GenerateModel 以源图驱动 3D 生成服务，产出一个网格模型变体
+	//（glTF/glb），快照图（预览帧）随产物一并返回供初筛打分
+	GenerateModel(ctx context.Context, req *GenerateModelRequest) (*GeneratedModel, error)
+}
+
 // VideoGenerator 文生视频能力接口（#74）：视频改造任务（t2v 再生成）在触发
 // 时按此断言 generate profile 是否具备产出视频的能力，配生图型 OpenAI 兼容
 // profile 触发即拒。comfyui Adapter 是当前唯一实现（视频/生图同走 ComfyUI
@@ -184,6 +195,31 @@ type GeneratedAudio struct {
 	Seed int64
 	// Format 实际容器格式（扩展名，无点）：Content-Type 与入库存档推导用
 	Format string
+}
+
+// GenerateModelRequest 图生 3D 请求（#75）：源图是唯一驱动输入（变换直驱，
+// 无 caption——GLOSSARY「图生 3D」），seed 保证产物可追溯可复现（ADR-0003）。
+type GenerateModelRequest struct {
+	// SourceImage 源素材图片字节（image 源素材无 MinIO 对象，实时代理，
+	// 由编排层从 SourceURL 现取后传入）
+	SourceImage []byte
+	// Seed 随机种子，保证产物可追溯可复现（ADR-0003）
+	Seed int64
+}
+
+// GeneratedModel 生成的网格模型（glTF/glb）。
+type GeneratedModel struct {
+	// Data 模型文件字节（glb 容器）
+	Data []byte
+	// Seed 本次生成实际使用的种子（响应未回传时等于请求值）
+	Seed int64
+	// Format 模型容器格式（扩展名，无点，如 glb）：Content-Type 与入库
+	// key 推导用
+	Format string
+	// Snapshot 快照图字节（生成服务顺带产出的预览帧，PNG/JPG），供 3D 初筛
+	// 的 vl 打分输入（Asset.SnapshotKey 仅打分用与备查，#71）；工作流未产出
+	// 快照时为空，初筛按「无快照可打分」跳过评分
+	Snapshot []byte
 }
 
 // GenerateVideoRequest 文生视频/图生视频请求（#74，t2v 再生成与 i2v 变换）。
