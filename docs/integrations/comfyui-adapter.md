@@ -42,6 +42,36 @@ Adapter 渲染模板后提交，占位符共五种：
 
 模板中残留未注入的 `${...}` 在提交前即报错，不进服务端。
 
+## 图生 3D（#75，`GenerateModel` 能力接口）
+
+3D 改造（transform，源为 image 型素材）走 ComfyUI 的 `ModelGenerator` 能力接口（能力断言触发即拒，同音频 #81 纪律）：
+
+1. `POST {baseURL}/upload/image`（multipart，字段 `image`，`overwrite=true`）上传源图，取响应 `name`（有 `subfolder` 时拼 `subfolder/name`）；
+2. 渲染模型 workflow 模板——占位符只有 `${image}`（上传后的源图文件名，可内嵌）、`${seed}`（数字）、`${model}`；**无 `${prompt}`**（3D 变换源图直驱、无 caption 腿，GLOSSARY「图生 3D」），模板残留 `${prompt}` 提交前即报错；
+3. `POST /prompt` → 轮询 `/history/{prompt_id}` → `GET /view` 下载，与生图同协议；等待上限同样随 profile `waitTimeout`（3D 长任务配 1800–3600）。
+
+产物提取不锁定 `outputs` 键名（逐节点扫全部键，凡 `{filename, subfolder, type}` 文件数组都收），按扩展名分类：`.glb`/`.gltf` 为模型产物，`.png`/`.jpg`/`.jpeg`/`.webp` 为快照（打分输入与备查，`Asset.SnapshotKey`，UI 不消费）。已完成却无模型产物立即报错（不空等到超时，避免白占模态域槽）。glb 下载单独限界 200MiB（通用响应上限 20MiB 偏紧）。
+
+### 3D workflow 模板样例（Hunyuan3D-2 shape-only / 2mini）
+
+```json
+{
+  "10": {"class_type": "LoadImage", "inputs": {"image": "${image}"}},
+  "1":  {"class_type": "Hunyuan3Dv2", "inputs": {"image": ["10", 0], "seed": "${seed}"}},
+  "20": {"class_type": "SaveGLB", "inputs": {"mesh": ["1", 0], "filename_prefix": "toresa3d"}},
+  "21": {"class_type": "SaveImage", "inputs": {"filename_prefix": "toresa3d", "images": ["1", 1]}}
+}
+```
+
+### 真机核对项（仅 fake 验证，CODING_STANDARDS 规则 8）
+
+- `/upload/image` 的 multipart 字段名、`overwrite` 参数与响应 `{name, subfolder}` 形状：按 ComfyUI 官方 API 文档假定，**未经真机核对**；
+- Hunyuan3D 类节点在 `outputs` 下的产物键名（样例假定 `gltf`，SaveGLB 类节点的实际记录键名未核验）与快照产出节点（是否有现成快照输出，或需另接渲染/预览节点）；
+- `${image}` 在 LoadImage 节点是否接受 `subfolder/name` 复合值；
+- glb 产物实际体积分布（核对 200MiB 下载限界与 `screening.model.maxFileMB` 缺省建议值）；
+- 3D 单张耗时 @8GB（核对 `waitTimeout` 建议值）。
+
+
 ## FLUX.2-Klein 4B Distilled 工作流模板（首选模型）
 
 权重包 `Comfy-Org/flux2-klein`：`flux2_klein_4b_fp8.safetensors`（模型）+ `qwen_3_4b_fp4_flux2.safetensors`（文本编码器）+ `flux2-vae.safetensors`，放入 `ComfyUI/models/` 对应目录。4 步蒸馏、CFG 1：
