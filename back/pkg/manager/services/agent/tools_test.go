@@ -794,9 +794,9 @@ func TestAgentSecondCollectRefused(t *testing.T) {
 	require.EqualValues(t, 1, countDocs(t, mgo, mdb.CollectTaskCollection))
 }
 
-// ---- A-T8：工具集恒为 7 个业务工具（#75 起 3D 改造入集），管理端能力不进工具集 ----
+// ---- A-T8：工具集恒为 8 个业务工具（#74 视频改造、#75 3D 改造入集），管理端能力不进工具集 ----
 
-func TestAgentToolsetExactlySixBusinessTools(t *testing.T) {
+func TestAgentToolsetExactlySevenBusinessTools(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	llm := newToolLLM(t, func(seq int, req toolLLMRequest) toolLLMStep {
@@ -810,7 +810,8 @@ func TestAgentToolsetExactlySixBusinessTools(t *testing.T) {
 
 	require.Equal(t, []string{
 		"create_collect_task", "trigger_refinement", "trigger_audio_refinement",
-		"trigger_model_refinement", "list_sources", "browse_assets", "get_material_detail",
+		"trigger_video_refinement", "trigger_model_refinement",
+		"list_sources", "browse_assets", "get_material_detail",
 	}, llm.toolNamesOf(0))
 
 	// 管理端能力不进工具集（终审/settings/review-queue/下载）
@@ -1230,7 +1231,7 @@ func insertAgentImageSource(t *testing.T, mgo mdb.Interface, sourceURL, keyword 
 }
 
 const agentModelWorkflow = `{
-  "10": {"class_type": "LoadImage", "inputs": {"image": "${image}"}},
+  "10": {"class_type": "LoadImage", "inputs": {"image": "${source}"}},
   "1": {"class_type": "Hunyuan3Dv2", "inputs": {"image": ["10", 0], "seed": "${seed}"}},
   "20": {"class_type": "SaveGLB", "inputs": {"mesh": ["1", 0], "filename_prefix": "toresa3d"}},
   "21": {"class_type": "SaveImage", "inputs": {"filename_prefix": "toresa3d", "images": ["1", 1]}}

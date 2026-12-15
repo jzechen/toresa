@@ -27,12 +27,18 @@ import (
 
 // fakeLocalComfyUI ComfyUI workflow 异步协议的最小假服务端（material 链路
 // 测试用）：/prompt 受理，/history 按 gate 放行产出，可注入执行失败。
+// enableVideo 切换视频形态：产物记在 VHS 的 gifs 键、/view 返回视频字节
+// （payload 可按 /view 调用序注入），/upload/image 记录 i2v 源上传（#74）。
 type fakeLocalComfyUI struct {
 	mu        sync.Mutex
 	server    *httptest.Server
 	workflows []map[string]interface{}
 	gate      bool // false 时 history 不产出（任务挂起，占住 GPU 互斥）
 	execErr   bool // true 时 history 返回执行失败
+	video     bool // true 时 history 产物在 gifs 键，/view 返回视频字节
+	payload   func(call int) []byte
+	viewCalls int
+	uploads   [][]byte
 }
 
 func newFakeLocalComfyUI(t *testing.T) *fakeLocalComfyUI {
@@ -52,7 +58,7 @@ func newFakeLocalComfyUI(t *testing.T) *fakeLocalComfyUI {
 	})
 	mux.HandleFunc("/history/", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		gate, execErr := f.gate, f.execErr
+		gate, execErr, video := f.gate, f.execErr, f.video
 		f.mu.Unlock()
 		if !gate {
 			_, _ = w.Write([]byte(`{}`))
@@ -62,16 +68,70 @@ func newFakeLocalComfyUI(t *testing.T) *fakeLocalComfyUI {
 		if execErr {
 			status = "error"
 		}
+		outputKey, filename := "images", "out.png"
+		if video {
+			outputKey, filename = "gifs", "out.mp4"
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"p1": {"status": {"status_str": "` + status + `", "completed": true, "messages": []}, "outputs": {"9": {"images": [{"filename": "out.png", "subfolder": "", "type": "output"}]}}}}`))
+		_, _ = w.Write([]byte(`{"p1": {"status": {"status_str": "` + status + `", "completed": true, "messages": []}, "outputs": {"9": {"` + outputKey + `": [{"filename": "` + filename + `", "subfolder": "", "type": "output"}]}}}}`))
 	})
 	mux.HandleFunc("/view", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		call, video, payload := f.viewCalls+1, f.video, f.payload
+		f.viewCalls++
+		f.mu.Unlock()
+		if video {
+			w.Header().Set("Content-Type", "video/mp4")
+			data := testVideoClip(t)
+			if payload != nil {
+				data = payload(call)
+			}
+			_, _ = w.Write(data)
+			return
+		}
 		w.Header().Set("Content-Type", "image/png")
 		_, _ = w.Write(testPNG(t))
+	})
+	// /upload/image ComfyUI 文件上传端点（i2v 源视频注入，#74；图像链路不触发）
+	mux.HandleFunc("/upload/image", func(w http.ResponseWriter, r *http.Request) {
+		file, _, err := r.FormFile("image")
+		if err != nil {
+			http.Error(w, "missing image field", http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+		data := make([]byte, 0, 1024)
+		buf := make([]byte, 1024)
+		for {
+			n, err := file.Read(buf)
+			data = append(data, buf[:n]...)
+			if err != nil {
+				break
+			}
+		}
+		f.mu.Lock()
+		f.uploads = append(f.uploads, data)
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"name": "ComfyUI_toresa_source.mp4", "subfolder": "", "type": "input"}`))
 	})
 	f.server = httptest.NewServer(mux)
 	t.Cleanup(f.server.Close)
 	return f
+}
+
+// enableVideo 切换视频产物形态（gifs 键 + /view 返回视频字节，#74）。
+func (f *fakeLocalComfyUI) enableVideo() {
+	f.mu.Lock()
+	f.video = true
+	f.mu.Unlock()
+}
+
+// uploadCount 已收到的 /upload/image 上传次数（i2v 源视频注入断言）。
+func (f *fakeLocalComfyUI) uploadCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.uploads)
 }
 
 func (f *fakeLocalComfyUI) open() {

@@ -162,6 +162,7 @@ type Asset struct {
 	Score        float64 `bson:"score"`                   // 初筛美学分（未启用初筛时为 0）
 	Phash        int64   `bson:"phash"`                   // 感知指纹（64 位 pHash，位型保存在 int64 中）
 	Afp          int64   `bson:"afp"`                     // 音频指纹（#84，chromaprint 64 位规约，位型保存在 int64 中，0 表示无指纹）
+	Vfp          int64   `bson:"vfp"`                     // 视频指纹（#71 预留，位型保存在 int64 中，0 表示无指纹；#74 v1 抽帧指纹缺席恒 0，见票-resolution）
 	RejectReason string  `bson:"reject_reason,omitempty"` // 淘汰原因（未淘汰为空）
 	// SnapshotKey 3D 变体的快照对象 key（#75，assets/{src}/v{n}.snapshot.png）：
 	// 生成工作流顺带产出的预览帧，仅作 3D 初筛 vl 打分输入与备查，UI 不消费

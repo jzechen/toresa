@@ -79,8 +79,7 @@ generation:
     #   workflow: '{"4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "${model}"}}, "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "${prompt}", "clip": ["4", 1]}}, "5": {"class_type": "EmptyLatentImage", "inputs": {"width": "${width}", "height": "${height}", "batch_size": 1}}, "3": {"class_type": "KSampler", "inputs": {"seed": "${seed}", "steps": 4, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1, "model": ["4", 0], "positive": ["6", 0], "negative": ["6", 0], "latent_image": ["5", 0]}}, "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}}, "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "toresa", "images": ["8", 0]}}}'
     # 本地图生 3D（#75，选型依据 research/local-video-3d-models）：同 ComfyUI
     # 单实例（comfyui 域，与生图共用），Hunyuan3D-2（shape-only / 2mini）
-    # 原生出 glb。workflow 为 ComfyUI API 格式模板，占位符 ${image}/（上传后
-    # 的源图文件名）与 ${seed} 由 Adapter 注入（无 ${prompt}——源图直驱，
+    # 原生出 glb。workflow 为 ComfyUI API 格式模板，占位符 ${source}/（上传后的源图引用名）与 ${seed} 由 Adapter 注入（无 ${prompt}——源图直驱，
     # 无 caption 腿）；快照 PNG 由工作流顺带产出（SaveImage 类节点），仅作
     # 3D 初筛打分输入。3D 单张耗时长，waitTimeout 配大值（ADR-0010）。
     # workflow/产物键名等仅 fake 验证的形状见 comfyui-adapter.md 真机核对项
@@ -90,7 +89,21 @@ generation:
     #   model: "hunyuan3d-2mini"   # 仅入库存档用（Asset.model）
     #   adapter: "comfyui"
     #   waitTimeout: 3600          # 3D 长任务：等待上限 60 分钟（秒，ADR-0010）
-    #   workflow: '{"10": {"class_type": "LoadImage", "inputs": {"image": "${image}"}}, "1": {"class_type": "Hunyuan3Dv2", "inputs": {"image": ["10", 0], "seed": "${seed}"}}, "20": {"class_type": "SaveGLB", "inputs": {"mesh": ["1", 0], "filename_prefix": "toresa3d"}}, "21": {"class_type": "SaveImage", "inputs": {"filename_prefix": "toresa3d", "images": ["1", 1]}}}'
+    #   workflow: '{"10": {"class_type": "LoadImage", "inputs": {"image": "${source}"}}, "1": {"class_type": "Hunyuan3Dv2", "inputs": {"image": ["10", 0], "seed": "${seed}"}}, "20": {"class_type": "SaveGLB", "inputs": {"mesh": ["1", 0], "filename_prefix": "toresa3d"}}, "21": {"class_type": "SaveImage", "inputs": {"filename_prefix": "toresa3d", "images": ["1", 1]}}}'
+    # 本地视频生成（#74 t2v 再生成 + i2v 变换）：与 comfyui-local 同一 ComfyUI
+    # 实例（comfyui 域内排队，ADR-0010），workflow 换视频节点（VHS_LoadVideo/
+    # VHS_VideoCombine，产物记在 gifs/videos 键），占位符 ${source} 为 i2v 源
+    # 视频上传后的服务端引用名。视频产物耗时长，waitTimeout 配 1800–3600
+    #（30–60 分钟，覆盖域内排队）；${source} 模板用于 transform（i2v），
+    # regeneration（t2v）走不含 ${source} 的模板（配置两个 profile 时视频
+    # profile 应配在 comfyui 型中的最前，agent 按配置顺序取第一个）
+    # - name: "comfyui-video"
+    #   type: "generate"
+    #   baseURL: "http://host.containers.internal:8188"
+    #   model: "wan2.2_ti2v_5b_fp16.safetensors"   # 仅入库存档用（Asset.model）
+    #   adapter: "comfyui"
+    #   waitTimeout: 1800          # 视频等待上限，秒（30 分钟，ADR-0010）
+    #   workflow: '{"4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "${model}"}}, "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "${prompt}", "clip": ["4", 1]}}, "7": {"class_type": "VHS_LoadVideo", "inputs": {"video": "${source}"}}, "5": {"class_type": "EmptyHunyuanLatentVideo", "inputs": {"width": "${width}", "height": "${height}", "length": 121, "batch_size": 1}}, "3": {"class_type": "KSampler", "inputs": {"seed": "${seed}", "steps": 4, "cfg": 1.0, "denoise": 1, "model": ["4", 0], "positive": ["6", 0], "negative": ["6", 0], "latent_image": ["5", 0]}}, "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}}, "37": {"class_type": "VHS_VideoCombine", "inputs": {"frame_rate": 24, "images": ["8", 0], "format": "video/h264-mp4"}}}'
     # 本地音频生成（#81 t2a 再生成 + #82 a2a 变换，选型依据 #60）：ACE-Step
     # 官方 Gradio 跑 Windows 原生 127.0.0.1:7865（--cpu_offload true
     # --overlapped_decode true），manager 容器内经 host.containers.internal
@@ -123,6 +136,12 @@ generation:
     #   type: "audio-caption"
     #   baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
     #   model: "qwen3.8-omni-flash"
+    # 云端视频 caption（#74，视频链路的描述腿）：qwen-vl 系兼容模式直连，
+    # 视频按 video_url（data URI 内嵌 base64，形态待真机核对）下发
+    # - name: "qwen-vl-video-caption"
+    #   type: "video-caption"
+    #   baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    #   model: "qwen3-vl-plus"
     - name: "aesthetic"
       type: "score"
       baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
@@ -166,6 +185,15 @@ generation:
     #   minTriangles: 100         # 面数下限，低于即淘汰；0 表示不设下限
     #   maxTriangles: 500000      # 面数上限，超出即淘汰；0 表示不设上限
     #   maxFileMB: 64             # 模型文件大小上限（MB），超出即淘汰；0 表示不设上限
+    # 视频初筛（#74：容器规则 + 云端 vl 打分；指纹层 v1 缺席）；
+    # profile 为空表示视频初筛整体关闭（与图像/音频链路行为一致）
+    # video:
+    #   profile: "aesthetic"      # score 类 profile 名（云端 vl）
+    #   scoreThreshold: 6.0       # 打分低于该值淘汰；0 表示不按分数淘汰（评分仍持久化）
+    #   minDurationMs: 1000       # 时长下限（毫秒），低于即淘汰；0 表示不设下限
+    #   maxDurationMs: 8000       # 时长上限（毫秒），超出即淘汰；0 表示不设上限（兼兜 vl 载荷上限）
+    #   maxWidth: 1920            # 分辨率上限（宽，像素），超出即淘汰；0 表示不检查
+    #   maxHeight: 1080           # 分辨率上限（高，像素），超出即淘汰；0 表示不检查
 # 对象存储（MinIO，S3 兼容）：素材文件入桶，MongoDB 只存元数据（ADR-0004）。
 # 注意：自有素材语音上传（#79）单文件上限 50MiB，但音频改造链路（caption/评分）
 # 的载荷能力只有 base64 <10MB 折算的原始字节（约 7.5MiB）——超大音频上传成功

@@ -13,7 +13,8 @@ import "fmt"
 const (
 	ProviderTypeCaption      = "caption"       // 视觉理解：图像源素材特征描述
 	ProviderTypeAudioCaption = "audio-caption" // 音频理解（云端 omni）：音频源素材特征描述（#80）
-	ProviderTypeGenerate     = "generate"      // 图片生成：变体产出
+	ProviderTypeVideoCaption = "video-caption" // 视频理解（云端 vl）：视频源素材特征描述（#74）
+	ProviderTypeGenerate     = "generate"      // 图片生成：变体产出（视频/3D 同类型走 Adapter）
 	ProviderTypeScore        = "score"         // 美学评分：初筛自动淘汰低分变体
 )
 
@@ -69,6 +70,9 @@ type ScreeningConfig struct {
 	// Audio 音频初筛配置（#84 三件套：规则 + 云端打分 + chromaprint 判重）；
 	// Profile 未配置时音频初筛整体关闭（与图像链路行为一致）
 	Audio AudioScreeningConfig `yaml:"audio"`
+	// Video 视频初筛配置（#74：容器规则 + 云端 vl 打分；指纹层 v1 缺席）；
+	// Profile 未配置时视频初筛整体关闭（与图像/音频链路行为一致）
+	Video VideoScreeningConfig `yaml:"video"`
 	// Model 3D 初筛配置（#75：规则 + 快照 vl 打分，无指纹）；Profile 未配置
 	// 时 3D 初筛整体关闭（变体直接进入待审）
 	Model ModelScreeningConfig `yaml:"model"`
@@ -113,6 +117,28 @@ type AudioScreeningConfig struct {
 	// DedupDistance chromaprint 指纹判重距离（汉明距离 ≤ 该值判为雷同
 	// 并淘汰）；0 表示仅完全相同的指纹判重
 	DedupDistance int `yaml:"dedupDistance"`
+}
+
+// VideoScreeningConfig 视频初筛配置（#74）。规则层与打分层的淘汰原因统一
+// 记 score_below_threshold；指纹层 v1 缺席（纯 Go 抽帧不可行，见票-resolution），
+// 无判重配置项。
+type VideoScreeningConfig struct {
+	// Profile score 类 profile 名（云端 vl 模型，与 video caption 同款
+	// 模型形态）；为空表示视频初筛整体关闭
+	Profile string `yaml:"profile"`
+	// ScoreThreshold 打分阈值：评分低于该值的变体自动淘汰；
+	// 0 表示不按分数淘汰（评分仍持久化，供终审对照）
+	ScoreThreshold float64 `yaml:"scoreThreshold"`
+	// MinDurationMs 时长下限（毫秒），低于即淘汰；0 表示不设下限
+	MinDurationMs int `yaml:"minDurationMs"`
+	// MaxDurationMs 时长上限（毫秒），超出即淘汰；0 表示不设上限。
+	// 上限同时为云端 vl 的 base64 载荷兜底参照（载荷上限见
+	// generation.MaxCaptionVideoRaw）
+	MaxDurationMs int `yaml:"maxDurationMs"`
+	// MaxWidth 分辨率上限（宽，像素），超出即淘汰；0 表示不检查
+	MaxWidth int `yaml:"maxWidth"`
+	// MaxHeight 分辨率上限（高，像素），超出即淘汰；0 表示不检查
+	MaxHeight int `yaml:"maxHeight"`
 }
 
 // GenerationConfig 生成配置段：多个 Provider Profile 的集合与初筛配置。

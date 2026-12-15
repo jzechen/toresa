@@ -2626,6 +2626,7 @@ const docTemplate = `{
                     "enum": [
                         "image",
                         "audio",
+                        "video",
                         "model"
                     ],
                     "example": "image"
@@ -2756,7 +2757,7 @@ const docTemplate = `{
                     "type": "number"
                 },
                 "audio": {
-                    "description": "Audio 音频初筛参数（#84）；Profile 空表示音频初筛整体关闭。\nModel 3D 初筛参数（#75）；两者同样受整段替换语义约束——必须与\nconfig.ScreeningConfig 字段一一对应，否则 yaml 配好的段会被一次 PUT\n（或重启叠加）静默清零",
+                    "description": "Audio 音频初筛参数（#84）；Video 视频初筛参数（#74）；Model 3D 初筛\n参数（#75）。三者同样受整段替换语义约束——必须与 config.ScreeningConfig\n字段一一对应，否则 yaml 配好的段会被一次 PUT（或重启叠加）静默清零",
                     "allOf": [
                         {
                             "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AudioScreeningSetting"
@@ -2778,6 +2779,14 @@ const docTemplate = `{
                 "profile": {
                     "description": "Profile score 类 profile 名；空表示初筛关闭",
                     "type": "string"
+                },
+                "video": {
+                    "description": "Video 视频初筛参数（#74）；Profile 空表示视频初筛整体关闭。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.VideoScreeningSetting"
+                        }
+                    ]
                 }
             }
         },
@@ -2945,6 +2954,7 @@ const docTemplate = `{
                     "enum": [
                         "image",
                         "audio",
+                        "video",
                         "model"
                     ],
                     "example": "image"
@@ -3012,6 +3022,35 @@ const docTemplate = `{
                     "description": "Warning 超过 caption/评分载荷能力的提示（不拒绝上传，#79 上限语义\n保留；该音频的改造任务会因载荷超限失败，建议压缩后重传）",
                     "type": "string",
                     "example": ""
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.VideoScreeningSetting": {
+            "type": "object",
+            "properties": {
+                "maxDurationMs": {
+                    "description": "MaxDurationMs 时长上限（毫秒），0 表示不设上限",
+                    "type": "integer"
+                },
+                "maxHeight": {
+                    "description": "MaxHeight 分辨率上限（高，像素），0 表示不检查",
+                    "type": "integer"
+                },
+                "maxWidth": {
+                    "description": "MaxWidth 分辨率上限（宽，像素），0 表示不检查",
+                    "type": "integer"
+                },
+                "minDurationMs": {
+                    "description": "MinDurationMs 时长下限（毫秒），0 表示不设下限",
+                    "type": "integer"
+                },
+                "profile": {
+                    "description": "Profile score 类 profile 名（云端 vl）；空表示视频初筛整体关闭",
+                    "type": "string"
+                },
+                "scoreThreshold": {
+                    "description": "ScoreThreshold 打分阈值，0 表示不按分数淘汰",
+                    "type": "number"
                 }
             }
         },

@@ -99,6 +99,7 @@ func (h *Handler) generationSettingsFromConf() *dto.GenerationSettings {
 			DedupDistance:      gen.Screening.DedupDistance,
 			Audio:              audioScreeningSetting(gen.Screening.Audio),
 			Model:              modelScreeningSetting(gen.Screening.Model),
+			Video:              videoScreeningSetting(gen.Screening.Video),
 		},
 	}
 	for _, p := range gen.Profiles {
@@ -189,6 +190,7 @@ func validateGenerationSettings(req *dto.GenerationSettings) error {
 	profileTypes := map[string]bool{
 		config.ProviderTypeCaption:      true,
 		config.ProviderTypeAudioCaption: true,
+		config.ProviderTypeVideoCaption: true,
 		config.ProviderTypeGenerate:     true,
 		config.ProviderTypeScore:        true,
 	}
@@ -211,6 +213,11 @@ func validateGenerationSettings(req *dto.GenerationSettings) error {
 	}
 	if req.Screening.Model.Profile != "" {
 		if p := findProfileSetting(req.Profiles, req.Screening.Model.Profile); p == nil || p.Type != config.ProviderTypeScore {
+			return errcode.InvalidArgument
+		}
+	}
+	if req.Screening.Video.Profile != "" {
+		if p := findProfileSetting(req.Profiles, req.Screening.Video.Profile); p == nil || p.Type != config.ProviderTypeScore {
 			return errcode.InvalidArgument
 		}
 	}
@@ -335,6 +342,18 @@ func audioScreeningSetting(a config.AudioScreeningConfig) dto.AudioScreeningSett
 	}
 }
 
+// videoScreeningSetting config.VideoScreeningConfig → API 形状（#74）。
+func videoScreeningSetting(v config.VideoScreeningConfig) dto.VideoScreeningSetting {
+	return dto.VideoScreeningSetting{
+		Profile:        v.Profile,
+		ScoreThreshold: v.ScoreThreshold,
+		MinDurationMs:  v.MinDurationMs,
+		MaxDurationMs:  v.MaxDurationMs,
+		MaxWidth:       v.MaxWidth,
+		MaxHeight:      v.MaxHeight,
+	}
+}
+
 // generationConfigFromSettings API 形状 → config 层语义（写入运行中配置）。
 func generationConfigFromSettings(s *dto.GenerationSettings) config.GenerationConfig {
 	gen := config.GenerationConfig{
@@ -344,6 +363,7 @@ func generationConfigFromSettings(s *dto.GenerationSettings) config.GenerationCo
 			DedupDistance:      s.Screening.DedupDistance,
 			Audio:              audioScreeningConfig(s.Screening.Audio),
 			Model:              modelScreeningConfig(s.Screening.Model),
+			Video:              videoScreeningConfig(s.Screening.Video),
 		},
 	}
 	for _, p := range s.Profiles {
@@ -397,5 +417,18 @@ func modelScreeningConfig(m dto.ModelScreeningSetting) config.ModelScreeningConf
 		MinTriangles:   m.MinTriangles,
 		MaxTriangles:   m.MaxTriangles,
 		MaxFileMB:      m.MaxFileMB,
+	}
+}
+
+// videoScreeningConfig API 形状 → config.VideoScreeningConfig（与
+// videoScreeningSetting 互为反向映射，字段一一对应）。
+func videoScreeningConfig(v dto.VideoScreeningSetting) config.VideoScreeningConfig {
+	return config.VideoScreeningConfig{
+		Profile:        v.Profile,
+		ScoreThreshold: v.ScoreThreshold,
+		MinDurationMs:  v.MinDurationMs,
+		MaxDurationMs:  v.MaxDurationMs,
+		MaxWidth:       v.MaxWidth,
+		MaxHeight:      v.MaxHeight,
 	}
 }

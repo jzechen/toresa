@@ -70,6 +70,28 @@ type ModelGenerator interface {
 	GenerateModel(ctx context.Context, req *GenerateModelRequest) (*GeneratedModel, error)
 }
 
+// VideoGenerator 文生视频能力接口（#74）：视频改造任务（t2v 再生成）在触发
+// 时按此断言 generate profile 是否具备产出视频的能力，配生图型 OpenAI 兼容
+// profile 触发即拒。comfyui Adapter 是当前唯一实现（视频/生图同走 ComfyUI
+// 单实例，workflow 模板决定实际产物形态，触发侧无法静态区分图文 workflow）。
+type VideoGenerator interface {
+	// TextToVideo 以固定 seed 调用视频生成服务，产出一个变体视频
+	//（t2v 再生成：Caption 驱动文生视频，≤5s 480P 级）
+	TextToVideo(ctx context.Context, req *GenerateVideoRequest) (*GeneratedVideo, error)
+}
+
+// VideoTransformer 图生视频（i2v）变换能力接缝（#74）：transform 模式的生成
+// 端断言（源视频为底 + Caption 驱动变换方向），镜像 AudioTransformer 的
+// 「内嵌 + 显式能力声明」模式——仅 t2v 的视频 profile 不实现它，触发即拒。
+// 源视频按字节随请求下发（i2v 的首帧在服务端抽取：纯 Go 抽帧不可行下的
+// 取舍，Adapter 经 /upload/image 上传源视频、workflow 内 VHS_LoadVideo
+// 抽帧，见 docs/integrations/comfyui-adapter.md 真机核对项）。
+type VideoTransformer interface {
+	VideoGenerator
+	// ImageToVideo 以源视频为底的 i2v 变换，产出一个变体视频
+	ImageToVideo(ctx context.Context, req *GenerateVideoRequest) (*GeneratedVideo, error)
+}
+
 // maxCaptionAudioB64 音频型多模态请求（caption 与初筛评分，#84）的 base64
 // 载荷上限：云端 omni 模型对 input_audio 的 base64 编码串要求 < 10MB（本地
 // 文件形态），超限在客户端即报错，不让含糊的 provider 4xx 出现在异步任务里。
@@ -86,8 +108,25 @@ func AudioPayloadTooLarge(data []byte) bool {
 	return base64.StdEncoding.EncodedLen(len(data)) >= maxCaptionAudioB64
 }
 
-// CaptionRequest 特征描述请求。图像型（ImageURL）与音频型（AudioData）
-// 二选一，都给或都不给是调用方错误。
+// maxCaptionVideoB64 视频型多模态请求（caption 与初筛评分，#74）的 base64
+// 载荷上限：480P/5s 短片段与采集源视频（源站下载上限量级）覆盖有余；云端
+// vl 模型对内嵌视频的真实接受上限按模型卡核对（CODING_STANDARDS 规则 8，
+// docs/integrations/comfyui-adapter.md），超限在客户端即报错，不让含糊的
+// provider 4xx 出现在异步任务里。
+const maxCaptionVideoB64 = 40 << 20
+
+// MaxCaptionVideoRaw 上述 base64 上限对应的原始视频字节上限（语义同
+// MaxCaptionAudioRaw）：初筛规则层的载荷上限守卫用。
+const MaxCaptionVideoRaw = maxCaptionVideoB64 / 4 * 3
+
+// VideoPayloadTooLarge 报告原始视频字节编码为 base64 后是否超过 provider
+// 的视频载荷上限（不实际编码，按 4/3 膨胀估算）。
+func VideoPayloadTooLarge(data []byte) bool {
+	return base64.StdEncoding.EncodedLen(len(data)) >= maxCaptionVideoB64
+}
+
+// CaptionRequest 特征描述请求。图像型（ImageURL）、音频型（AudioData）与
+// 视频型（VideoData，#74）三选一，都给或都不给是调用方错误。
 type CaptionRequest struct {
 	// ImageURL 源素材原图 URL（源站 CDN）
 	ImageURL string
@@ -96,6 +135,11 @@ type CaptionRequest struct {
 	AudioData []byte
 	// AudioFormat 音频容器格式（wav/mp3/ogg…，随 input_audio 下发）
 	AudioFormat string
+	// VideoData 视频源素材字节（#74：视频不依赖外部 URL，按 storage_key
+	// 从 MinIO 取流后以 data URI 内嵌 video_url 下发）
+	VideoData []byte
+	// VideoFormat 视频容器格式（mp4/webm…，随 data URI 的 MIME 下发）
+	VideoFormat string
 	// Prompt 特征描述指令
 	Prompt string
 }
@@ -178,6 +222,35 @@ type GeneratedModel struct {
 	Snapshot []byte
 }
 
+// GenerateVideoRequest 文生视频/图生视频请求（#74，t2v 再生成与 i2v 变换）。
+type GenerateVideoRequest struct {
+	// Prompt 由 Caption 驱动的生成提示词（视频特征描述）
+	Prompt string
+	// Seed 随机种子，保证产物可追溯可复现（ADR-0003）
+	Seed int64
+	// Size 生成尺寸「宽x高」（如 832x480）；空用视频缺省尺寸（480P 级）
+	Size string
+	// Format 期望的产物容器格式（mp4/webm）；空用服务端默认。
+	// 变体 MinIO key 由产物实际 format 决定（确定性，重试覆盖同一对象）
+	Format string
+	// SourceVideo i2v 变换的源视频字节（#74，按 storage_key 从 MinIO 取流）；
+	// 仅实现 VideoTransformer 的 Adapter 接受（先经 /upload/image 上传为
+	// 服务端输入文件，${source} 占位符注入引用名），空为 t2v 再生成
+	SourceVideo []byte
+	// SourceVideoFormat 源视频容器格式（mp4/webm…，随上传扩展名）
+	SourceVideoFormat string
+}
+
+// GeneratedVideo 生成的视频。
+type GeneratedVideo struct {
+	// Data 视频字节
+	Data []byte
+	// Seed 本次生成实际使用的种子（响应未回传时等于请求值）
+	Seed int64
+	// Format 实际容器格式（扩展名，无点）：Content-Type 与入库存档推导用
+	Format string
+}
+
 // Client OpenAI 兼容协议生成客户端。
 type Client struct {
 	profile ProviderProfile
@@ -246,17 +319,24 @@ func (c *Client) Caption(ctx context.Context, req *CaptionRequest) (string, erro
 }
 
 // captionContent 按 CaptionRequest 的媒体形态构造多模态内容块：
-// 图像型 text + image_url，音频型 text + input_audio；两者互斥。
+// 图像型 text + image_url，音频型 text + input_audio，视频型（#74）text +
+// video_url（data URI 内嵌 base64——视频源不依赖外部 URL 可达性，与音频
+// input_audio 同一取舍）；三者互斥。
+// 注：video_url 的 data URI 形态以 DashScope qwen-vl 系模型卡为准核对
+// （CODING_STANDARDS 规则 8，docs/integrations/comfyui-adapter.md 真机核对项）。
 func (c *Client) captionContent(req *CaptionRequest) ([]map[string]interface{}, error) {
+	hasVideo := len(req.VideoData) > 0
+	hasAudio := len(req.AudioData) > 0
+	hasImage := req.ImageURL != ""
 	switch {
-	case req.ImageURL != "" && len(req.AudioData) > 0:
-		return nil, fmt.Errorf("caption request accepts either ImageURL or AudioData, not both")
-	case req.ImageURL != "":
+	case hasVideo && (hasAudio || hasImage), hasAudio && hasImage:
+		return nil, fmt.Errorf("caption request accepts either ImageURL, AudioData or VideoData, not both")
+	case hasImage:
 		return []map[string]interface{}{
 			{"type": "text", "text": req.Prompt},
 			{"type": "image_url", "image_url": map[string]string{"url": req.ImageURL}},
 		}, nil
-	case len(req.AudioData) > 0:
+	case hasAudio:
 		audio, err := audioContentBlock(req.AudioData, req.AudioFormat)
 		if err != nil {
 			return nil, err
@@ -265,8 +345,17 @@ func (c *Client) captionContent(req *CaptionRequest) ([]map[string]interface{}, 
 			{"type": "text", "text": req.Prompt},
 			audio,
 		}, nil
+	case hasVideo:
+		video, err := videoContentBlock(req.VideoData, req.VideoFormat)
+		if err != nil {
+			return nil, err
+		}
+		return []map[string]interface{}{
+			{"type": "text", "text": req.Prompt},
+			video,
+		}, nil
 	default:
-		return nil, fmt.Errorf("caption request requires ImageURL or AudioData")
+		return nil, fmt.Errorf("caption request requires ImageURL, AudioData or VideoData")
 	}
 }
 
@@ -287,6 +376,25 @@ func audioContentBlock(data []byte, format string) (map[string]interface{}, erro
 		audio["format"] = format
 	}
 	return map[string]interface{}{"type": "input_audio", "input_audio": audio}, nil
+}
+
+// videoContentBlock 构造 video_url 内容块（#74）：url 字段为 data URI 内嵌
+// base64（云端 vl 模型不依赖 MinIO/源站可达性），容器格式进 MIME 段；缺省
+// mp4。载荷上限 maxCaptionVideoB64 对 caption 与评分（#74 初筛）同样适用。
+func videoContentBlock(data []byte, format string) (map[string]interface{}, error) {
+	b64 := base64.StdEncoding.EncodeToString(data)
+	if len(b64) >= maxCaptionVideoB64 {
+		return nil, fmt.Errorf("video payload exceeds provider limit (base64 %d bytes, limit %d)",
+			len(b64), maxCaptionVideoB64)
+	}
+	mime := format
+	if mime == "" {
+		mime = "mp4"
+	}
+	return map[string]interface{}{
+		"type":      "video_url",
+		"video_url": map[string]string{"url": "data:video/" + mime + ";base64," + b64},
+	}, nil
 }
 
 // imageRequest 仅覆盖 OpenAI Images API 的最小子集；seed 为大量 OpenAI 兼容
