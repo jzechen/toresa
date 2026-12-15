@@ -47,6 +47,12 @@ type ProviderProfile struct {
 	// gpt-sovits Adapter 用；Windows 一键包通常为 D:/... 形式），ref_audio_path
 	// = RefAudioRemote + /{source_id}.{ext}。其余 Adapter 忽略本字段
 	RefAudioRemote string `yaml:"refAudioRemote"`
+	// WaitTimeout comfyui Adapter 的产物等待上限，秒（选填，ADR-0010）：提交
+	// workflow 后轮询 /history 的最长等待，需覆盖 ComfyUI 队列排队——域内多
+	// 任务并发提交后，单张产物的等待含其他任务的执行耗时，视频 profile 配
+	// 1800–3600（30–60 分钟）。0 表示缺省 600（10 分钟）。其余 Adapter 忽略
+	// 本字段
+	WaitTimeout int `yaml:"waitTimeout"`
 }
 
 // ScreeningConfig 初筛配置：变体进入待审队列前的自动评分与感知指纹去重。

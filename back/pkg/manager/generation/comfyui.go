@@ -89,15 +89,26 @@ type ComfyUIAdapter struct {
 
 var _ Interface = (*ComfyUIAdapter)(nil)
 
-// NewComfyUIAdapter 按 profile 构造 ComfyUI 适配器。
+// NewComfyUIAdapter 按 profile 构造 ComfyUI 适配器。等待上限随 profile 的
+// WaitTimeout（秒，ADR-0010）配置：非零时覆盖缺省值——域内多任务并发提交后
+// 单张产物的轮询等待含其他任务的排队耗时，视频等长任务 profile 取大值。
 func NewComfyUIAdapter(profile ProviderProfile) *ComfyUIAdapter {
+	waitTimeout := comfyWaitTimeout
+	if profile.WaitTimeout > 0 {
+		waitTimeout = time.Duration(profile.WaitTimeout) * time.Second
+	}
 	return &ComfyUIAdapter{
 		profile:      profile,
 		http:         &http.Client{Timeout: DefaultTimeout},
 		clientID:     uuid.NewString(),
 		pollInterval: comfyPollInterval,
-		waitTimeout:  comfyWaitTimeout,
+		waitTimeout:  waitTimeout,
 	}
+}
+
+// WaitTimeout 本 Adapter 的产物等待上限（构造期确定，含 profile 覆盖）。
+func (a *ComfyUIAdapter) WaitTimeout() time.Duration {
+	return a.waitTimeout
 }
 
 // Caption ComfyUI workflow 只产出图片，不支持特征描述；caption 走 OpenAI 兼容

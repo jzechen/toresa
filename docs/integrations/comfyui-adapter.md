@@ -7,7 +7,7 @@
 ComfyUI 没有 OpenAI 兼容端点，Adapter 走其原生 workflow 异步协议：
 
 1. `POST {baseURL}/prompt` 提交 workflow（ComfyUI API 格式 JSON），响应返回 `prompt_id`；`node_errors` 非空表示 workflow 校验失败，直接报错；
-2. 轮询 `GET {baseURL}/history/{prompt_id}`（500ms 间隔）直到产出 `outputs.images` 或 `status.status_str == "error"`；整体等待上限 10 分钟（远大于 8GB 单图 ≤60s 硬约束，覆盖批内排队——ComfyUI 内部串行执行）；
+2. 轮询 `GET {baseURL}/history/{prompt_id}`（500ms 间隔）直到产出 `outputs.images` 或 `status.status_str == "error"`；整体等待上限由 profile 的 `waitTimeout` 配置（秒，缺省 600 = 10 分钟——远大于 8GB 单图 ≤60s 硬约束；视频等长任务 profile 配 1800–3600 覆盖 ComfyUI 队列等待，ADR-0010）；
 3. `GET {baseURL}/view?filename=&subfolder=&type=` 下载图片字节。
 
 官方推荐的 WebSocket 通知（`/ws?clientId=`）是轮询的同构替代，v1 不引入长连接依赖；如后续批量大可切换。
@@ -26,7 +26,8 @@ generation:
 ```
 
 - `workflow` 为该 Adapter 专属字段（`config.ProviderProfile.Workflow`），必须配置；缺失时生成请求报「requires a workflow template」。
-- settings API（`/admin/settings/generation`）与热更新（ADR-0006）同样携带 `workflow` 字段。
+- `waitTimeout` 为该 Adapter 专属的可选字段（`config.ProviderProfile.WaitTimeout`，秒；缺省 600）。视频/3D 等长任务 profile 配 1800–3600（ADR-0010：域内多任务并发提交后，单张产物的等待含其他任务的排队耗时）。
+- settings API（`/admin/settings/generation`）与热更新（ADR-0006）同样携带 `workflow` 与 `waitTimeout` 字段。
 
 ## Workflow 模板占位符
 

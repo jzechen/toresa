@@ -120,6 +120,7 @@ func providerProfileSetting(p config.ProviderProfile) dto.ProviderProfileSetting
 		Workflow:       p.Workflow,
 		RefAudioDir:    p.RefAudioDir,
 		RefAudioRemote: p.RefAudioRemote,
+		WaitTimeout:    p.WaitTimeout,
 	}
 }
 
@@ -349,6 +350,7 @@ func generationConfigFromSettings(s *dto.GenerationSettings) config.GenerationCo
 			Workflow:       p.Workflow,
 			RefAudioDir:    p.RefAudioDir,
 			RefAudioRemote: p.RefAudioRemote,
+			WaitTimeout:    p.WaitTimeout,
 		})
 	}
 	return gen
