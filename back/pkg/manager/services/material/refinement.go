@@ -56,7 +56,7 @@ const videoCaptionPrompt = "请描述这段视频的主体、镜头运动、风�
 	"输出一段可直接用于文生视频模型的中文描述，不要包含视频中的人物身份信息。"
 
 // captionProviderType 改造任务的 caption profile 期望类型随媒体类型走
-//（#80/#74）：audio → audio-caption、video → video-caption，图像缺省 caption；
+// （#80/#74）：audio → audio-caption、video → video-caption，图像缺省 caption；
 // 未接入的媒体类型（model，#75）返回 ok=false，触发侧即时拒绝。
 func captionProviderType(mediaType string) (string, bool) {
 	switch mediaType {

@@ -176,7 +176,7 @@ func TestVideoScreeningScoreFailureFailsSource(t *testing.T) {
 }
 
 // TestVideoScreeningPayloadTooLarge 超过云端 vl 载荷上限的变体按初筛淘汰
-//（语义=评分不可承载，非生成失败），不发起云端调用。
+// （语义=评分不可承载，非生成失败），不发起云端调用。
 func TestVideoScreeningPayloadTooLarge(t *testing.T) {
 	score := newFakeAudioScore(t, 8.0)
 	comfy := newFakeLocalComfyUI(t)
