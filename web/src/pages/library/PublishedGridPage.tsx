@@ -258,12 +258,20 @@ export default function PublishedGridPage() {
               onClick={() => setSelected(a)}
               title={a.caption || a.prompt}
             >
-              <img
-                src={assetFileURL(a.assetID)}
-                alt={a.caption || a.prompt}
-                loading="lazy"
-                className="block aspect-square w-full bg-muted object-cover"
-              />
+              {a.mediaType === 'model' ? (
+                // 3D 变体（#75）：网格卡片用静态占位（不做交互式加载），
+                // 详情弹窗内经 model-viewer 交互式浏览
+                <div className="flex aspect-square w-full items-center justify-center bg-muted text-xs text-muted-foreground">
+                  {t('published.modelPlaceholder')}
+                </div>
+              ) : (
+                <img
+                  src={assetFileURL(a.assetID)}
+                  alt={a.caption || a.prompt}
+                  loading="lazy"
+                  className="block aspect-square w-full bg-muted object-cover"
+                />
+              )}
               <div className="flex w-full items-center justify-between px-2 py-1">
                 <span className="text-xs text-muted-foreground">{a.license.toUpperCase()}</span>
                 {typeof a.score === 'number' && (
@@ -361,11 +369,23 @@ function AssetDetail({ asset, onClose }: { asset: PublishedAsset; onClose: () =>
               {t('common.close')}
             </Button>
           </div>
-          <img
-            className="max-h-[420px] w-full max-w-full rounded-md bg-muted object-contain"
-            src={assetFileURL(asset.assetID)}
-            alt={asset.caption || asset.prompt}
-          />
+          {asset.mediaType === 'model' ? (
+            // 3D 变体（#75）：model-viewer 交互式加载 glb
+            <model-viewer
+              className="h-[420px] w-full rounded-md bg-muted"
+              src={assetFileURL(asset.assetID)}
+              alt={asset.caption || asset.prompt}
+              camera-controls
+              auto-rotate
+              shadow-intensity="1"
+            />
+          ) : (
+            <img
+              className="max-h-[420px] w-full max-w-full rounded-md bg-muted object-contain"
+              src={assetFileURL(asset.assetID)}
+              alt={asset.caption || asset.prompt}
+            />
+          )}
           <dl className="text-sm">
             {asset.caption && (
               <>
