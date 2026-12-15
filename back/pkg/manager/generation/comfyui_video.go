@@ -8,16 +8,10 @@
 package generation
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"mime/multipart"
-	"net/http"
 	"path"
 	"strings"
-
-	"github.com/google/uuid"
 )
 
 // ComfyUI 视频链路（#74）专属参数。视频产物（VHS VideoCombine 的 gifs/videos
@@ -62,7 +56,7 @@ func (a *ComfyUIAdapter) ImageToVideo(ctx context.Context, req *GenerateVideoReq
 	if len(req.SourceVideo) == 0 {
 		return nil, fmt.Errorf("comfyui i2v request requires source video bytes (profile %q)", a.profile.Name)
 	}
-	uploaded, err := a.uploadSourceVideo(ctx, req.SourceVideo, req.SourceVideoFormat)
+	uploaded, err := a.uploadSourceVideo(ctx, req.SourceVideo, req.SourceVideoFormat, req.SourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -124,53 +118,10 @@ func videoFormatOf(filename, fallback string) string {
 // image，覆盖同名文件——确定性文件名，重试复写不产生孤儿，CODING_STANDARDS
 // 规则 5），返回 LoadImage/LoadVideo 类节点的输入引用值：
 // 子目录非空时为「name [subfolder]」（ComfyUI 的文件引用约定）。
-func (a *ComfyUIAdapter) uploadSourceVideo(ctx context.Context, data []byte, format string) (string, error) {
+func (a *ComfyUIAdapter) uploadSourceVideo(ctx context.Context, data []byte, format, sourceID string) (string, error) {
 	ext := format
 	if ext == "" {
 		ext = "mp4"
 	}
-	name := "toresa-" + uuid.NewString() + "." + strings.TrimPrefix(ext, ".")
-
-	var buf bytes.Buffer
-	writer := multipart.NewWriter(&buf)
-	part, err := writer.CreateFormFile("image", name)
-	if err != nil {
-		return "", fmt.Errorf("build comfyui upload form failed with %w", err)
-	}
-	if _, err := part.Write(data); err != nil {
-		return "", fmt.Errorf("write comfyui upload form failed with %w", err)
-	}
-	if err := writer.Close(); err != nil {
-		return "", fmt.Errorf("close comfyui upload form failed with %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.profile.BaseURL+comfyUploadPath, &buf)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-
-	rsp, err := a.http.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("upload comfyui source video failed with %w", err)
-	}
-	defer rsp.Body.Close()
-	raw, err := readLimitedSize(rsp.Body, maxProviderBodySize)
-	if err != nil {
-		return "", err
-	}
-	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
-		return "", fmt.Errorf("comfyui upload returned %d: %s", rsp.StatusCode, truncate(string(raw), 512))
-	}
-	var uploaded comfyUploadResponse
-	if err := json.Unmarshal(raw, &uploaded); err != nil {
-		return "", fmt.Errorf("decode comfyui upload response failed with %w", err)
-	}
-	if uploaded.Name == "" {
-		return "", fmt.Errorf("comfyui upload response has no name")
-	}
-	if uploaded.Subfolder != "" {
-		return uploaded.Name + " [" + uploaded.Subfolder + "]", nil
-	}
-	return uploaded.Name, nil
+	return a.uploadInputFile(ctx, data, comfySourceUploadName(sourceID, ext), "video")
 }

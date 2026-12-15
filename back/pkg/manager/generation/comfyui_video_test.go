@@ -35,6 +35,7 @@ type fakeComfyUIVideo struct {
 	outputKey string // history outputs 的产物键：gifs / videos
 	prompts   []map[string]interface{}
 	uploads   [][]byte // /upload/image 收到的文件字节
+	uploadNms []string // /upload/image 收到的文件名（确定性断言）
 	viewN     int
 }
 
@@ -76,13 +77,14 @@ func newFakeComfyUIVideo(t *testing.T, outputKey string) *fakeComfyUIVideo {
 	// image，响应 name/subfolder/type——真机形状按 CODING_STANDARDS 规则 8
 	// 落 docs/integrations/comfyui-adapter.md 核对项）
 	mux.HandleFunc("/upload/image", func(w http.ResponseWriter, r *http.Request) {
-		file, _, err := r.FormFile("image")
+		file, header, err := r.FormFile("image")
 		require.NoError(t, err, "upload/image requires multipart field image")
 		defer file.Close()
 		data, err := io.ReadAll(file)
 		require.NoError(t, err)
 		f.mu.Lock()
 		f.uploads = append(f.uploads, data)
+		f.uploadNms = append(f.uploadNms, header.Filename)
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"name": "src.mp4", "subfolder": "", "type": "input"}`))
@@ -144,6 +146,13 @@ func (f *fakeComfyUIVideo) uploaded() [][]byte {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([][]byte(nil), f.uploads...)
+}
+
+// uploadNames 记录的上传文件名（副本）。
+func (f *fakeComfyUIVideo) uploadNames() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.uploadNms...)
 }
 
 // TestComfyUITextToVideo 文生视频（t2v，#74）：VideoGenerator 能力接缝贯通——
@@ -237,6 +246,31 @@ func TestComfyUIImageToVideo(t *testing.T) {
 	require.ErrorContains(t, err, "source video")
 	require.Len(t, fake.submitted(), 1, "残缺请求不得提交到服务端")
 	require.Empty(t, fake.uploaded()[1:], "无源视频不触发上传")
+}
+
+// TestComfyUIVideoUploadDeterministicName i2v 上传文件名确定性（评审规则 5）：
+// 同一源素材的重试上传同名输入文件（服务端覆盖，不残留孤儿），文件名由
+// 源素材 ID + 容器扩展名决定。
+func TestComfyUIVideoUploadDeterministicName(t *testing.T) {
+	fake := newFakeComfyUIVideo(t, "gifs")
+	gen, err := generation.NewGenerator(fake.profile(true))
+	require.NoError(t, err)
+	vt := gen.(generation.VideoTransformer)
+
+	for i := 0; i < 2; i++ {
+		_, err := vt.ImageToVideo(context.Background(), &generation.GenerateVideoRequest{
+			Prompt:            "p",
+			Seed:              int64(i),
+			SourceVideo:       []byte("fake-source-video"),
+			SourceVideoFormat: "mp4",
+			SourceID:          "665f1c0a9d3e2b4c8a7f0123",
+		})
+		require.NoError(t, err)
+	}
+	names := fake.uploadNames()
+	require.Len(t, names, 2)
+	require.Equal(t, names[0], names[1], "同一源素材重试必须复用同一输入文件名（覆盖语义）")
+	require.Equal(t, "toresa-665f1c0a9d3e2b4c8a7f0123.mp4", names[0], "确定性文件名 toresa-<sourceID>.<ext>")
 }
 
 // TestComfyUIVideoWorkflowTemplateMissing 视频 workflow 模板缺失：与生图同

@@ -205,6 +205,9 @@ type GenerateModelRequest struct {
 	SourceImage []byte
 	// Seed 随机种子，保证产物可追溯可复现（ADR-0003）
 	Seed int64
+	// SourceID 源素材 ID：上传腿按其推导确定性输入文件名（重试覆盖同一
+	// 服务端文件，不产生孤儿，评审规则 5）
+	SourceID string
 }
 
 // GeneratedModel 生成的网格模型（glTF/glb）。
@@ -223,6 +226,11 @@ type GeneratedModel struct {
 }
 
 // GenerateVideoRequest 文生视频/图生视频请求（#74，t2v 再生成与 i2v 变换）。
+//
+// 时长约束（#71 定稿的「≤5s 480P 级」产物）不由本请求下发：请求形状没有
+// 时长参数，≤5s 由 ComfyUI workflow 模板自身保证（模板内的帧数/时长与
+// 480P 尺寸是模板职责），调度层初筛的 videoPolicy.MaxDurationMs 仅作事后
+// 兜底（超时产物被淘汰，不入待审）。
 type GenerateVideoRequest struct {
 	// Prompt 由 Caption 驱动的生成提示词（视频特征描述）
 	Prompt string
@@ -239,6 +247,9 @@ type GenerateVideoRequest struct {
 	SourceVideo []byte
 	// SourceVideoFormat 源视频容器格式（mp4/webm…，随上传扩展名）
 	SourceVideoFormat string
+	// SourceID 源素材 ID：i2v 上传腿按其推导确定性输入文件名（重试覆盖
+	// 同一服务端文件，不产生孤儿，评审规则 5）
+	SourceID string
 }
 
 // GeneratedVideo 生成的视频。

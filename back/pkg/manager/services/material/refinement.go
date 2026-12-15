@@ -414,6 +414,27 @@ func (h *Handler) ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*
 	return rsp, nil
 }
 
+// refineLegs 改造链路的生成端与初筛策略束（runRefinement 一次装配、整批
+// 下传 refineOneSource）：caption/generate 客户端、按任务媒体类型断言出的
+// audio/model/video 生成能力，与对应的初筛策略总是结伴 travel——束成结构体
+// 免去 12 参长清单。未断言出的能力与未配置的策略为零值/nil，refineOneSource
+// 内按 nil 分流（变体直接进入待审，链路不中断）。
+type refineLegs struct {
+	captionClient  generation.Interface
+	generateClient generation.Interface
+	audioGenerator generation.AudioGenerator
+	modelGenerator generation.ModelGenerator
+	videoGenerator generation.VideoGenerator
+	// generateProfile 生成端 profile 快照（Adapter 名、ref_audio 导出目录、
+	// 入库 Model 字段消费）
+	generateProfile config.ProviderProfile
+	// 初筛策略按任务媒体类型分流（image policy / audio / video / model）
+	policy      *screeningPolicy
+	audioPolicy *audioScreeningPolicy
+	videoPolicy *videoScreeningPolicy
+	modelPolicy *modelScreeningPolicy
+}
+
 // runRefinement 执行改造任务：逐条源素材 生成 Caption → 批量产出变体 →
 // 文件入 MinIO → 初筛（评分/判重，未配置时跳过）→ 变体入库。
 // 单条源素材失败不停整批：记录错误、
@@ -533,9 +554,21 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 		return
 	}
 
+	legs := refineLegs{
+		captionClient:   captionClient,
+		generateClient:  generateClient,
+		audioGenerator:  audioGenerator,
+		modelGenerator:  modelGenerator,
+		videoGenerator:  videoGenerator,
+		generateProfile: *generateProfile,
+		policy:          policy,
+		audioPolicy:     audioPolicy,
+		videoPolicy:     videoPolicy,
+		modelPolicy:     modelPolicy,
+	}
 	done, succeeded, failed := int32(0), int32(0), int32(0)
 	for _, sourceID := range task.SourceIDs {
-		if err := h.refineOneSource(ctx, task, sourceID, captionClient, generateClient, audioGenerator, modelGenerator, videoGenerator, *generateProfile, policy, audioPolicy, videoPolicy, modelPolicy); err != nil {
+		if err := h.refineOneSource(ctx, task, sourceID, legs); err != nil {
 			klog.ErrorS(err, "refine source material failed", "taskID", task.Id_, "sourceID", sourceID)
 			failed++
 		} else {
@@ -579,16 +612,7 @@ func (h *Handler) refineOneSource(
 	ctx context.Context,
 	task mdb.RefineTask,
 	sourceID string,
-	captionClient generation.Interface,
-	generateClient generation.Interface,
-	audioGenerator generation.AudioGenerator,
-	modelGenerator generation.ModelGenerator,
-	videoGenerator generation.VideoGenerator,
-	generateProfile config.ProviderProfile,
-	policy *screeningPolicy,
-	audioPolicy *audioScreeningPolicy,
-	videoPolicy *videoScreeningPolicy,
-	modelPolicy *modelScreeningPolicy,
+	legs refineLegs,
 ) error {
 	var sm mdb.SourceMaterial
 	err := h.source.FindOne(ctx, bson.D{{Key: "_id", Value: sourceID}}).Decode(&sm)
@@ -626,11 +650,11 @@ func (h *Handler) refineOneSource(
 				return h.failSource(sourceID, fmt.Errorf("build caption request: %w", err))
 			}
 		}
-		captionReq, err := h.captionRequest(&sm, audioData, audioFormat, videoData, videoFormat, generateProfile.Adapter)
+		captionReq, err := h.captionRequest(&sm, audioData, audioFormat, videoData, videoFormat, legs.generateProfile.Adapter)
 		if err != nil {
 			return h.failSource(sourceID, fmt.Errorf("build caption request: %w", err))
 		}
-		caption, err = captionClient.Caption(ctx, captionReq)
+		caption, err = legs.captionClient.Caption(ctx, captionReq)
 		if err != nil {
 			return h.failSource(sourceID, fmt.Errorf("caption: %w", err))
 		}
@@ -643,8 +667,8 @@ func (h *Handler) refineOneSource(
 	// mount 的共享目录，ref_audio_path 按服务端路径前缀 + source_id 确定性
 	// 文件名拼出（重试覆盖同一文件，评审规则 5）；t2a/a2a 链路无此步骤
 	refAudioPath := ""
-	if task.MediaType == mdb.MediaTypeAudio && generateProfile.Adapter == generation.AdapterNameGPTSoVITS {
-		refAudioPath, err = h.exportRefAudio(generateProfile, &sm, audioData)
+	if task.MediaType == mdb.MediaTypeAudio && legs.generateProfile.Adapter == generation.AdapterNameGPTSoVITS {
+		refAudioPath, err = h.exportRefAudio(legs.generateProfile, &sm, audioData)
 		if err != nil {
 			return h.failSource(sourceID, fmt.Errorf("export ref audio: %w", err))
 		}
@@ -655,7 +679,7 @@ func (h *Handler) refineOneSource(
 	//    变体间判重不受影响）。源音频字节已在手（#82 的取流贯穿 caption 与
 	//    生成两条腿），不重复拉取对象
 	var sourceFP uint64
-	if audioPolicy != nil && len(audioData) > 0 {
+	if legs.audioPolicy != nil && len(audioData) > 0 {
 		if w, fpErr := screening.DecodeWav(audioData); fpErr != nil {
 			klog.V(4).InfoS("skip source audio fingerprint", "sourceID", sourceID, "reason", fpErr)
 		} else if fp, fpErr := screening.AudioFingerprint(w); fpErr != nil {
@@ -691,16 +715,16 @@ func (h *Handler) refineOneSource(
 				audioReq.SourceAudioFormat = audioFormat
 				audioReq.Duration = float64(sm.Duration) / 1000 // 毫秒 → 秒
 			}
-			audio, err := audioGenerator.GenerateAudio(ctx, audioReq)
+			audio, err := legs.audioGenerator.GenerateAudio(ctx, audioReq)
 			if err != nil {
 				return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
 			}
 			key = fmt.Sprintf("assets/%s/v%d.%s", sourceID, i, audio.Format)
-			contentType = audioContentType(audio.Format)
+			contentType = mediaContentType(audio.Format)
 			imageData = audio.Data
 			variantFormat = audio.Format
 		case mdb.MediaTypeModel:
-			if modelGenerator == nil {
+			if legs.modelGenerator == nil {
 				// 触发侧/运行侧能力断言已兜底；防御分支保持语义完整
 				return h.failSource(sourceID, fmt.Errorf("generate profile %q does not support model generation", task.GenerateProfile))
 			}
@@ -710,9 +734,10 @@ func (h *Handler) refineOneSource(
 			if err != nil {
 				return h.failSource(sourceID, fmt.Errorf("load source image: %w", err))
 			}
-			model, err := modelGenerator.GenerateModel(ctx, &generation.GenerateModelRequest{
+			model, err := legs.modelGenerator.GenerateModel(ctx, &generation.GenerateModelRequest{
 				SourceImage: sourceImage,
 				Seed:        seed,
+				SourceID:    sourceID, // 上传腿确定性文件名（重试覆盖，规则 5）
 			})
 			if err != nil {
 				return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
@@ -726,17 +751,18 @@ func (h *Handler) refineOneSource(
 			imageData = model.Data
 			snapshot = model.Snapshot
 		case mdb.MediaTypeVideo:
-			if videoGenerator == nil {
+			if legs.videoGenerator == nil {
 				// 触发侧/运行侧能力断言已兜底；防御分支保持语义完整
 				return h.failSource(sourceID, fmt.Errorf("generate profile %q does not support video generation", task.GenerateProfile))
 			}
 			videoReq := &generation.GenerateVideoRequest{
-				Prompt: caption,
-				Seed:   seed,
+				Prompt:   caption,
+				Seed:     seed,
+				SourceID: sourceID, // i2v 上传腿确定性文件名（重试覆盖，规则 5）
 			}
 			var video *generation.GeneratedVideo
 			if task.Mode == mdb.ModeTransform {
-				vt, ok := videoGenerator.(generation.VideoTransformer)
+				vt, ok := legs.videoGenerator.(generation.VideoTransformer)
 				if !ok {
 					return h.failSource(sourceID, fmt.Errorf("generate profile %q does not support video transform", task.GenerateProfile))
 				}
@@ -744,17 +770,17 @@ func (h *Handler) refineOneSource(
 				videoReq.SourceVideoFormat = videoFormat
 				video, err = vt.ImageToVideo(ctx, videoReq)
 			} else {
-				video, err = videoGenerator.TextToVideo(ctx, videoReq)
+				video, err = legs.videoGenerator.TextToVideo(ctx, videoReq)
 			}
 			if err != nil {
 				return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
 			}
 			key = fmt.Sprintf("assets/%s/v%d.%s", sourceID, i, video.Format)
-			contentType = videoContentType(video.Format)
+			contentType = mediaContentType(video.Format)
 			imageData = video.Data
 			variantFormat = video.Format
 		default:
-			img, err := generateClient.GenerateImage(ctx, &generation.GenerateRequest{
+			img, err := legs.generateClient.GenerateImage(ctx, &generation.GenerateRequest{
 				Prompt: caption,
 				Seed:   seed,
 			})
@@ -794,27 +820,27 @@ func (h *Handler) refineOneSource(
 		var vfp int64
 		var rejectReason string
 		switch {
-		case audioPolicy != nil:
+		case legs.audioPolicy != nil:
 			var screenErr error
-			status, score, afp, rejectReason, screenErr = h.screenAudioVariant(ctx, audioPolicy, imageData, variantFormat, sourceFP)
+			status, score, afp, rejectReason, screenErr = h.screenAudioVariant(ctx, legs.audioPolicy, imageData, variantFormat, sourceFP)
 			if screenErr != nil {
 				return h.failSource(sourceID, fmt.Errorf("screen variant %d: %w", i, screenErr))
 			}
-		case modelPolicy != nil:
+		case legs.modelPolicy != nil:
 			var screenErr error
-			status, score, rejectReason, screenErr = h.screenModelVariant(ctx, modelPolicy, imageData, snapshot)
+			status, score, rejectReason, screenErr = h.screenModelVariant(ctx, legs.modelPolicy, imageData, snapshot)
 			if screenErr != nil {
 				return h.failSource(sourceID, fmt.Errorf("screen variant %d: %w", i, screenErr))
 			}
-		case videoPolicy != nil:
+		case legs.videoPolicy != nil:
 			var screenErr error
-			status, score, vfp, rejectReason, screenErr = h.screenVideoVariant(ctx, videoPolicy, imageData, variantFormat)
+			status, score, vfp, rejectReason, screenErr = h.screenVideoVariant(ctx, legs.videoPolicy, imageData, variantFormat)
 			if screenErr != nil {
 				return h.failSource(sourceID, fmt.Errorf("screen variant %d: %w", i, screenErr))
 			}
-		case policy != nil:
+		case legs.policy != nil:
 			var screenErr error
-			status, score, phash, rejectReason, screenErr = h.screenVariant(ctx, policy, imageData)
+			status, score, phash, rejectReason, screenErr = h.screenVariant(ctx, legs.policy, imageData)
 			if screenErr != nil {
 				return h.failSource(sourceID, fmt.Errorf("screen variant %d: %w", i, screenErr))
 			}
@@ -833,7 +859,7 @@ func (h *Handler) refineOneSource(
 			StorageKey:   key,
 			SnapshotKey:  snapshotKey, // 3D 变体的快照（#75，仅打分用与备查）
 			Profile:      task.GenerateProfile,
-			Model:        generateProfile.Model,
+			Model:        legs.generateProfile.Model,
 			Prompt:       caption,
 			Seed:         seed,
 			Score:        score,
@@ -909,7 +935,7 @@ func (h *Handler) sourceAudio(ctx context.Context, sm *mdb.SourceMaterial) (data
 	if err != nil {
 		return nil, "", fmt.Errorf("load audio object %s: %w", sm.StorageKey, err)
 	}
-	return data, audioCaptionFormat(sm), nil
+	return data, sourceContainerFormat(sm), nil
 }
 
 // sourceVideo 按存储 key 从 MinIO 取源视频字节与格式标记（#74，取流链路与
@@ -926,7 +952,7 @@ func (h *Handler) sourceVideo(ctx context.Context, sm *mdb.SourceMaterial) (data
 	if err != nil {
 		return nil, "", fmt.Errorf("load video object %s: %w", sm.StorageKey, err)
 	}
-	return data, audioCaptionFormat(sm), nil
+	return data, sourceContainerFormat(sm), nil
 }
 
 // captionRequest 按源素材媒体类型构造 caption 请求（#80/#74）：图像型传源站
@@ -969,7 +995,7 @@ func (h *Handler) exportRefAudio(profile config.ProviderProfile, sm *mdb.SourceM
 	if len(data) == 0 {
 		return "", fmt.Errorf("audio source material has no local object (storage_key empty)")
 	}
-	ext := audioCaptionFormat(sm)
+	ext := sourceContainerFormat(sm)
 	if ext == "" {
 		ext = "wav"
 	}
@@ -983,10 +1009,12 @@ func (h *Handler) exportRefAudio(profile config.ProviderProfile, sm *mdb.SourceM
 	return strings.TrimRight(profile.RefAudioRemote, "/\\") + "/" + name, nil
 }
 
-// audioCaptionFormat 推导喂给 omni 模型的音频格式标记：优先采集端记录的
-// 容器格式（filetype），缺失或占位（bin）时取存储 key 的扩展名（自有素材
-// key 恒带 .wav/.mp3 等扩展，#79）。
-func audioCaptionFormat(sm *mdb.SourceMaterial) string {
+// sourceContainerFormat 推导源素材的容器格式标记（扩展名，无点）：优先采集
+// 端记录的容器格式（filetype），缺失或占位（bin）时取存储 key 的扩展名
+// （自有素材 key 恒带 .wav/.mp3 等扩展，#79）。消费方随模态而定：音频/视频
+// caption 请求的内容块格式标记（#79/#80/#74）、i2v 源视频上传扩展名（#74）、
+// 语音克隆参考音频导出扩展名（#83）。
+func sourceContainerFormat(sm *mdb.SourceMaterial) string {
 	if ft := strings.ToLower(strings.TrimSpace(sm.Filetype)); ft != "" && ft != "bin" {
 		return ft
 	}

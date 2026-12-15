@@ -47,8 +47,8 @@ export interface ListSourcesRsp {
 
 export interface TriggerRefinementReq {
   sourceIDs: string[]
-  /** 素材类型：image/audio，缺省 image（#61）；model=3D 改造（#75） */
-  mediaType?: 'image' | 'audio' | 'model'
+  /** 素材类型：image/audio/video，缺省 image（#61）；model=3D 改造（#75）、video=视频改造（#74） */
+  mediaType?: 'image' | 'audio' | 'video' | 'model'
   /** 改造方式：regeneration/transform，缺省 regeneration */
   mode?: 'regeneration' | 'transform'
   captionProfile: string
@@ -63,7 +63,7 @@ export interface TriggerRefinementRsp {
 
 export interface RefinementRsp {
   taskID: string
-  mediaType: 'image' | 'audio' | 'model'
+  mediaType: 'image' | 'audio' | 'video' | 'model'
   mode: 'regeneration' | 'transform'
   status: string
   captionProfile: string

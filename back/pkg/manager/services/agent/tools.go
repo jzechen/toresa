@@ -460,7 +460,7 @@ func (s *turnState) executeConfirmed(ctx context.Context, tool, args string) str
 		// 确认期间配置可能热更新（ADR-0006），执行时按当次快照解析 profile；
 		// 解析失败以明确错误回灌，不静默（#62/#64）。3D 无 caption 腿（#75），
 		// CaptionProfile 不下发
-		generateProfile, _, reject := s.h.resolveModelProfiles()
+		_, generateProfile, reject := s.h.resolveModelProfiles()
 		if reject != "" {
 			return "执行失败：" + reject
 		}
@@ -723,21 +723,22 @@ func (h *Handler) resolveAudioProfiles() (captionProfile, generateProfile, rejec
 }
 
 // resolveModelProfiles 按配置解析 3D 改造使用的 generate profile（#75，
-// #77 同一纪律：不向 LLM 暴露 profile，服务端解析）。第二个返回值预留
-// caption 位（3D 无 caption 腿，恒为空，保持与 resolveAudioProfiles 同构的
-// 调用形状）。第三个返回值非空表示链路未就绪/配置缺失，调用方以明确错误
+// #77 同一纪律：不向 LLM 暴露 profile，服务端解析）。返回值元组与
+// resolveAudioProfiles/resolveVideoProfiles 同序（captionProfile,
+// generateProfile, reject）：caption 位预留（3D 无 caption 腿，恒为空）。
+// 第三个返回值非空表示链路未就绪/配置缺失，调用方以明确错误
 // 即时拒绝，不静默（#62/#64）。
 //
 // 解析规则：generate 取第一个 comfyui 型 generate profile——当前唯一具备
 // 图生 3D 能力（ModelGenerator）的 Adapter；能力缺失（配了生图型 OpenAI
 // 兼容 profile 等）不在本层重复校验：触发侧 TriggerRefinement 按同一缝隙
 // 校验并拒绝（触发即拒，#75），本层只负责选名。
-func (h *Handler) resolveModelProfiles() (generateProfile, captionProfile, reject string) {
+func (h *Handler) resolveModelProfiles() (captionProfile, generateProfile, reject string) {
 	snap := h.conf.GenerationSnapshot()
 	for i := range snap.Profiles {
 		p := &snap.Profiles[i]
 		if p.Type == config.ProviderTypeGenerate && p.Adapter == generation.AdapterNameComfyUI {
-			return p.Name, "", ""
+			return "", p.Name, ""
 		}
 	}
 	return "", "", "3D 改造链路未就绪：未配置 comfyui 型生成 profile（请先在服务端设置中配置），暂时无法触发 3D 改造"
