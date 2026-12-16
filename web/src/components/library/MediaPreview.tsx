@@ -4,10 +4,11 @@
  * （snapshot 端点），快照也缺失时降级为占位提示。素材详情谱系页与上架
  * 详情弹窗共用。
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import '@google/model-viewer'
 import { Badge } from '@/components/ui/badge'
+import { useModelViewerErrorFallback } from '@/hooks/useModelViewerErrorFallback'
 
 export interface MediaPreviewProps {
   /** image | audio | video | model（未知类型按 image 处理） */
@@ -28,26 +29,15 @@ export function MediaPreview({ mediaType, fileURL, snapshotURL, alt, className }
   const cls = className ?? DEFAULT_CLS
 
   const [imgFailed, setImgFailed] = useState(false)
-  const [modelFailed, setModelFailed] = useState(false)
   const [snapshotFailed, setSnapshotFailed] = useState(false)
-  const viewerRef = useRef<HTMLElement | null>(null)
+  // 3D 加载失败监听与回退状态（React 18 自定义元素 error 经 ref 手挂，共享 hook）
+  const { viewerRef, failed: modelFailed } = useModelViewerErrorFallback(fileURL)
 
   // 换素材时重置回退状态：重新按首选方式尝试加载
   useEffect(() => {
     setImgFailed(false)
-    setModelFailed(false)
     setSnapshotFailed(false)
   }, [fileURL])
-
-  // React 18 不为自定义元素派发 on* 事件，model-viewer 的 error 经 ref 手挂：
-  // glb 解析/网络失败 → 回退快照
-  useEffect(() => {
-    const el = viewerRef.current
-    if (!el) return
-    const onError = () => setModelFailed(true)
-    el.addEventListener('error', onError)
-    return () => el.removeEventListener('error', onError)
-  }, [fileURL, modelFailed])
 
   if (mediaType === 'audio') {
     return <audio className={cls} controls src={fileURL} />
