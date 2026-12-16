@@ -27,8 +27,10 @@ const (
 	AgentConfirmCollection = "agent_confirms"
 	// AgentSessionCollection ADK runner 会话事件集合（spec #99 / 票 #106）：
 	// agent conversation 主链路经 ADK runner，本轮对话的 ADK 事件流落此处
-	//（agent/adk.MongoSessionService 适配）。会话上下文仍由 agent_chats 驱动，
-	// 单轮执行完即清理（存储全面切换到 ADK 事件流在 #107/#108 落地）。
+	//（agent/adk.MongoSessionService 适配）。裁决（票 #108）：会话权威历史
+	// 长期由 agent_chats 承载（对外契约锁定，spec #99 Q17 优先于存储形态），
+	// 本集合只是单轮 ADK 事件流的运行时层——挂起轮保留至卡处理完（确认
+	// 续跑锚点在其中），其余单轮执行完即清理，TTL 24h 兜底。
 	AgentSessionCollection = "agent_adk_sessions"
 	// ExportCollection 导出包集合（spec §7.4，票 #36）：异步打包任务的状态记录，
 	// zip 产物在 MinIO（ADR-0004），这里只存元数据

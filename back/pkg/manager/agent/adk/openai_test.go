@@ -20,7 +20,7 @@ import (
 // 首日验证（票 #105）：ADK 内置 OpenAI 兼容模型（openaimodel，Chat Completions
 // API 面）对明文 HTTP 自定义端点的兼容性。
 //
-// 现状（agent/loop.go + openai-go v4）：SDK 凭证守卫强制"带凭证请求走 HTTPS"，
+// 历史（原 agent/loop.go + openai-go v4，该层已随 #108 退役）：SDK 凭证守卫强制"带凭证请求走 HTTPS"，
 // 需自定义 Doer 在守卫下层注入 Authorization（bearerDoer）才能放行明文 HTTP。
 // 本验证确认：ADK 依赖的 openai-go v3（v3.69.0 起已回退该守卫，WithUnsafeAllowHTTP
 // 成 no-op）+ ADK openaimodel 直接支持带 APIKey 请求明文 HTTP 端点，无需自定义
@@ -84,7 +84,7 @@ func (c *authCapture) get() string {
 }
 
 // 验证 1（基线）：明文 HTTP（httptest 默认 127.0.0.1）+ APIKey，流式与非流式
-// 全通，凭证以 Bearer 头到达端点——等价于现状 bearerDoer 的放行 + 注入语义，
+// 全通，凭证以 Bearer 头到达端点——等价于原 loop 层 bearerDoer（已退役）的放行 + 注入语义，
 // 无需自定义 Doer。
 func TestADKOpenAIModelPlaintextHTTPLoopback(t *testing.T) {
 	srv, cap := newOpenAIFake(t)
@@ -109,7 +109,7 @@ func TestADKOpenAIModelPlaintextHTTPLoopback(t *testing.T) {
 }
 
 // 验证 2（守卫路径）：非环回地址的明文 HTTP + APIKey。openai-go v4 的守卫只放行
-// 环回，这正是现状需要 bearerDoer 的原因；本验证直接打非环回明文端点确认 v3
+// 环回，这正是原 loop 层需要 bearerDoer 的原因；本验证直接打非环回明文端点确认 v3
 // 下守卫确已回退。环境无非环回 IPv4 时跳过。
 func TestADKOpenAIModelPlaintextHTTPNonLoopback(t *testing.T) {
 	ip := nonLoopbackIPv4(t)

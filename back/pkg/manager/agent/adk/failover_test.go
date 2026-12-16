@@ -9,9 +9,9 @@ import (
 	"google.golang.org/genai"
 )
 
-// 语义基准：back/pkg/manager/agent/loop.go 现状（errDeltaEmitted 哨兵）——
-// 主控失败且尚未产出任何增量时切后备重试一次；流中段失败不切（重跑会重复输出）；
-// 双失败返回合并错误。
+// 语义基准：原 agent/loop.go 的主备切换语义（该文件已随 #108 退役，语义
+// 由本包 Failover 承接）——主控失败且尚未产出任何增量时切后备重试一次；
+// 流中段失败不切（重跑会重复输出）；双失败返回合并错误。
 
 func newReq() *model.LLMRequest {
 	return &model.LLMRequest{Model: "test-model", Contents: []*genai.Content{genai.NewContentFromText("hi", genai.RoleUser)}}
