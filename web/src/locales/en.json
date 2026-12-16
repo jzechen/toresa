@@ -228,6 +228,10 @@
     "score": "Aesthetic score {{score}}",
     "rejectReason": "Reject reason: {{reason}}",
     "taskTime": "Task {{id}} · {{time}}",
+    "attempt": "Attempt {{n}}",
+    "attemptSelector": "Attempt",
+    "attemptHistoryHint": "Viewing a historical attempt; its artifacts are for preview and comparison.",
+    "attemptNoCaption": "No caption was generated for this attempt",
     "tab": {
       "overview": "Overview",
       "source": "Source",
@@ -357,10 +361,17 @@
       "succeeded": "Completed",
       "failed": "Partial failures"
     },
+    "attempt": {
+      "pending": "Pending",
+      "running": "Running",
+      "succeeded": "Succeeded",
+      "failed": "Failed"
+    },
     "asset": {
       "pending_review": "Pending review",
       "published": "Published",
-      "rejected": "Rejected"
+      "rejected": "Rejected",
+      "superseded": "Superseded"
     }
   },
   "error": {
