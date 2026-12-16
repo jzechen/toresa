@@ -12,10 +12,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
+	"github.com/jzechen/toresa/pkg/common/limitread"
 	"k8s.io/klog/v2"
 )
 
@@ -168,7 +168,7 @@ func (a *GPTSoVITSAdapter) post(ctx context.Context, body gptsovitsTTSRequest) (
 	}
 	defer rsp.Body.Close()
 
-	data, err := readLimitedBody(rsp.Body, gptsovitsMaxAudioSize)
+	data, err := limitread.Read(rsp.Body, gptsovitsMaxAudioSize)
 	if err != nil {
 		return nil, err
 	}
@@ -186,19 +186,6 @@ func (a *GPTSoVITSAdapter) post(ctx context.Context, body gptsovitsTTSRequest) (
 	}
 	if len(data) == 0 {
 		return nil, fmt.Errorf("gpt-sovits returned empty audio (profile %q)", a.profile.Name)
-	}
-	return data, nil
-}
-
-// readLimitedBody readLimitedSize 的中性命名版本：读 limit+1 字节探测超限，
-// 超限报错而不返回截断数据（评审规则 7）。
-func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("response body exceeds %d bytes limit", limit)
 	}
 	return data, nil
 }

@@ -9,6 +9,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"github.com/jzechen/toresa/pkg/common/apiserver"
 	"github.com/jzechen/toresa/pkg/manager/config"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
@@ -93,13 +94,27 @@ func NewCollectorManagerServer(ctx context.Context, cfg *config.CollectorManager
 
 func (rms *ManagerServer) Run() {
 	// run api server
-	shutdownCh, _, err := apiserver.RunServer(rms.server, rms.listener, rms.cfg.Server.RequestTimeout, rms.ctx.Done())
-	if err != nil {
-		panic(err)
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- rms.server.Serve(rms.listener)
+	}()
+
+	select {
+	case err := <-serveErr:
+		if rms.ctx.Err() == nil {
+			panic(fmt.Sprintf("Stopped listening on %s due to error: %v", rms.listener.Addr().String(), err))
+		}
+	case <-rms.ctx.Done():
 	}
-	<-shutdownCh
 
 	// shutdown gracefully
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), rms.cfg.Server.RequestTimeout)
+	defer cancel()
+	if err := rms.server.Shutdown(shutdownCtx); err != nil {
+		klog.Errorf("server shutdown: %v", err)
+	}
+	klog.Infof("Stopped listening on %s", rms.listener.Addr().String())
+
 	rms.close()
 }
 

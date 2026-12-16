@@ -10,10 +10,12 @@ package generation
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
+
+	openai "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/shared"
 )
 
 // scorePrompt 美学评分指令：要求评分模型只输出数字，便于解析。
@@ -65,27 +67,28 @@ type Scorer interface {
 // 音频型走 input_audio 内容块（#84），图像型走 image_url（URL 优先，否则
 // data URL 内嵌 base64），从回复中解析出分数。
 func (c *Client) Score(ctx context.Context, req *ScoreRequest) (*ScoreResponse, error) {
-	prompt, mediaBlock, err := c.scoreContent(req)
+	prompt, mediaPart, err := c.scoreContent(req)
 	if err != nil {
 		return nil, err
 	}
 
-	body := chatRequest{
-		Model: c.profile.Model,
-		Messages: []chatMessage{{
-			Role:    "user",
-			Content: []map[string]interface{}{{"type": "text", "text": prompt}, mediaBlock},
+	params := openai.ChatCompletionNewParams{
+		Model: shared.ChatModel(c.profile.Model),
+		Messages: []openai.ChatCompletionMessageParamUnion{{
+			OfUser: &openai.ChatCompletionUserMessageParam{
+				Content: openai.ChatCompletionUserMessageParamContentUnion{
+					OfArrayOfContentParts: []openai.ChatCompletionContentPartUnionParam{
+						openai.TextContentPart(prompt),
+						mediaPart,
+					},
+				},
+			},
 		}},
 	}
 
-	raw, err := c.post(ctx, "/chat/completions", body)
+	rsp, err := c.client.Chat.Completions.New(ctx, params)
 	if err != nil {
-		return nil, fmt.Errorf("score request failed with %w", err)
-	}
-
-	var rsp chatResponse
-	if err := json.Unmarshal(raw, &rsp); err != nil {
-		return nil, fmt.Errorf("decode score response failed with %w", err)
+		return nil, fmt.Errorf("score request failed with %w", providerError(err))
 	}
 	if len(rsp.Choices) == 0 {
 		return nil, fmt.Errorf("score response has no choices")
@@ -100,31 +103,31 @@ func (c *Client) Score(ctx context.Context, req *ScoreRequest) (*ScoreResponse, 
 // scoreContent 按评分请求的媒体形态构造指令与媒体内容块：
 // 音频型 text + input_audio，视频型（#74）text + video_url，图像型 text +
 // image_url；三者互斥。
-func (c *Client) scoreContent(req *ScoreRequest) (string, map[string]interface{}, error) {
+func (c *Client) scoreContent(req *ScoreRequest) (string, openai.ChatCompletionContentPartUnionParam, error) {
 	hasVideo := len(req.VideoData) > 0
 	hasAudio := len(req.AudioData) > 0
 	hasImage := len(req.ImageData) > 0 || req.ImageURL != ""
 	switch {
 	case hasVideo && (hasAudio || hasImage), hasAudio && hasImage:
-		return "", nil, fmt.Errorf("score request accepts either AudioData, VideoData or image input, not both")
+		return "", openai.ChatCompletionContentPartUnionParam{}, fmt.Errorf("score request accepts either AudioData, VideoData or image input, not both")
 	case hasVideo:
-		video, err := videoContentBlock(req.VideoData, req.VideoFormat)
+		video, err := videoContentPart(req.VideoData, req.VideoFormat)
 		if err != nil {
-			return "", nil, err
+			return "", openai.ChatCompletionContentPartUnionParam{}, err
 		}
 		return videoScorePrompt, video, nil
 	case hasAudio:
-		audio, err := audioContentBlock(req.AudioData, req.AudioFormat)
+		audio, err := audioContentPart(req.AudioData, req.AudioFormat)
 		if err != nil {
-			return "", nil, err
+			return "", openai.ChatCompletionContentPartUnionParam{}, err
 		}
 		return audioScorePrompt, audio, nil
 	default:
 		imageRef, err := imageReference(req)
 		if err != nil {
-			return "", nil, err
+			return "", openai.ChatCompletionContentPartUnionParam{}, err
 		}
-		return scorePrompt, map[string]interface{}{"type": "image_url", "image_url": map[string]string{"url": imageRef}}, nil
+		return scorePrompt, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{URL: imageRef}), nil
 	}
 }
 

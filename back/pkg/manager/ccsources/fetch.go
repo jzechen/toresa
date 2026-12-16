@@ -16,20 +16,16 @@ package ccsources
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"time"
 
+	"github.com/jzechen/toresa/pkg/common/limitread"
+	"github.com/jzechen/toresa/pkg/manager/internal/srcfetch"
 	"golang.org/x/time/rate"
-)
-
-// 429 退避：未带 Retry-After 时的基础退避时长与最大重试次数
-const (
-	baseBackoff   = time.Second
-	maxRetries429 = 3
 )
 
 // fetcher 共享的源站取数器：同构复用 openverse 客户端骨架
@@ -78,21 +74,10 @@ func (f *fetcher) getJSON(ctx context.Context, rawURL string, out any) error {
 
 // get 限速 GET：返回 200 响应体（已完整读取；API 元数据响应为 KB 级小体，
 // 无截断风险，下载类大文件一律走 Download 的限界读取）。
+// 429 退避（Retry-After 优先、指数退避兜底、最多 3 次）委托共享 srcfetch.Retry，
+// 错误文案与原逐行实现一致。
 func (f *fetcher) get(ctx context.Context, rawURL string) ([]byte, error) {
-	var lastErr error
-	for attempt := 0; attempt <= maxRetries429; attempt++ {
-		if attempt > 0 {
-			// 429 退避：优先遵循 Retry-After，否则指数退避
-			backoff := baseBackoff << (attempt - 1)
-			if ra := lastErr.(*RateLimitError).RetryAfter; ra > 0 {
-				backoff = ra
-			}
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(backoff):
-			}
-		}
+	return srcfetch.Retry(ctx, redact(rawURL), func(attempt int) ([]byte, error) {
 		if err := f.limiter.Wait(ctx); err != nil {
 			return nil, fmt.Errorf("wait rate limiter failed with %w", err)
 		}
@@ -117,12 +102,11 @@ func (f *fetcher) get(ctx context.Context, rawURL string) ([]byte, error) {
 		case resp.StatusCode == http.StatusOK:
 			return body, nil
 		case resp.StatusCode == http.StatusTooManyRequests:
-			lastErr = &RateLimitError{RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
+			return nil, &srcfetch.RateLimitError{RetryAfter: srcfetch.ParseRetryAfter(resp.Header.Get("Retry-After"))}
 		default:
 			return nil, fmt.Errorf("request %s failed with status %d: %s", redact(rawURL), resp.StatusCode, body)
 		}
-	}
-	return nil, fmt.Errorf("request %s still rate limited after %d retries: %w", redact(rawURL), maxRetries429, lastErr)
+	})
 }
 
 // Download 下载源文件本体：限界读取并探测超限（不静默截断，
@@ -147,12 +131,14 @@ func (f *fetcher) Download(ctx context.Context, rawURL string, limit int64) ([]b
 		return nil, "", fmt.Errorf("download %s failed with status %d: %s", redact(rawURL), resp.StatusCode, body)
 	}
 	// 多读 1 字节探测超限：超限按失败处理，不把残缺文件当正常素材入库
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	// （limitread.Read 同款语义，#104 收敛；超限按文件语境重述错误信息）
+	data, err := limitread.Read(resp.Body, limit)
 	if err != nil {
+		var over *limitread.OverLimitError
+		if errors.As(err, &over) {
+			return nil, "", fmt.Errorf("file at %s exceeds %d bytes limit", redact(rawURL), limit)
+		}
 		return nil, "", fmt.Errorf("read download of %s failed with %w", redact(rawURL), err)
-	}
-	if int64(len(data)) > limit {
-		return nil, "", fmt.Errorf("file at %s exceeds %d bytes limit", redact(rawURL), limit)
 	}
 	contentType := resp.Header.Get("Content-Type")
 	if contentType == "" || contentType == "application/octet-stream" {
@@ -161,29 +147,11 @@ func (f *fetcher) Download(ctx context.Context, rawURL string, limit int64) ([]b
 	return data, contentType, nil
 }
 
-// RateLimitError 源站返回 429。
-type RateLimitError struct {
-	RetryAfter time.Duration
-}
-
-func (e *RateLimitError) Error() string {
-	return "source rate limit exceeded"
-}
+// RateLimitError 源站返回 429（语义与实现见共享包 srcfetch）。
+type RateLimitError = srcfetch.RateLimitError
 
 // maxAPIResponseBytes API 元数据响应体的防御性上限（真实响应为 KB 级）
 const maxAPIResponseBytes = 32 << 20 // 32 MiB（Poly Haven 全量索引为最大合法响应）
-
-// parseRetryAfter 解析 Retry-After 头（秒）；非法/缺失返回 0。
-func parseRetryAfter(v string) time.Duration {
-	if v == "" {
-		return 0
-	}
-	sec, err := strconv.Atoi(v)
-	if err != nil || sec < 0 {
-		return 0
-	}
-	return time.Duration(sec) * time.Second
-}
 
 // redact 去除 URL 上的 utm_* 追踪参数（Commons 大文件直链实测携带），
 // 避免把追踪参数写进错误日志。

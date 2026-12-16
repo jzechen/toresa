@@ -17,11 +17,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jzechen/toresa/pkg/manager/internal/srcfetch"
 	"golang.org/x/time/rate"
 )
 
@@ -37,11 +37,9 @@ const authTokenPath = "/auth_tokens/token/"
 // token 提前刷新余量，避免临界过期
 const tokenRefreshMargin = 60 * time.Second
 
-// 429 退避：未带 Retry-After 时的基础退避时长与最大重试次数
-const (
-	baseBackoff   = time.Second
-	maxRetries429 = 3
-)
+// 429 退避常量收敛于共享包 srcfetch（#102）；baseBackoff 保留为包内别名，
+// 供既有测试引用同一份基础退避时长。
+const baseBackoff = srcfetch.BaseBackoff
 
 // Client Openverse API 客户端。
 // 配置了 API key 时按 OAuth2 client credentials 获取并缓存 Bearer token
@@ -181,19 +179,10 @@ func (c *Client) get(ctx context.Context, path string, query url.Values) ([]byte
 		return nil, err
 	}
 
-	var lastErr error
-	for attempt := 0; attempt <= maxRetries429; attempt++ {
+	// 429 退避（Retry-After 优先、指数退避兜底、最多 3 次）委托共享
+	// srcfetch.Retry：退避后重试前仍遵守自限速；错误文案与原逐行实现一致。
+	return srcfetch.Retry(ctx, "openverse "+path, func(attempt int) ([]byte, error) {
 		if attempt > 0 {
-			// 429 退避：优先遵循 Retry-After，否则指数退避
-			backoff := baseBackoff << (attempt - 1)
-			if ra := lastErr.(*RateLimitError).RetryAfter; ra > 0 {
-				backoff = ra
-			}
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(backoff):
-			}
 			if err := c.limiter.Wait(ctx); err != nil {
 				return nil, err
 			}
@@ -211,12 +200,11 @@ func (c *Client) get(ctx context.Context, path string, query url.Values) ([]byte
 		case resp.StatusCode == http.StatusOK:
 			return body, nil
 		case resp.StatusCode == http.StatusTooManyRequests:
-			lastErr = &RateLimitError{RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
+			return nil, &srcfetch.RateLimitError{RetryAfter: srcfetch.ParseRetryAfter(resp.Header.Get("Retry-After"))}
 		default:
 			return nil, fmt.Errorf("request openverse %s failed with status %d: %s", path, resp.StatusCode, body)
 		}
-	}
-	return nil, fmt.Errorf("request openverse %s still rate limited after %d retries: %w", path, maxRetries429, lastErr)
+	})
 }
 
 // authorize 为请求附加 Authorization 头；匿名模式不附加。
@@ -285,22 +273,5 @@ func (c *Client) getAccessToken(ctx context.Context) (string, error) {
 	return c.accessToken, nil
 }
 
-// RateLimitError Openverse 返回 429。
-type RateLimitError struct {
-	RetryAfter time.Duration
-}
-
-func (e *RateLimitError) Error() string {
-	return "openverse rate limit exceeded"
-}
-
-func parseRetryAfter(v string) time.Duration {
-	if v == "" {
-		return 0
-	}
-	sec, err := strconv.Atoi(v)
-	if err != nil || sec < 0 {
-		return 0
-	}
-	return time.Duration(sec) * time.Second
-}
+// RateLimitError Openverse 返回 429（语义与实现见共享包 srcfetch）。
+type RateLimitError = srcfetch.RateLimitError
