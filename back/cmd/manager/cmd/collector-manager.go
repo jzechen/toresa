@@ -10,8 +10,11 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+
 	"github.com/jzechen/toresa/cmd/manager/cmd/options"
-	"github.com/jzechen/toresa/pkg/common/apiserver"
 	logFlag "github.com/jzechen/toresa/pkg/common/flag"
 	"github.com/jzechen/toresa/pkg/manager/config"
 	"github.com/jzechen/toresa/pkg/manager/server"
@@ -49,7 +52,15 @@ func NewCollectorManager() *cobra.Command {
 			serverConfig := CreateManagerConfig(opt)
 			klog.V(4).Infof("load config: %+v", serverConfig)
 
-			if err := Run(apiserver.SetupSignalContext(), serverConfig); err != nil {
+			// SIGINT/SIGTERM 触发优雅关停；复位信号处置后，第二次信号直接终止进程
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			go func() {
+				<-ctx.Done()
+				stop()
+			}()
+
+			if err := Run(ctx, serverConfig); err != nil {
 				klog.Exitf("run failed with %v", err)
 			}
 		},
