@@ -187,6 +187,38 @@ func TestCaptionAudio(t *testing.T) {
 	require.Equal(t, "wav", inputAudio["format"])
 }
 
+// TestCaptionVideo 视频型 caption（#74）：视频字节以 video_url 内容块
+// （data URI 内嵌 base64）随 chat/completions 下发，不携带 image_url/input_audio。
+func TestCaptionVideo(t *testing.T) {
+	fake := newFakeOpenAI(t)
+	client := generation.NewClient(fake.profile())
+
+	video := []byte("fake-mp4-bytes")
+	text, err := client.Caption(context.Background(), &generation.CaptionRequest{
+		VideoData:   video,
+		VideoFormat: "mp4",
+		Prompt:      "请描述这段视频的主体、运镜与氛围",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "A watercolor painting of a dog in a sunny meadow.", text)
+
+	bodies := fake.captionBodies()
+	require.Len(t, bodies, 1)
+	messages := bodies[0]["messages"].([]interface{})
+	msg := messages[0].(map[string]interface{})
+	content := msg["content"].([]interface{})
+	require.Len(t, content, 2)
+
+	textPart := content[0].(map[string]interface{})
+	require.Equal(t, "text", textPart["type"])
+	require.Equal(t, "请描述这段视频的主体、运镜与氛围", textPart["text"])
+
+	videoPart := content[1].(map[string]interface{})
+	require.Equal(t, "video_url", videoPart["type"], "provider 扩展内容块，OpenAI 规范外的键")
+	videoURL := videoPart["video_url"].(map[string]interface{})
+	require.Equal(t, "data:video/mp4;base64,"+base64.StdEncoding.EncodeToString(video), videoURL["url"])
+}
+
 // TestCaptionInputValidation 请求形状校验（#80）：图像与音频混给、两者都缺
 // 都是调用方错误，直接报错不发请求。
 func TestCaptionInputValidation(t *testing.T) {
