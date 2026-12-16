@@ -399,25 +399,7 @@ func (h *Handler) GetSourceMaterial(ctx context.Context, req *dto.GetSourceMater
 	if err != nil {
 		return nil, fmt.Errorf("find source material failed with %w", err)
 	}
-	return &dto.SourceMaterialRsp{
-		SourceID:          sm.Id_,
-		MediaType:         sm.MediaType,
-		Duration:          sm.Duration, // 音频时长（#63），图像恒为 0 不序列化
-		Filetype:          sm.Filetype,
-		Title:             sm.Title,
-		SourceURL:         sm.SourceURL,
-		ForeignLandingURL: sm.ForeignLandingURL,
-		License:           sm.License,
-		LicenseVersion:    sm.LicenseVersion,
-		LicenseURL:        sm.LicenseURL,
-		Creator:           sm.Creator,
-		CreatorURL:        sm.CreatorURL,
-		Attribution:       sm.Attribution,
-		Caption:           sm.Caption,
-		Status:            sm.Status,
-		RefineError:       sm.RefineError,
-		CollectedAt:       sm.CollectedAt,
-	}, nil
+	return sourceMaterialToRsp(&sm), nil
 }
 
 // ListVariants 查询某源素材产出的全部变体（含完整生成参数，可追溯 ADR-0003）。

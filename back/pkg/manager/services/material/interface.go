@@ -33,8 +33,10 @@ type Interface interface {
 	GetSourceMaterial(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceMaterialRsp, error)
 	// ListSourceMaterials 源素材分页列表（素材库页数据源，按任务/状态/关键词/媒体类型筛选）
 	ListSourceMaterials(ctx context.Context, req *dto.ListSourceMaterialsReq) (*dto.ListSourceMaterialsRsp, error)
-	// GetSourceMaterialFile 读取源素材文件（缩略图/原图代理）
+	// GetSourceMaterialFile 读取源素材文件（缩略图/原图代理、按需归档与对象流）
 	GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceFileRsp, error)
+	// GetSourceZipEntry 直出 3D 源素材 zip 包内条目（仅 model 且 .zip 源开放，#114）
+	GetSourceZipEntry(ctx context.Context, req *dto.GetSourceZipEntryReq) (*dto.SourceZipEntryRsp, error)
 	// UploadAudioSource 业务端语音上传（#79）：落 MinIO，挂虚拟来源「自有素材」
 	UploadAudioSource(ctx context.Context, req *dto.UploadAudioSourceReq) (*dto.UploadAudioSourceRsp, error)
 	// ListVariants 查询某源素材产出的全部变体（含完整生成参数）

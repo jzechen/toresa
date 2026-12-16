@@ -99,9 +99,15 @@ export function listSources(req: ListSourcesReq): Promise<ListSourcesRsp> {
   return getJSON<ListSourcesRsp>(`${MATERIAL_BASE}/sources?${q.toString()}`)
 }
 
-/** 源素材缩略图地址（同源代理端点，<img src> 直引） */
+/** 源素材缩略图地址（同源代理端点，<img src> 直引；图片源首次访问触发按需归档 #114） */
 export function sourceThumbnailURL(sourceID: string): string {
   return `${MATERIAL_BASE}/sources/${encodeURIComponent(sourceID)}/file`
+}
+
+/** 3D 源素材 zip 包内条目地址（#114）：path 缺省为根路径（服务端解析包内
+ * 主 gltf），贴图等相对路径条目由 model-viewer 依该地址自行解析。 */
+export function sourceZipEntryURL(sourceID: string, path = ''): string {
+  return `${MATERIAL_BASE}/sources/${encodeURIComponent(sourceID)}/files/${path}`
 }
 
 export function triggerRefinement(req: TriggerRefinementReq): Promise<TriggerRefinementRsp> {
@@ -143,6 +149,12 @@ export interface SourceMaterialRsp {
   caption?: string
   status: SourceStatus
   refineError?: string
+  /** 来源缩略图（外链；3D 源预览失败回退用，#114） */
+  thumbnailURL?: string
+  /** 图片源按需归档完成时间（#114），未归档缺省 */
+  archivedAt?: string
+  /** 最近一次按需归档失败原因（#114），失败时提示「仅外链」 */
+  archiveError?: string
   collectedAt: string
 }
 

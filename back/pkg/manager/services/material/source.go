@@ -11,10 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"regexp"
-	"time"
 
 	"github.com/jzechen/toresa/pkg/manager/dto"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
@@ -27,16 +24,8 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// 列表缺省页大小与文件代理上限（缩略图/原图，防御异常大文件）。
-const (
-	defaultSourceListLimit = 50
-	maxSourceFileSize      = 20 << 20 // 20 MiB
-)
-
-// sourceFileClient 源站文件代理客户端：源素材文件不在本地存储（ADR-0004
-// 只存改造变体），缩略图/原图由服务端按已落库的 URL 拉取后转发，
-// 避免浏览器直连源站的跨域与混合内容问题。
-var sourceFileClient = &http.Client{Timeout: 30 * time.Second}
+// 列表缺省页大小。
+const defaultSourceListLimit = 50
 
 // ListSourceMaterials 源素材分页列表：按采集任务/状态/关键词/媒体类型筛选，
 // 按采集时间排序（order=asc|desc，缺省 desc），offset/limit 分页。
@@ -105,10 +94,40 @@ func (h *Handler) ListSourceMaterials(ctx context.Context, req *dto.ListSourceMa
 	return rsp, nil
 }
 
-// GetSourceMaterialFile 读取源素材文件：音频采集素材（#63）与自有素材（#79）
-// 已落本地对象存储，按 storage_key 从 MinIO 取流；图像采集素材维持实时代理
-// （缩略图优先，无缩略图回退原图）——文件在源站，服务端按已落库的 URL 拉取后
-// 转发。URL 只取自库内记录，不接受外部传入地址。
+// sourceMaterialToRsp 源素材 → 详情 DTO 投影（单查与 trace 聚合共用，
+// 归档状态（#114）与署名义务字段一并透出）。
+func sourceMaterialToRsp(sm *mdb.SourceMaterial) *dto.SourceMaterialRsp {
+	rsp := &dto.SourceMaterialRsp{
+		SourceID:          sm.Id_,
+		MediaType:         sm.MediaType,
+		Duration:          sm.Duration, // 音频时长（#63），图像恒为 0 不序列化
+		Filetype:          sm.Filetype,
+		Title:             sm.Title,
+		SourceURL:         sm.SourceURL,
+		ForeignLandingURL: sm.ForeignLandingURL,
+		License:           sm.License,
+		LicenseVersion:    sm.LicenseVersion,
+		LicenseURL:        sm.LicenseURL,
+		Creator:           sm.Creator,
+		CreatorURL:        sm.CreatorURL,
+		Attribution:       sm.Attribution,
+		Caption:           sm.Caption,
+		Status:            sm.Status,
+		RefineError:       sm.RefineError,
+		ThumbnailURL:      sm.Thumbnail,
+		ArchiveError:      sm.ArchiveError,
+		CollectedAt:       sm.CollectedAt,
+	}
+	if !sm.ArchivedAt.IsZero() {
+		rsp.ArchivedAt = &sm.ArchivedAt
+	}
+	return rsp
+}
+
+// GetSourceMaterialFile 读取源素材文件：已落本地对象存储的素材（音频/视频/
+// 3D 采集与自有素材）按 storage_key 从 MinIO 取流（支持 Range）；图片采集
+// 素材首次预览按需抓取并归档（#114），归档后同走对象流，抓取失败回退实时代理
+// （缩略图优先，无缩略图回退原图）。URL 只取自库内记录，不接受外部传入地址。
 func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceFileRsp, error) {
 	var sm mdb.SourceMaterial
 	err := h.source.FindOne(ctx, bson.D{{Key: "_id", Value: req.SourceID}}).Decode(&sm)
@@ -122,7 +141,17 @@ func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceM
 	// 已落本地对象存储（ADR-0004）：音频采集（#63）与自有素材（#79）直接取
 	// 对象流，不走源站代理；未配置对象存储属服务端故障，5xx（评审规则 2）
 	if sm.StorageKey != "" {
-		return h.getStoredSourceFile(ctx, &sm)
+		return h.getStoredSourceFile(ctx, &sm, req.Range)
+	}
+
+	// 图片源无本地文件：按需抓取并归档（spec §3.1，#114），成功后走对象流；
+	// 抓取失败记录 archive_error 并回退现有代理行为
+	if sm.MediaType == mdb.MediaTypeImage {
+		if err := h.archiveSourceImage(ctx, &sm); err != nil {
+			klog.ErrorS(err, "archive source image failed, fallback to proxy", "sourceID", sm.Id_)
+		} else {
+			return h.getStoredSourceFile(ctx, &sm, req.Range)
+		}
 	}
 
 	url := sm.Thumbnail
@@ -133,39 +162,12 @@ func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceM
 		return nil, errcode.NotFound
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	// 代理转发：限界读取与超限探测语义与归档下载一致（archive.go）
+	data, contentType, err := downloadSourceFile(ctx, url)
 	if err != nil {
-		return nil, fmt.Errorf("build source file request failed with %w", err)
-	}
-	resp, err := sourceFileClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("fetch source file failed with %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
 		// 上游故障属于服务端错误；返回裸 errcode 才会被中间件映射为 5xx
-		klog.ErrorS(fmt.Errorf("upstream status %d", resp.StatusCode),
-			"fetch source file failed", "sourceID", req.SourceID, "url", url)
+		klog.ErrorS(err, "source file proxy failed", "sourceID", req.SourceID, "url", url)
 		return nil, errcode.ServerErr
-	}
-
-	// 多读 1 字节探测超限：LimitReader 截断后仍是 200 + 图片 Content-Type，
-	// 会把残缺文件当正常图片转发给客户端
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSourceFileSize+1))
-	if err != nil {
-		return nil, fmt.Errorf("read source file failed with %w", err)
-	}
-	if len(data) > maxSourceFileSize {
-		// 上游文件超过代理上限属于服务端无法转发的故障：返回 5xx（ServerErr
-		// 经中间件映射 500），不返回截断数据
-		klog.ErrorS(fmt.Errorf("source file exceeds %d bytes limit", maxSourceFileSize),
-			"source file over proxy limit", "sourceID", req.SourceID, "url", url)
-		return nil, errcode.ServerErr
-	}
-
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" || contentType == "application/octet-stream" {
-		contentType = http.DetectContentType(data)
 	}
 	return &dto.SourceFileRsp{Data: data, ContentType: contentType}, nil
 }
@@ -173,9 +175,42 @@ func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceM
 // getStoredSourceFile 读取已落本地对象存储的源素材文件：音频/视频采集素材
 // （#63/#74，按 filetype 容器格式推导 Content-Type）与自有素材（#79，
 // file_type 已落库）。对象缺失按 404 处理（存储被清理属于数据缺失，非服务端故障）。
-func (h *Handler) getStoredSourceFile(ctx context.Context, sm *mdb.SourceMaterial) (*dto.SourceFileRsp, error) {
+// rangeHeader 非空时解析单段 Range，命中合法范围先 Stat 取总长再按偏移/长度
+// GetRange（不读整个大对象），非法或不可满足的范围回退整文件 200（#114，音频/视频可拖动）。
+func (h *Handler) getStoredSourceFile(ctx context.Context, sm *mdb.SourceMaterial, rangeHeader string) (*dto.SourceFileRsp, error) {
 	if h.store == nil {
 		return nil, errcode.ServerErr // 未配置对象存储属服务端故障（评审规则 2）
+	}
+	// 自有素材（#79）直接落 file_type；采集音频（#63）/视频（#74）按 filetype
+	// 容器推导
+	contentType := sm.FileType
+	if contentType == "" {
+		contentType = mediaContentType(sm.Filetype)
+	}
+	if rangeHeader != "" {
+		size, err := h.store.Stat(ctx, sm.StorageKey)
+		if err != nil {
+			if storage.IsNoSuchKey(err) {
+				return nil, errcode.NotFound
+			}
+			return nil, fmt.Errorf("stat stored source file %s failed with %w", sm.StorageKey, err)
+		}
+		if br, ok := storage.ParseRange(rangeHeader, size); ok {
+			data, err := h.store.GetRange(ctx, sm.StorageKey, br.Start, br.Length)
+			if err != nil {
+				if storage.IsNoSuchKey(err) {
+					return nil, errcode.NotFound
+				}
+				return nil, fmt.Errorf("get stored source file %s range %d-%d failed with %w", sm.StorageKey, br.Start, br.End(), err)
+			}
+			return &dto.SourceFileRsp{
+				Data:        data,
+				ContentType: contentType,
+				TotalSize:   size,
+				Start:       br.Start,
+				Partial:     true,
+			}, nil
+		}
 	}
 	data, err := h.store.Get(ctx, sm.StorageKey)
 	if err != nil {
@@ -184,11 +219,5 @@ func (h *Handler) getStoredSourceFile(ctx context.Context, sm *mdb.SourceMateria
 		}
 		return nil, fmt.Errorf("read stored source file failed with %w", err)
 	}
-	// 自有素材（#79）直接落 file_type；采集音频（#63）/视频（#74）按 filetype
-	// 容器推导
-	contentType := sm.FileType
-	if contentType == "" {
-		contentType = mediaContentType(sm.Filetype)
-	}
-	return &dto.SourceFileRsp{Data: data, ContentType: contentType}, nil
+	return &dto.SourceFileRsp{Data: data, ContentType: contentType, TotalSize: int64(len(data))}, nil
 }

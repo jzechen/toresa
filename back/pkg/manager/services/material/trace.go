@@ -48,25 +48,7 @@ func (h *Handler) GetMaterialTrace(ctx context.Context, req *dto.GetMaterialTrac
 	}
 
 	return &dto.MaterialTraceRsp{
-		Source: &dto.SourceMaterialRsp{ // 与 GetSourceMaterial 相同的投影
-			SourceID:          sm.Id_,
-			MediaType:         sm.MediaType,
-			Duration:          sm.Duration,
-			Filetype:          sm.Filetype,
-			Title:             sm.Title,
-			SourceURL:         sm.SourceURL,
-			ForeignLandingURL: sm.ForeignLandingURL,
-			License:           sm.License,
-			LicenseVersion:    sm.LicenseVersion,
-			LicenseURL:        sm.LicenseURL,
-			Creator:           sm.Creator,
-			CreatorURL:        sm.CreatorURL,
-			Attribution:       sm.Attribution,
-			Caption:           sm.Caption,
-			Status:            sm.Status,
-			RefineError:       sm.RefineError,
-			CollectedAt:       sm.CollectedAt,
-		},
+		Source:      sourceMaterialToRsp(&sm), // 与 GetSourceMaterial 相同的投影
 		Collect:     collect,
 		Refinements: refinements,
 		Assets:      assets,
