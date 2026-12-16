@@ -193,6 +193,72 @@ export function getMaterialTrace(sourceID: string): Promise<MaterialTraceRsp> {
   return getJSON<MaterialTraceRsp>(`${MATERIAL_BASE}/trace/${encodeURIComponent(sourceID)}`)
 }
 
+/* ---- 流程日志（票 #116，spec material-lineage §5）---- */
+
+/** 流程事件详情摘要：写入侧脱敏后的白名单字段（与后端 dto.MaterialEventDetail 同构） */
+export interface MaterialEventDetail {
+  keyword?: string
+  pages?: number
+  page?: number
+  found?: number
+  saved?: number
+  mediaType?: string
+  source?: string
+  bytes?: number
+  durationMs?: number
+  reason?: string
+  error?: string
+}
+
+/** 流程事件条目：事件码为稳定标识（spec §5），文案由语言包渲染 */
+export interface MaterialEventRsp {
+  id: string
+  sourceID?: string
+  taskID?: string
+  assetID?: string
+  attempt?: number
+  stage: 'collect' | 'archive' | 'caption' | 'refine' | 'screen' | 'review' | 'export'
+  event: string
+  level: 'info' | 'warn' | 'error'
+  at: string
+  detail: MaterialEventDetail
+}
+
+export interface ListMaterialEventsReq {
+  sourceID?: string
+  taskID?: string
+  assetID?: string
+  /** 按阶段过滤，缺省全部 */
+  stage?: string
+  /** 增量游标（RFC3339）：只返回 at > after 的事件 */
+  after?: string
+  offset?: number
+  /** 1~200，缺省 100 */
+  limit?: number
+}
+
+export interface ListMaterialEventsRsp {
+  events: MaterialEventRsp[]
+}
+
+/** 流程事件查询：按 at 升序；after 游标供任务进行中 3s 轮询增量 */
+export function listMaterialEvents(req: ListMaterialEventsReq): Promise<ListMaterialEventsRsp> {
+  const q = new URLSearchParams()
+  if (req.sourceID) q.set('sourceID', req.sourceID)
+  if (req.taskID) q.set('taskID', req.taskID)
+  if (req.assetID) q.set('assetID', req.assetID)
+  if (req.stage) q.set('stage', req.stage)
+  if (req.after) q.set('after', req.after)
+  if (req.offset) q.set('offset', String(req.offset))
+  if (req.limit) q.set('limit', String(req.limit))
+  return getJSON<ListMaterialEventsRsp>(`${MATERIAL_BASE}/events?${q.toString()}`)
+}
+
+/** 采集任务终态（succeeded/failed 之后进度不再变化，停止日志轮询） */
+export function isCollectTerminal(status: string): boolean {
+  return status === 'succeeded' || status === 'failed'
+}
+
 /* ---- 变体列表（票 #53，spec 用户故事 7）---- */
 
 /** 变体列表响应：某源素材产出的全部变体（含被拒），按 variantNo 升序 */
