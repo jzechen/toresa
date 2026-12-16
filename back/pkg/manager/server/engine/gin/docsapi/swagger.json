@@ -923,6 +923,53 @@
                 }
             }
         },
+        "/v1/collector/manager/material/assets/{assetID}/snapshot": {
+            "get": {
+                "description": "返回 3D 变体生成时顺带产出的快照预览帧（PNG）。未产快照（非 3D 变体或工作流未输出）、素材不存在或快照对象缺失均返回 404。",
+                "produces": [
+                    "image/png"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "获取 3D 变体快照",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "素材 ID",
+                        "name": "assetID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "快照 PNG（image/png）",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "素材不存在 / 未产快照 / 快照对象缺失",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/collector/manager/material/collections": {
             "get": {
                 "description": "按创建时间倒序返回最近 N 条采集任务（缺省 20，无分页/筛选）：进行中与历史任务同列可见，含 agent 经工具创建的任务。",
@@ -1775,7 +1822,7 @@
         },
         "/v1/collector/manager/material/sources/{sourceID}/variants": {
             "get": {
-                "description": "列出某源素材产出的全部变体（含完整生成参数与初筛结果，含被拒变体）。",
+                "description": "列出某源素材产出的全部变体（含完整生成参数与初筛结果，含被拒变体）。fileURL/snapshotURL 指向文件与 3D 快照端点，供全模态预览直引。",
                 "produces": [
                     "application/json"
                 ],
@@ -1834,7 +1881,7 @@
         },
         "/v1/collector/manager/material/trace/{sourceID}": {
             "get": {
-                "description": "单请求聚合 源素材 → 采集任务 → 改造任务 → 全部变体（含被拒）的完整链路（spec §7.4，素材库详情页数据源）。",
+                "description": "单请求聚合 源素材 → 采集任务 → 改造任务 → 全部变体（含被拒）的完整链路（spec §7.4，素材库详情页数据源）。变体带 fileURL/snapshotURL，供详情页全模态预览直引。",
                 "produces": [
                     "application/json"
                 ],
@@ -2105,6 +2152,20 @@
                 "createdAt": {
                     "type": "string"
                 },
+                "fileURL": {
+                    "type": "string",
+                    "example": "/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/file"
+                },
+                "mediaType": {
+                    "type": "string",
+                    "enum": [
+                        "image",
+                        "audio",
+                        "video",
+                        "model"
+                    ],
+                    "example": "image"
+                },
                 "model": {
                     "type": "string",
                     "example": "flux-schnell"
@@ -2127,6 +2188,10 @@
                 "seed": {
                     "type": "integer",
                     "example": 42
+                },
+                "snapshotURL": {
+                    "type": "string",
+                    "example": "/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/snapshot"
                 },
                 "sourceID": {
                     "type": "string",
@@ -2711,6 +2776,9 @@
                 },
                 "seed": {
                     "type": "integer"
+                },
+                "snapshotURL": {
+                    "type": "string"
                 },
                 "sourceID": {
                     "type": "string"

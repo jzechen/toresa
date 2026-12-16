@@ -48,8 +48,10 @@ type Interface interface {
 	DecideAsset(ctx context.Context, req *dto.DecideAssetReq) (*dto.NullRsp, error)
 	// BrowseAssets 浏览已上架素材（含许可证与署名信息）
 	BrowseAssets(ctx context.Context, req *dto.BrowseAssetsReq) (*dto.BrowseAssetsRsp, error)
-	// GetAssetFile 读取素材文件（审核页预览）
+	// GetAssetFile 读取素材文件（详情页/审核页预览，含已淘汰变体）
 	GetAssetFile(ctx context.Context, req *dto.GetAssetFileReq) (*dto.AssetFileRsp, error)
+	// GetAssetSnapshot 读取 3D 变体快照（model-viewer 加载失败的回退图）
+	GetAssetSnapshot(ctx context.Context, req *dto.AssetURIReq) (*dto.AssetFileRsp, error)
 	// DownloadAsset 下载已上架素材文件，附许可证与署名元数据
 	DownloadAsset(ctx context.Context, req *dto.AssetURIReq) (*dto.DownloadAssetRsp, error)
 
