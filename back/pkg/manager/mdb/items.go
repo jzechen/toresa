@@ -185,8 +185,14 @@ type Asset struct {
 	// SnapshotKey 3D 变体的快照对象 key（#75，assets/{src}/v{n}.snapshot.png）：
 	// 生成工作流顺带产出的预览帧，仅作 3D 初筛 vl 打分输入与备查，UI 不消费
 	//（#71 定稿）；非 3D 变体为空
-	SnapshotKey string    `bson:"snapshot_key,omitempty"`
-	CreatedAt   time.Time `bson:"created_at"`
+	SnapshotKey string `bson:"snapshot_key,omitempty"`
+	// 终审审计三件套（票 #120，spec material-lineage §2.2/§6）：审核人取管理端
+	// JWT username，ReviewedAt 为裁决时间，ReviewNote 为可空裁决理由（旧调用
+	// 不传 = 无理由）。待审素材三字段均为零值。
+	ReviewedBy string    `bson:"reviewed_by,omitempty"`
+	ReviewedAt time.Time `bson:"reviewed_at,omitempty"`
+	ReviewNote string    `bson:"review_note,omitempty"`
+	CreatedAt  time.Time `bson:"created_at"`
 }
 
 // SourceAttempt 改造尝试（票 #115，spec material-lineage §2.2 / ADR-0013 §2）：

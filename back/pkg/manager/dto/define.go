@@ -366,9 +366,14 @@ type AssetURIReq struct {
 
 // DecideAssetReq 终审裁决：publish（通过 → 上架）或 reject（淘汰）。
 // 同时接受 JSON 与表单编码（审核页按钮为表单 POST）；路径参数经 AssetURIReq 绑定。
+// Note 为可空裁决理由（票 #120，spec material-lineage §6）：不传 = 无理由，
+// 照常记录审核人与时间；Reviewer 由路由层从管理端 JWT username 注入，
+// 不接受客户端传入。
 type DecideAssetReq struct {
 	AssetID  string `uri:"assetID" binding:"required,max=64" example:"665f1a2b3c4d5e6f70819999"`
 	Decision string `json:"decision" form:"decision" binding:"required,oneof=publish reject" example:"publish" enums:"publish,reject"`
+	Note     string `json:"note,omitempty" form:"note,omitempty" binding:"omitempty,max=500" example:"构图完整，色彩符合主题"`
+	Reviewer string `json:"-"`
 }
 
 // BrowseAssetsReq 浏览已上架素材。
