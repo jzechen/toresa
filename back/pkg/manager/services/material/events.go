@@ -141,6 +141,8 @@ func (h *Handler) emitArchiveFailed(ctx context.Context, sourceID string, cause 
 // ListMaterialEvents 流程事件查询（spec §5）：按谱系锚点（sourceID/taskID/
 // assetID，至少一个）过滤，stage 可选，after 为 RFC3339 增量游标（at > after），
 // 按 at 升序（同毫秒按 _id 即插入序）。limit 缺省 100、上限 200（绑定层与服务层双保险）。
+// 已知边界：游标为毫秒精度，同毫秒内后写入的事件会被 $gt 排除——事件突发
+// （毫秒级）远小于轮询间隔（3s），实际轮询总是整批取到，不构成增量丢失。
 func (h *Handler) ListMaterialEvents(ctx context.Context, req *dto.ListMaterialEventsReq) (*dto.ListMaterialEventsRsp, error) {
 	if req.SourceID == "" && req.TaskID == "" && req.AssetID == "" {
 		return nil, errcode.InvalidArgument

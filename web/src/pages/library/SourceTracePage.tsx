@@ -482,9 +482,9 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
     <Card className="mb-4" data-testid="trace-log">
       <CardContent>
         <div className="mb-3 flex flex-wrap items-center gap-1.5" role="group" aria-label={t('trace.log.filter')}>
-          <StageChip active={stage === ''} onClick={() => setStage('')} label={t('trace.log.filterAll')} />
+          <StageChip stage="all" active={stage === ''} onClick={() => setStage('')} label={t('trace.log.filterAll')} />
           {EVENT_STAGES.map((s) => (
-            <StageChip key={s} active={stage === s} onClick={() => setStage(s)} label={t(`trace.stage.${s}`)} />
+            <StageChip key={s} stage={s} active={stage === s} onClick={() => setStage(s)} label={t(`trace.stage.${s}`)} />
           ))}
         </div>
         {loading && <div className="py-6 text-center text-sm text-muted-foreground">{t('common.loading')}</div>}
@@ -508,13 +508,23 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
   )
 }
 
-/** 阶段筛选 chip：全部 / 各阶段（选中高亮） */
-function StageChip({ active, onClick, label }: { active: boolean; onClick: () => void; label: string }) {
+/** 阶段筛选 chip：全部 / 各阶段（选中高亮）；testid 用阶段键，不随语言变化 */
+function StageChip({
+  stage,
+  active,
+  onClick,
+  label,
+}: {
+  stage: string
+  active: boolean
+  onClick: () => void
+  label: string
+}) {
   return (
     <button
       type="button"
       aria-pressed={active}
-      data-testid={`trace-log-stage-${label}`}
+      data-testid={`trace-log-stage-${stage}`}
       onClick={onClick}
       className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-xs transition-colors ${
         active
