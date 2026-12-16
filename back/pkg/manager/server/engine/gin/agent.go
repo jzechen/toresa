@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/gin-contrib/sse"
 	"github.com/gin-gonic/gin"
 	"github.com/jzechen/toresa/pkg/manager/dto"
 	"github.com/jzechen/toresa/pkg/manager/server/engine/gin/response"
@@ -175,6 +176,11 @@ func startAgentSSE[P any](
 }
 
 // writeSSEFrame 按 spec §7.5 写出一帧 SSE（event 行 + data 行 + 空行）并即刷。
+// 帧协议交给 gin-contrib/sse.Encode；载荷仍由本层 json.Marshal（与原实现同一
+// 序列化路径，HTML 转义一致）。sse 原生输出冒号后无空格的 `event:<type>`，
+// 而现网契约（docs/specs/shop-mvp.md、swag 注释、前端 web/src/api/agent.ts）为
+// `event: <type>\ndata: <json>\n\n`；SSE 规范解析时至多剥离字段值前一个空格，
+// 故在 event/data 字段值前带上该空格，复现逐字节等价的线格式。
 func writeSSEFrame(ctx *gin.Context, ev *dto.AgentEvent) {
 	var data interface{}
 	switch ev.Type {
@@ -198,6 +204,8 @@ func writeSSEFrame(ctx *gin.Context, ev *dto.AgentEvent) {
 		klog.Errorf("marshal agent sse frame failed: %v", err)
 		return
 	}
-	fmt.Fprintf(ctx.Writer, "event: %s\ndata: %s\n\n", ev.Type, raw)
+	if err := sse.Encode(ctx.Writer, sse.Event{Event: " " + ev.Type, Data: " " + string(raw)}); err != nil {
+		klog.Errorf("write agent sse frame failed: %v", err)
+	}
 	ctx.Writer.Flush()
 }
