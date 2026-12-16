@@ -155,7 +155,8 @@ logs/<sourceID>.jsonl
       "kind": "variant",              // source | caption | variant | snapshot
       "id": "<assetID>",
       "stage": "refine",              // source | caption | refine | screen | review
-      "status": "published",          // collected | pending_review | published | rejected | superseded
+      "status": "published",          // 源/变体/快照条目：collected | pending_review | published | rejected | superseded
+                                      // caption 条目：所属尝试状态 succeeded | failed（spec §2.1 的 attempt.status 口径；存量无尝试文档时回退源素材状态）
       "sourceID": "...",
       "attempt": 2,
       "variantNo": 1,

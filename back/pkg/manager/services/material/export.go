@@ -1004,8 +1004,9 @@ func manifestSourceItem(sm *mdb.SourceMaterial, file string) exportManifestItem 
 	}
 }
 
-// manifestCaptionItem caption 条目：所属尝试的状态如实标注（尝试文档在包时）；
-// 存量回退（无尝试文档）沿用源素材状态。
+// manifestCaptionItem caption 条目：所属尝试的状态如实标注（尝试文档在包时，
+// 状态口径为 attempt.status：succeeded | failed——spec §4.3 caption 条目注释，
+// 超出 asset 状态枚举属有意口径）；存量回退（无尝试文档）沿用源素材状态。
 func manifestCaptionItem(key captionKey, plan *exportPlan, sm *mdb.SourceMaterial, file string) exportManifestItem {
 	item := exportManifestItem{
 		File:           file,
