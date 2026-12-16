@@ -91,6 +91,10 @@ func (h *Handler) CreateExport(ctx context.Context, req *dto.CreateExportReq) (*
 		return nil, fmt.Errorf("insert export failed with %w", err)
 	}
 
+	// 流程事件（spec §5 export 阶段，票 #118）：按涉及源各落一条 created，
+	// 详情页时间线可见（旁路，落库失败只记日志）
+	h.emitExportPerSource(ctx, plan.sourceIDs(), mdb.EventExportCreated, mdb.EventLevelInfo, nil)
+
 	// 异步打包：进度通过 GetExport 轮询
 	go h.runExport(exp)
 
@@ -481,16 +485,16 @@ func (h *Handler) runExport(exp mdb.Export) {
 	}
 
 	buf := &bytes.Buffer{}
-	warnings, err := h.packExportZip(ctx, exp, buf)
+	sourceIDs, warnings, err := h.packExportZip(ctx, exp, buf)
 	if err != nil {
-		h.failExport(exp.Id_, err)
+		h.failExport(exp.Id_, sourceIDs, err)
 		return
 	}
 
 	// 产物入 MinIO；key 确定性生成（exports/<exportID>.zip）
 	key := fmt.Sprintf("exports/%s.zip", exp.Id_)
 	if err := h.store.Put(ctx, key, buf.Bytes(), "application/zip"); err != nil {
-		h.failExport(exp.Id_, fmt.Errorf("put export object: %w", err))
+		h.failExport(exp.Id_, sourceIDs, fmt.Errorf("put export object: %w", err))
 		return
 	}
 
@@ -498,19 +502,23 @@ func (h *Handler) runExport(exp mdb.Export) {
 		klog.ErrorS(err, "mark export ready failed", "exportID", exp.Id_)
 		return
 	}
+	// 流程事件（spec §5，票 #118）：打包就绪，按涉及源各落一条
+	h.emitExportPerSource(ctx, sourceIDs, mdb.EventExportReady, mdb.EventLevelInfo, nil)
 	klog.V(2).InfoS("export ready", "exportID", exp.Id_, "items", len(exp.Items), "bytes", buf.Len(), "warnings", len(warnings))
 }
 
 // packExportZip 把解析后的全部阶段产物与 manifest.json 清单打包进 zip（按
-// 计划顺序）。返回打包警告（图片源归档失败等）；内容字节累计超过
-// exportSizeLimit 报错（不静默截断，整包置 failed）。
-func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.Buffer) ([]string, error) {
+// 计划顺序）。返回计划涉及的源素材 id（事件锚定用）与打包警告（图片源归档
+// 失败等）；内容字节累计超过 exportSizeLimit 报错（不静默截断，整包置 failed）。
+func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.Buffer) ([]string, []string, error) {
 	// 打包期重新解析：创建后数据可能变化（素材被删等），以最新文档为准；
-	// 解析失败（如素材被删）按缺对象失败处理
+	// 解析失败（如素材被删）按缺对象失败处理（此时无从锚定源，事件为空）
 	plan, err := h.resolveExportPlan(ctx, exp.Items, exp.IncludeUpstream)
 	if err != nil {
-		return nil, fmt.Errorf("resolve export items: %w", err)
+		return nil, nil, fmt.Errorf("resolve export items: %w", err)
 	}
+	// 解析成功后的失败也返回涉及源：export.failed 事件按源锚定
+	sourceIDs := plan.sourceIDs()
 
 	zw := zip.NewWriter(buf)
 	total := int64(0)
@@ -542,11 +550,11 @@ func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.
 		}
 		data, err := h.store.Get(ctx, sm.StorageKey)
 		if err != nil {
-			return nil, fmt.Errorf("get source %s object %s: %w", sm.Id_, sm.StorageKey, err)
+			return sourceIDs, nil, fmt.Errorf("get source %s object %s: %w", sm.Id_, sm.StorageKey, err)
 		}
 		name := "sources/" + sm.Id_ + "/original" + fileExtension(sm.StorageKey)
 		if err := add(name, data); err != nil {
-			return nil, err
+			return sourceIDs, nil, err
 		}
 		manifestItems = append(manifestItems, manifestSourceItem(&sm, name))
 	}
@@ -555,7 +563,7 @@ func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.
 	for _, key := range plan.captionKeys {
 		name := fmt.Sprintf("captions/%s/a%d.txt", key.sourceID, key.attempt)
 		if err := add(name, []byte(plan.captions[key])); err != nil {
-			return nil, err
+			return sourceIDs, nil, err
 		}
 		sm := plan.lookupSource(key.sourceID)
 		manifestItems = append(manifestItems, manifestCaptionItem(key, plan, &sm, name))
@@ -566,11 +574,11 @@ func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.
 		a := plan.variants[i]
 		data, err := h.store.Get(ctx, a.StorageKey)
 		if err != nil {
-			return nil, fmt.Errorf("get asset %s object %s: %w", a.Id_, a.StorageKey, err)
+			return sourceIDs, nil, fmt.Errorf("get asset %s object %s: %w", a.Id_, a.StorageKey, err)
 		}
 		name := fmt.Sprintf("variants/%s/a%d/v%d%s", a.SourceID, normExportAttempt(a.Attempt), a.VariantNo, fileExtension(a.StorageKey))
 		if err := add(name, data); err != nil {
-			return nil, err
+			return sourceIDs, nil, err
 		}
 		sm := plan.lookupSource(a.SourceID)
 		manifestItems = append(manifestItems, manifestVariantItem(&a, plan, &sm, name))
@@ -581,11 +589,11 @@ func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.
 		a := plan.snapshots[i]
 		data, err := h.store.Get(ctx, a.SnapshotKey)
 		if err != nil {
-			return nil, fmt.Errorf("get asset %s snapshot %s: %w", a.Id_, a.SnapshotKey, err)
+			return sourceIDs, nil, fmt.Errorf("get asset %s snapshot %s: %w", a.Id_, a.SnapshotKey, err)
 		}
 		name := fmt.Sprintf("snapshots/%s/a%d/v%d.png", a.SourceID, normExportAttempt(a.Attempt), a.VariantNo)
 		if err := add(name, data); err != nil {
-			return nil, err
+			return sourceIDs, nil, err
 		}
 		sm := plan.lookupSource(a.SourceID)
 		manifestItems = append(manifestItems, manifestSnapshotItem(&a, plan, &sm, name))
@@ -603,15 +611,15 @@ func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.
 	}
 	meta, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
-		return nil, fmt.Errorf("marshal export manifest: %w", err)
+		return sourceIDs, nil, fmt.Errorf("marshal export manifest: %w", err)
 	}
 	if err := add("manifest.json", meta); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := zw.Close(); err != nil {
-		return nil, fmt.Errorf("close zip: %w", err)
+		return sourceIDs, nil, fmt.Errorf("close zip: %w", err)
 	}
-	return warnings, nil
+	return sourceIDs, warnings, nil
 }
 
 // lookupSource 计划内的源素材（不存在返回零值——上游解析保证在场，防御缺省）。
@@ -622,6 +630,15 @@ func (p *exportPlan) lookupSource(sourceID string) mdb.SourceMaterial {
 		}
 	}
 	return mdb.SourceMaterial{}
+}
+
+// sourceIDs 计划涉及的源素材 id（去重保序）。
+func (p *exportPlan) sourceIDs() []string {
+	ids := make([]string, 0, len(p.sources))
+	for _, sm := range p.sources {
+		ids = append(ids, sm.Id_)
+	}
+	return ids
 }
 
 // ensureSourceFile 确保源素材有本地文件可打包（spec §4.1）：未归档图片源触发
@@ -877,12 +894,16 @@ func (h *Handler) completeExport(exportID, objectKey string, size int64, warning
 	return err
 }
 
-// failExport 打包失败：置为 failed 并记录原因（可重新发起导出）。
-func (h *Handler) failExport(exportID string, cause error) {
+// failExport 打包失败：置为 failed 并记录原因（可重新发起导出）；按已知涉及
+// 源各落一条 export.failed 事件（spec §5，票 #118；解析期即失败的导出无从
+// 锚定源，不落事件，仅 klog）。
+func (h *Handler) failExport(exportID string, sourceIDs []string, cause error) {
 	klog.ErrorS(cause, "export packing failed", "exportID", exportID)
 	if err := h.updateExportStatus(exportID, mdb.ExportFailed, cause.Error()); err != nil {
 		klog.ErrorS(err, "mark export failed failed", "exportID", exportID)
 	}
+	h.emitExportPerSource(context.Background(), sourceIDs, mdb.EventExportFailed, mdb.EventLevelError,
+		&mdb.EventDetail{Error: cause.Error()})
 }
 
 // dedupeStrings 去重保序。

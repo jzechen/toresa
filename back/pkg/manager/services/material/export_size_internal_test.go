@@ -79,7 +79,9 @@ func newInternalTestStores(t *testing.T) *Handler {
 	require.NoError(t, err)
 	refineColl, err := mgo.GetCollection(db, mdb.RefineTaskCollection)
 	require.NoError(t, err)
-	return &Handler{store: store, asset: assetColl, expo: expoColl, source: sourceColl, attempt: attemptColl, refine: refineColl}
+	eventColl, err := mgo.GetCollection(db, mdb.MaterialEventCollection)
+	require.NoError(t, err)
+	return &Handler{store: store, asset: assetColl, expo: expoColl, source: sourceColl, attempt: attemptColl, refine: refineColl, events: eventColl}
 }
 
 // TestCreateExportRejectsOversizedVariantObjects 源图小、变体大仍被拒：
@@ -249,6 +251,16 @@ func TestRunExportMarksFailedWhenObjectMissing(t *testing.T) {
 	require.Equal(t, mdb.ExportFailed, got.Status)
 	require.NotEmpty(t, got.Error, "失败原因应落库")
 	require.Contains(t, got.Error, "get asset")
+
+	// 流程事件（spec §5，票 #118）：按涉及源落 export.failed（error 级）
+	var evt mdb.MaterialEvent
+	require.NoError(t, h.events.FindOne(context.Background(), bson.D{
+		{Key: "source_id", Value: "src-tiny"},
+		{Key: "event", Value: mdb.EventExportFailed},
+	}).Decode(&evt))
+	require.Equal(t, mdb.EventStageExport, evt.Stage)
+	require.Equal(t, mdb.EventLevelError, evt.Level)
+	require.Contains(t, evt.Detail.Error, "get asset")
 }
 
 // TestRunExportFailsWhenArchiveBlowsSizeLimit 打包期体积二次校验（票 #118）：

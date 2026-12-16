@@ -306,6 +306,11 @@
             "succeeded": "源文件归档成功（{{bytes}} 字节 · 耗时 {{durationMs}}ms）",
             "failed": "源文件归档失败：{{error}}"
           }
+        },
+        "export": {
+          "created": "导出包创建",
+          "ready": "导出包就绪，可下载",
+          "failed": "导出打包失败：{{error}}"
         }
       }
     }

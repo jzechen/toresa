@@ -306,6 +306,11 @@
             "succeeded": "Source file archived ({{bytes}} bytes · {{durationMs}}ms)",
             "failed": "Source file archive failed: {{error}}"
           }
+        },
+        "export": {
+          "created": "Export package created",
+          "ready": "Export package ready to download",
+          "failed": "Export packing failed: {{error}}"
         }
       }
     }

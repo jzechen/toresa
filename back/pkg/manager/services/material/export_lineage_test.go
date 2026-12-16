@@ -423,3 +423,32 @@ func TestExportItemsLimits(t *testing.T) {
 	code, _ = postExportItems(t, h, map[string]interface{}{"items": []map[string]interface{}{{"kind": "log", "id": "x"}}})
 	require.Equal(t, http.StatusBadRequest, code)
 }
+
+// TestExportEvents 导出事件（spec §5 export 阶段，票 #118）：创建与就绪按涉及
+// 源各落一条（source_id 锚定，详情页时间线可见）。
+func TestExportEvents(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "dog")
+
+	code, data := postExportItems(t, h, map[string]interface{}{
+		"items": []map[string]interface{}{{"kind": "variant", "id": assetIDs[0]}},
+	})
+	require.Equal(t, http.StatusOK, code)
+	exportID, _ := data["exportID"].(string)
+	require.NotEmpty(t, exportID)
+
+	terminal, _ := waitExportTerminal(t, h, exportID)
+	require.Equal(t, mdb.ExportReady, terminal["status"])
+
+	events := listEvents(t, h, "sourceID="+sourceID+"&stage=export")
+	codes := make([]string, 0, len(events))
+	for _, e := range events {
+		codes = append(codes, eventStr(e, "event"))
+	}
+	require.Contains(t, codes, mdb.EventExportCreated)
+	require.Contains(t, codes, mdb.EventExportReady)
+}
