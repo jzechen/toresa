@@ -163,12 +163,12 @@ func TestSourceZipEntryRejectsUnsafePath(t *testing.T) {
 	})
 
 	for _, path := range []string{
-		"/../secret.txt",              // 原始相对上跳
-		"/%2e%2e/secret.txt",          // URL 编码的 ..
-		"/textures/../../secret.txt",  // 跨目录上跳
-		"//etc/passwd",                // 绝对路径
-		"/textures\\..\\secret.txt",   // 反斜杠分隔
-		"/model.gltf%00.png",          // NUL 截断形态
+		"/../secret.txt",             // 原始相对上跳
+		"/%2e%2e/secret.txt",         // URL 编码的 ..
+		"/textures/../../secret.txt", // 跨目录上跳
+		"//etc/passwd",               // 绝对路径
+		"/textures\\..\\secret.txt",  // 反斜杠分隔
+		"/model.gltf%00.png",         // NUL 截断形态
 	} {
 		rec := fetchZipEntry(t, h, "unsafe-path", path)
 		require.Equal(t, http.StatusBadRequest, rec.Code, "path %s should be rejected, body: %s", path, rec.Body.String())

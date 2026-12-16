@@ -94,6 +94,36 @@ func (h *Handler) ListSourceMaterials(ctx context.Context, req *dto.ListSourceMa
 	return rsp, nil
 }
 
+// sourceMaterialToRsp 源素材 → 详情 DTO 投影（单查与 trace 聚合共用，
+// 归档状态（#114）与署名义务字段一并透出）。
+func sourceMaterialToRsp(sm *mdb.SourceMaterial) *dto.SourceMaterialRsp {
+	rsp := &dto.SourceMaterialRsp{
+		SourceID:          sm.Id_,
+		MediaType:         sm.MediaType,
+		Duration:          sm.Duration, // 音频时长（#63），图像恒为 0 不序列化
+		Filetype:          sm.Filetype,
+		Title:             sm.Title,
+		SourceURL:         sm.SourceURL,
+		ForeignLandingURL: sm.ForeignLandingURL,
+		License:           sm.License,
+		LicenseVersion:    sm.LicenseVersion,
+		LicenseURL:        sm.LicenseURL,
+		Creator:           sm.Creator,
+		CreatorURL:        sm.CreatorURL,
+		Attribution:       sm.Attribution,
+		Caption:           sm.Caption,
+		Status:            sm.Status,
+		RefineError:       sm.RefineError,
+		ThumbnailURL:      sm.Thumbnail,
+		ArchiveError:      sm.ArchiveError,
+		CollectedAt:       sm.CollectedAt,
+	}
+	if !sm.ArchivedAt.IsZero() {
+		rsp.ArchivedAt = &sm.ArchivedAt
+	}
+	return rsp
+}
+
 // GetSourceMaterialFile 读取源素材文件：音频采集素材（#63）与自有素材（#79）
 // 已落本地对象存储，按 storage_key 从 MinIO 取流；图像采集素材维持实时代理
 // （缩略图优先，无缩略图回退原图）——文件在源站，服务端按已落库的 URL 拉取后

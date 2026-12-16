@@ -217,7 +217,11 @@
     "hidden": "不可见",
     "score": "美学分 {{score}}",
     "rejectReason": "淘汰原因：{{reason}}",
-    "taskTime": "任务 {{id}} · {{time}}"
+    "taskTime": "任务 {{id}} · {{time}}",
+    "sourcePreview": "源素材",
+    "archiveErrorHint": "源站文件暂未归档，当前以外链形式预览：{{msg}}",
+    "modelFallbackAlt": "3D 预览不可用，显示来源缩略图",
+    "previewUnavailable": "暂无可预览的内容"
   },
   "review": {
     "title": "终审队列",

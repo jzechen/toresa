@@ -217,7 +217,11 @@
     "hidden": "Hidden",
     "score": "Aesthetic score {{score}}",
     "rejectReason": "Reject reason: {{reason}}",
-    "taskTime": "Task {{id}} · {{time}}"
+    "taskTime": "Task {{id}} · {{time}}",
+    "sourcePreview": "Source material",
+    "archiveErrorHint": "Source file not archived yet; previewing via external link: {{msg}}",
+    "modelFallbackAlt": "3D preview unavailable, showing source thumbnail",
+    "previewUnavailable": "Nothing to preview"
   },
   "review": {
     "title": "Review Queue",

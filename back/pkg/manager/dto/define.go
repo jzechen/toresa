@@ -170,23 +170,26 @@ type UploadAudioSourceRsp struct {
 
 // SourceMaterialRsp 源素材详情。
 type SourceMaterialRsp struct {
-	SourceID          string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
-	MediaType         string    `json:"mediaType" example:"image"`
-	Duration          int32     `json:"duration,omitempty" example:"180000"` // 音频时长毫秒（#63），图像无此值
-	Filetype          string    `json:"filetype,omitempty" example:"mp3"`    // 音频容器格式（#63）
-	Title             string    `json:"title" example:"Sunset over the bay"`
-	SourceURL         string    `json:"sourceURL" example:"https://example.org/images/sunset.jpg"`
-	ForeignLandingURL string    `json:"foreignLandingURL" example:"https://example.org/photos/sunset"`
-	License           string    `json:"license" example:"cc0"`
-	LicenseVersion    string    `json:"licenseVersion" example:"1.0"`
-	LicenseURL        string    `json:"licenseURL" example:"https://creativecommons.org/publicdomain/zero/1.0/"`
-	Creator           string    `json:"creator" example:"Jane Doe"`
-	CreatorURL        string    `json:"creatorURL" example:"https://example.org/~jane"`
-	Attribution       string    `json:"attribution" example:"Sunset over the bay by Jane Doe, CC0"`
-	Caption           string    `json:"caption,omitempty"`
-	Status            string    `json:"status" example:"collected" enums:"collected,refining,pending_review"`
-	RefineError       string    `json:"refineError,omitempty"`
-	CollectedAt       time.Time `json:"collectedAt"`
+	SourceID          string     `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
+	MediaType         string     `json:"mediaType" example:"image"`
+	Duration          int32      `json:"duration,omitempty" example:"180000"` // 音频时长毫秒（#63），图像无此值
+	Filetype          string     `json:"filetype,omitempty" example:"mp3"`    // 音频容器格式（#63）
+	Title             string     `json:"title" example:"Sunset over the bay"`
+	SourceURL         string     `json:"sourceURL" example:"https://example.org/images/sunset.jpg"`
+	ForeignLandingURL string     `json:"foreignLandingURL" example:"https://example.org/photos/sunset"`
+	License           string     `json:"license" example:"cc0"`
+	LicenseVersion    string     `json:"licenseVersion" example:"1.0"`
+	LicenseURL        string     `json:"licenseURL" example:"https://creativecommons.org/publicdomain/zero/1.0/"`
+	Creator           string     `json:"creator" example:"Jane Doe"`
+	CreatorURL        string     `json:"creatorURL" example:"https://example.org/~jane"`
+	Attribution       string     `json:"attribution" example:"Sunset over the bay by Jane Doe, CC0"`
+	Caption           string     `json:"caption,omitempty"`
+	Status            string     `json:"status" example:"collected" enums:"collected,refining,pending_review"`
+	RefineError       string     `json:"refineError,omitempty"`
+	ThumbnailURL      string     `json:"thumbnailURL,omitempty" example:"https://example.org/thumbs/sunset.jpg"` // 来源缩略图（外链；3D 源预览失败回退用，#114）
+	ArchivedAt        *time.Time `json:"archivedAt,omitempty"`                                                   // 图片源按需归档完成时间（#114），未归档为 nil
+	ArchiveError      string     `json:"archiveError,omitempty"`                                                 // 最近一次按需归档失败原因（#114）
+	CollectedAt       time.Time  `json:"collectedAt"`
 }
 
 // ListSourceMaterialsReq 源素材分页列表查询（素材库页数据源）。

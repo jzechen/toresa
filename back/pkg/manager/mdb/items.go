@@ -115,10 +115,10 @@ type SourceMaterial struct {
 	Source            string    `bson:"source"`
 	Width             int32     `bson:"width"`
 	Height            int32     `bson:"height"`
-	Duration          int32     `bson:"duration"`     // 音频时长（毫秒，#63）；图像恒为 0
-	Filetype          string    `bson:"filetype"`     // 容器格式：音频 mp3/ogg/wav…（#63）、视频 mp4/webm、3D 打包 zip（#73）
-	Caption           string    `bson:"caption"`      // 特征描述：改造阶段生成（ADR-0003）
-	RefineError       string    `bson:"refine_error"` // 最近一次改造失败的错误，成功后清空
+	Duration          int32     `bson:"duration"`                // 音频时长（毫秒，#63）；图像恒为 0
+	Filetype          string    `bson:"filetype"`                // 容器格式：音频 mp3/ogg/wav…（#63）、视频 mp4/webm、3D 打包 zip（#73）
+	Caption           string    `bson:"caption"`                 // 特征描述：改造阶段生成（ADR-0003）
+	RefineError       string    `bson:"refine_error"`            // 最近一次改造失败的错误，成功后清空
 	ArchivedAt        time.Time `bson:"archived_at,omitempty"`   // 图片源按需归档完成时间（#114）；未归档为零值
 	ArchiveError      string    `bson:"archive_error,omitempty"` // 最近一次按需归档失败原因（#114）；成功后清空
 	Status            string    `bson:"status"`

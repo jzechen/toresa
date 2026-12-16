@@ -344,6 +344,12 @@ func TestSourceImageOnDemandArchive(t *testing.T) {
 	require.False(t, sm.ArchivedAt.IsZero(), "archived_at should be set")
 	require.Empty(t, sm.ArchiveError)
 
+	// 详情 DTO 透出归档状态与来源缩略图（前端预览/回退用）
+	detail := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/archive-me", nil)
+	require.NotEmpty(t, detail["archivedAt"], "detail should expose archivedAt")
+	require.Empty(t, detail["archiveError"])
+	require.NotContains(t, detail, "thumbnailURL", "未落缩略图的来源不序列化该字段")
+
 	// 源站下线：仍从归档对象取流（缓存复用，不再依赖源站）
 	upstream.Close()
 	req = httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/sources/archive-me/file", nil)
@@ -391,6 +397,12 @@ func TestSourceImageArchiveFailureFallsBack(t *testing.T) {
 	require.True(t, sm.ArchivedAt.IsZero())
 	_, err := store.Get(ctx, "sources/archive-fail.png")
 	require.True(t, storage.IsNoSuchKey(err), "失败不应产生归档对象")
+
+	// 详情 DTO 透出归档错误（业务端可见「仅外链」状态）
+	detail := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/archive-fail", nil)
+	require.NotEmpty(t, detail["archiveError"])
+	require.NotContains(t, detail, "archivedAt", "未归档不序列化 archivedAt")
+	require.Equal(t, good.URL+"/thumb.png", detail["thumbnailURL"])
 }
 
 // TestSourceFileRangeOnStored 已落本地对象的源素材（音频/视频/3D，#112/#114）

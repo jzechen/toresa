@@ -18,6 +18,7 @@ import {
   listVariants,
   sourceThumbnailURL,
 } from '../../api/library'
+import { SourceMediaPreview } from '@/components/media/SourceMediaPreview'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -176,6 +177,13 @@ function TraceView({ trace, variants }: { trace: MaterialTraceRsp; variants: Ass
   return (
     <>
       <SourceCard trace={trace} />
+      {/* 源素材全模态预览（#114）：独立区块，素材详情页签化后可整体迁入「源素材」页签 */}
+      <Card className="mb-4" data-testid="trace-source-preview">
+        <CardContent>
+          <h3 className="mb-2 text-base font-semibold">{t('trace.sourcePreview')}</h3>
+          <SourceMediaPreview source={trace.source} />
+        </CardContent>
+      </Card>
       <CollectCard trace={trace} />
       <RefinementsCard refinements={refinements} />
       <VariantsCard batches={groupByBatch(variants)} refinements={refinements} />
