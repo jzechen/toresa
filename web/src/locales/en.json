@@ -228,6 +228,10 @@
     "score": "Aesthetic score {{score}}",
     "rejectReason": "Reject reason: {{reason}}",
     "taskTime": "Task {{id}} · {{time}}",
+    "attempt": "Attempt {{n}}",
+    "attemptSelector": "Attempt",
+    "attemptHistoryHint": "Viewing a historical attempt; its artifacts are for preview and comparison.",
+    "attemptNoCaption": "No caption was generated for this attempt",
     "sourcePreview": "Source material",
     "archiveErrorHint": "Source file not archived yet; previewing via external link: {{msg}}",
     "modelFallbackAlt": "3D preview unavailable, showing source thumbnail",
@@ -361,10 +365,17 @@
       "succeeded": "Completed",
       "failed": "Partial failures"
     },
+    "attempt": {
+      "pending": "Pending",
+      "running": "Running",
+      "succeeded": "Succeeded",
+      "failed": "Failed"
+    },
     "asset": {
       "pending_review": "Pending review",
       "published": "Published",
-      "rejected": "Rejected"
+      "rejected": "Rejected",
+      "superseded": "Superseded"
     }
   },
   "error": {

@@ -261,9 +261,11 @@ func (h *Handler) screenVariant(ctx context.Context, policy *screeningPolicy, da
 // 图片解码失败的变体没有指纹（入库时落 0），近纯色图的指纹也可能退化
 // 为 0，把 0 当基准会让这类变体被误判为雷同。
 func (h *Handler) findDuplicateFingerprint(ctx context.Context, phash uint64, distance int) (bool, error) {
+	// 已取代（superseded，票 #115）与已淘汰（rejected）记录都不作为判重基准：
+	// 前者已让位于新尝试（不上架），不连坐挡住新尝试的同等产物；后者不再变卦。
 	filter := bson.D{
 		{Key: "phash", Value: bson.D{{Key: "$ne", Value: 0}}},
-		{Key: "status", Value: bson.D{{Key: "$ne", Value: mdb.AssetRejected}}},
+		{Key: "status", Value: bson.D{{Key: "$nin", Value: bson.A{mdb.AssetRejected, mdb.AssetSuperseded}}}},
 	}
 	cur, err := h.asset.Find(ctx, filter,
 		options.Find().SetProjection(bson.D{{Key: "phash", Value: 1}}))
@@ -383,9 +385,11 @@ func (h *Handler) findDuplicateAudioFingerprint(ctx context.Context, afp, source
 	if sourceFP != 0 && screening.HammingDistance(afp, sourceFP) <= distance {
 		return true, nil
 	}
+	// 已取代（superseded，票 #115）与已淘汰（rejected）记录都不作为判重基准
+	//（同 findDuplicateFingerprint）
 	filter := bson.D{
 		{Key: "afp", Value: bson.D{{Key: "$ne", Value: 0}}},
-		{Key: "status", Value: bson.D{{Key: "$ne", Value: mdb.AssetRejected}}},
+		{Key: "status", Value: bson.D{{Key: "$nin", Value: bson.A{mdb.AssetRejected, mdb.AssetSuperseded}}}},
 	}
 	cur, err := h.asset.Find(ctx, filter,
 		options.Find().SetProjection(bson.D{{Key: "afp", Value: 1}}))

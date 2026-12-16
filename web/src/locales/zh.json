@@ -228,6 +228,10 @@
     "score": "美学分 {{score}}",
     "rejectReason": "淘汰原因：{{reason}}",
     "taskTime": "任务 {{id}} · {{time}}",
+    "attempt": "尝试 {{n}}",
+    "attemptSelector": "改造尝试",
+    "attemptHistoryHint": "正在查看历史尝试，其产物仅供预览与对比。",
+    "attemptNoCaption": "该尝试未生成特征描述",
     "sourcePreview": "源素材",
     "archiveErrorHint": "源站文件暂未归档，当前以外链形式预览：{{msg}}",
     "modelFallbackAlt": "3D 预览不可用，显示来源缩略图",
@@ -361,10 +365,17 @@
       "succeeded": "已完成",
       "failed": "存在失败"
     },
+    "attempt": {
+      "pending": "排队中",
+      "running": "进行中",
+      "succeeded": "已完成",
+      "failed": "失败"
+    },
     "asset": {
       "pending_review": "待审",
       "published": "已上架",
-      "rejected": "已淘汰"
+      "rejected": "已淘汰",
+      "superseded": "已被取代"
     }
   },
   "error": {

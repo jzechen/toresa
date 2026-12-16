@@ -2228,6 +2228,10 @@ const docTemplate = `{
                     "type": "string",
                     "example": "665f1a2b3c4d5e6f70819999"
                 },
+                "attempt": {
+                    "type": "integer",
+                    "example": 1
+                },
                 "createdAt": {
                     "type": "string"
                 },
@@ -2282,7 +2286,8 @@ const docTemplate = `{
                         "generated",
                         "pending_review",
                         "published",
-                        "rejected"
+                        "rejected",
+                        "superseded"
                     ],
                     "example": "generated"
                 },
@@ -2705,6 +2710,12 @@ const docTemplate = `{
                         "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AssetRsp"
                     }
                 },
+                "attempts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.SourceAttemptRsp"
+                    }
+                },
                 "collect": {
                     "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.CollectTaskRsp"
                 },
@@ -3087,6 +3098,75 @@ const docTemplate = `{
                             "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AgentSelection"
                         }
                     ]
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.SourceAttemptRsp": {
+            "type": "object",
+            "properties": {
+                "attempt": {
+                    "type": "integer",
+                    "example": 2
+                },
+                "caption": {
+                    "type": "string"
+                },
+                "captionProfile": {
+                    "type": "string",
+                    "example": "vlm-caption"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "finishedAt": {
+                    "type": "string"
+                },
+                "generateProfile": {
+                    "type": "string",
+                    "example": "image-gen"
+                },
+                "mediaType": {
+                    "type": "string",
+                    "enum": [
+                        "image",
+                        "audio",
+                        "video",
+                        "model"
+                    ],
+                    "example": "image"
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": [
+                        "regeneration",
+                        "transform"
+                    ],
+                    "example": "regeneration"
+                },
+                "model": {
+                    "type": "string",
+                    "example": "flux-schnell"
+                },
+                "sourceID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819293"
+                },
+                "startedAt": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "pending",
+                        "running",
+                        "succeeded",
+                        "failed"
+                    ],
+                    "example": "succeeded"
+                },
+                "taskID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819444"
                 }
             }
         },

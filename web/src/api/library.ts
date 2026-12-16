@@ -160,14 +160,17 @@ export interface SourceMaterialRsp {
 
 /** 变体详情：生成参数可追溯（ADR-0003），不含感知指纹字段。
  * fileURL/snapshotURL 由路由层补全（票 #113）：文件与 3D 快照端点地址，
- * 供全模态预览直引；snapshotURL 仅 3D 变体有对应对象（其余 404，作回退用）。 */
+ * 供全模态预览直引；snapshotURL 仅 3D 变体有对应对象（其余 404，作回退用）。
+ * attempt 为所属改造尝试（票 #115，存量数据为 1）；superseded 状态的旧尝试
+ * 变体不进待审/浏览，可切换预览。 */
 export interface AssetRsp {
   assetID: string
   sourceID: string
   taskID: string
   variantNo: number
+  attempt: number
   mediaType?: string
-  status: 'pending_review' | 'published' | 'rejected'
+  status: 'pending_review' | 'published' | 'rejected' | 'superseded'
   storageKey: string
   profile: string
   model: string
@@ -180,11 +183,31 @@ export interface AssetRsp {
   createdAt: string
 }
 
-/** 全过程详情：源素材 → 采集任务（可 null）→ 改造任务 → 全部变体（含被拒） */
+/** 改造尝试（票 #115，spec §2.1）：同一源素材每次改造的尝试记录，
+ * caption 按尝试留存；trace 按开始时间倒序给出（最新在前）。 */
+export interface SourceAttemptRsp {
+  sourceID: string
+  attempt: number
+  taskID: string
+  mediaType: string
+  mode: 'regeneration' | 'transform'
+  captionProfile: string
+  generateProfile: string
+  model: string
+  caption?: string
+  status: 'pending' | 'running' | 'succeeded' | 'failed'
+  error?: string
+  startedAt: string
+  finishedAt: string
+}
+
+/** 全过程详情：源素材 → 采集任务（可 null）→ 改造任务 → 改造尝试（最新在前）
+ * → 全部变体（含被拒/被取代） */
 export interface MaterialTraceRsp {
   source: SourceMaterialRsp
   collect: CollectTaskRsp | null
   refinements: RefinementRsp[]
+  attempts: SourceAttemptRsp[]
   assets: AssetRsp[]
 }
 
