@@ -6,9 +6,10 @@
  * 门控分工：管理区路由的 JWT 登录门控在 App.tsx 路由层（ADR-0006），
  * 本组件只根据 loggedIn 决定侧栏「退出登录」的显隐。
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import AgentDrawer from '@/pages/agent/AgentDrawer'
+import { AGENT_DRAWER_OPEN_EVENT } from '@/state/agentDrawer'
 import { LangToggle } from '@/components/lang-toggle'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { Button } from '@/components/ui/button'
@@ -41,6 +42,17 @@ export function AppShell({ loggedIn, onLoggedOut }: AppShellProps) {
   const [agentMounted, setAgentMounted] = useState(false)
   const [agentOpen, setAgentOpen] = useState(false)
   const navigate = useNavigate()
+
+  // 页面级「发给 agent」经事件唤起抽屉（素材库/已上架页勾选后带入 selection）
+  useEffect(() => {
+    const open = () => {
+      setAgentMounted(true)
+      setAgentOpen(true)
+    }
+    window.addEventListener(AGENT_DRAWER_OPEN_EVENT, open)
+    return () => window.removeEventListener(AGENT_DRAWER_OPEN_EVENT, open)
+  }, [])
+
   const { t } = useTranslation()
 
   function handleLogout() {

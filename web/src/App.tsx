@@ -22,6 +22,12 @@ import { LoginPage } from './pages/LoginPage'
 import { Card, CardContent } from '@/components/ui/card'
 import { SESSION_EXPIRED_EVENT, getToken, sessionExpired } from './api/client'
 
+/** 管理区门控（ADR-0006）：未登录访问 → 回登录页，登录后回跳由登录页落入管理区。
+ *  定义在模块层：组件若在 App 渲染期内创建，每次渲染都会得到新组件类型导致整树重挂载。 */
+function RequireLogin({ loggedIn, children }: { loggedIn: boolean; children: React.ReactNode }) {
+  return loggedIn ? <>{children}</> : <Navigate to="/login" replace />
+}
+
 export default function App() {
   const [loggedIn, setLoggedIn] = useState(
     () => getToken() !== null && !sessionExpired(),
@@ -33,11 +39,6 @@ export default function App() {
     window.addEventListener(SESSION_EXPIRED_EVENT, onExpired)
     return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired)
   }, [])
-
-  /** 管理区门控（ADR-0006）：未登录访问 → 回登录页，登录后回跳由登录页落入管理区。 */
-  function RequireLogin({ children }: { children: React.ReactNode }) {
-    return loggedIn ? <>{children}</> : <Navigate to="/login" replace />
-  }
 
   return (
     <Routes>
@@ -65,7 +66,7 @@ export default function App() {
         <Route
           path="admin/review"
           element={
-            <RequireLogin>
+            <RequireLogin loggedIn={loggedIn}>
               <ReviewQueuePage />
             </RequireLogin>
           }
@@ -73,7 +74,7 @@ export default function App() {
         <Route
           path="admin/settings"
           element={
-            <RequireLogin>
+            <RequireLogin loggedIn={loggedIn}>
               <SettingsPage />
             </RequireLogin>
           }
@@ -81,7 +82,7 @@ export default function App() {
         <Route
           path="admin/api"
           element={
-            <RequireLogin>
+            <RequireLogin loggedIn={loggedIn}>
               <ApiCataloguePage />
             </RequireLogin>
           }

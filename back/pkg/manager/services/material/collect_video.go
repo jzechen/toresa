@@ -22,6 +22,13 @@ import (
 	"k8s.io/klog/v2"
 )
 
+// nasaEntry NASA 条目与其缩略图的配对：SearchVideos 返回平行数组，
+// 配成单切片才能交给 saveEach 逐条落库。
+type nasaEntry struct {
+	result ccsources.NASAResult
+	thumb  string
+}
+
 // collectNASAPage 采集一页 NASA 视频结果并逐条落库；返回累计 found/saved。
 // NASA 搜索不含文件直链，每条目需再调 /asset 取文件列表（1+N 请求/页）。
 func (h *Handler) collectNASAPage(ctx context.Context, task mdb.CollectTask, page int32, found, saved int32) (int32, int32, error) {
@@ -29,17 +36,21 @@ func (h *Handler) collectNASAPage(ctx context.Context, task mdb.CollectTask, pag
 	if err != nil {
 		return found, saved, fmt.Errorf("search nasa videos (page %d): %w", page, err)
 	}
-	for i, item := range items {
-		isNew, err := h.saveNASAVideo(ctx, task, item, thumbs[i])
-		if err != nil {
-			return found, saved, fmt.Errorf("save nasa video %s: %w", item.NASAID, err)
-		}
-		found++
-		if isNew {
-			saved++
-		}
+	// 条目与缩略图按下标配对后交给 saveEach（单条失败跳过，见 saveEach 注释）
+	entries := make([]nasaEntry, len(items))
+	for i := range items {
+		entries[i] = nasaEntry{result: items[i], thumb: thumbs[i]}
 	}
-	return found, saved, nil
+	f, s, err := saveEach(entries, "nasa videos",
+		func(e nasaEntry) string { return e.result.NASAID },
+		func(e nasaEntry) (bool, error) { return h.saveNASAVideo(ctx, task, e.result, e.thumb) },
+	)
+	found += f
+	saved += s
+	if err != nil {
+		err = fmt.Errorf("collect nasa video page %d: %w", page, err)
+	}
+	return found, saved, err
 }
 
 // saveNASAVideo 落库一条 NASA 视频源素材：_id 预查去重 → /asset 选码率适中
@@ -115,17 +126,16 @@ func (h *Handler) collectArchivePage(ctx context.Context, task mdb.CollectTask, 
 	if err != nil {
 		return found, saved, fmt.Errorf("search archive videos (page %d): %w", page, err)
 	}
-	for _, item := range items {
-		isNew, err := h.saveArchiveVideo(ctx, task, item)
-		if err != nil {
-			return found, saved, fmt.Errorf("save archive video %s: %w", item.Identifier, err)
-		}
-		found++
-		if isNew {
-			saved++
-		}
+	f, s, err := saveEach(items, "archive videos",
+		func(i ccsources.ArchiveSearchItem) string { return i.Identifier },
+		func(i ccsources.ArchiveSearchItem) (bool, error) { return h.saveArchiveVideo(ctx, task, i) },
+	)
+	found += f
+	saved += s
+	if err != nil {
+		err = fmt.Errorf("collect archive video page %d: %w", page, err)
 	}
-	return found, saved, nil
+	return found, saved, err
 }
 
 // saveArchiveVideo 落库一条 IA 视频源素材：licenseurl deed 解析（NC/ND 与
@@ -206,17 +216,16 @@ func (h *Handler) collectCommonsPage(ctx context.Context, task mdb.CollectTask, 
 	if err != nil {
 		return found, saved, fmt.Errorf("search commons videos (page %d): %w", page, err)
 	}
-	for _, res := range results {
-		isNew, err := h.saveCommonsVideo(ctx, task, res)
-		if err != nil {
-			return found, saved, fmt.Errorf("save commons video %s: %w", res.Title, err)
-		}
-		found++
-		if isNew {
-			saved++
-		}
+	f, s, err := saveEach(results, "commons videos",
+		func(i ccsources.CommonsResult) string { return i.Title },
+		func(i ccsources.CommonsResult) (bool, error) { return h.saveCommonsVideo(ctx, task, i) },
+	)
+	found += f
+	saved += s
+	if err != nil {
+		err = fmt.Errorf("collect commons video page %d: %w", page, err)
 	}
-	return found, saved, nil
+	return found, saved, err
 }
 
 // saveCommonsVideo 落库一条 Commons 视频源素材：extmetadata 许可解析

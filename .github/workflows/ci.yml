@@ -88,4 +88,4 @@ jobs:
 
       - name: Build web (locales parity + tsc --noEmit + vite)
         working-directory: web
-        run: bun install --frozen-lockfile && bun run check:locales && bun run build
+        run: bun install --frozen-lockfile && bun run check:locales && bun run lint && bun run build

@@ -40,17 +40,16 @@ func (h *Handler) collectPolyHavenPage(ctx context.Context, task mdb.CollectTask
 	if end > len(matched) {
 		end = len(matched)
 	}
-	for _, asset := range matched[start:end] {
-		isNew, err := h.savePolyHavenModel(ctx, task, asset)
-		if err != nil {
-			return found, saved, fmt.Errorf("save polyhaven model %s: %w", asset.AssetID, err)
-		}
-		found++
-		if isNew {
-			saved++
-		}
+	f, s, err := saveEach(matched[start:end], "polyhaven models",
+		func(i ccsources.PolyHavenAsset) string { return i.AssetID },
+		func(i ccsources.PolyHavenAsset) (bool, error) { return h.savePolyHavenModel(ctx, task, i) },
+	)
+	found += f
+	saved += s
+	if err != nil {
+		err = fmt.Errorf("collect polyhaven model page %d: %w", page, err)
 	}
-	return found, saved, nil
+	return found, saved, err
 }
 
 // filterPolyHavenModels 关键词过滤：大小写不敏感地对 asset_id、tags、

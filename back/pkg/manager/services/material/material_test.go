@@ -41,14 +41,25 @@ import (
 
 // fakeOpenverse 记录收到的请求，并按 (q, page) 确定性地返回 page_size 条结果。
 type fakeOpenverse struct {
-	mu        sync.Mutex
-	server    *httptest.Server
-	failWith  int          // >0 时图片搜索返回该状态码，模拟故障
-	failAudio int          // >0 时音频搜索返回该状态码，模拟故障
-	reqs      []url.Values // 按到达顺序记录的 query
-	times     []time.Time  // 按到达顺序记录的请求时间
-	authHdrs  []string     // 搜索请求携带的 Authorization 头
-	tokens    []tokenReq   // 换取 token 的请求
+	mu           sync.Mutex
+	server       *httptest.Server
+	failWith     int            // >0 时图片搜索返回该状态码，模拟故障
+	failAudio    int            // >0 时音频搜索返回该状态码，模拟故障
+	badAudioFile map[string]int // 音频文件名 → 状态码，模拟源站单条文件下载失败
+	reqs         []url.Values   // 按到达顺序记录的 query
+	times        []time.Time    // 按到达顺序记录的请求时间
+	authHdrs     []string       // 搜索请求携带的 Authorization 头
+	tokens       []tokenReq     // 换取 token 的请求
+}
+
+// failAudioFile 让指定文件名的音频文件下载返回指定状态码（源站故障替身）。
+func (f *fakeOpenverse) failAudioFile(name string, status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.badAudioFile == nil {
+		f.badAudioFile = make(map[string]int)
+	}
+	f.badAudioFile[name] = status
 }
 
 // failImages 让图片搜索返回指定状态码。
@@ -249,6 +260,14 @@ func newFakeOpenverse(t *testing.T) *fakeOpenverse {
 	// 音频文件本体（源站 CDN 替身）：确定性字节 + audio/mpeg
 	mux.HandleFunc("/audio-files/", func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/audio-files/")
+		if status := func() int {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.badAudioFile[name]
+		}(); status > 0 {
+			http.Error(w, "injected file failure", status)
+			return
+		}
 		w.Header().Set("Content-Type", "audio/mpeg")
 		_, _ = w.Write([]byte("fake-mp3-bytes-of-" + name))
 	})

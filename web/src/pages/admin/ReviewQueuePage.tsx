@@ -41,7 +41,7 @@ export default function ReviewQueuePage() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [t])
 
   useEffect(() => {
     void reload()

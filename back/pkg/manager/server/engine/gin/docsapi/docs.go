@@ -919,6 +919,56 @@ const docTemplate = `{
             }
         },
         "/v1/collector/manager/material/collections": {
+            "get": {
+                "description": "按创建时间倒序返回最近 N 条采集任务（缺省 20，无分页/筛选）：进行中与历史任务同列可见，含 agent 经工具创建的任务。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "近期采集任务列表",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "返回条数上限（1~100，缺省 20）",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "近期采集任务（创建时间倒序）",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ListCollectTasksRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            },
             "post": {
                 "description": "按关键词发起采集任务（异步执行）。mediaType 缺省 image；audio 走 Openverse 音频端点并在采集时下载入 MinIO（缺存储配置 400）；video 走开放许可源 source=nasa|archive|commons（缺省 nasa），model 仅 source=polyhaven，两类均采集即下载入 MinIO（缺存储配置 400，#73）。licenses 仅 openverse 任务生效。页数上限 12。",
                 "consumes": [
@@ -1212,6 +1262,56 @@ const docTemplate = `{
             }
         },
         "/v1/collector/manager/material/refinements": {
+            "get": {
+                "description": "按创建时间倒序返回最近 N 条改造任务（缺省 20，无分页/筛选）：进行中与历史任务同列可见，含 agent 触发的任务。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "近期改造任务列表",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "返回条数上限（1~100，缺省 20）",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "近期改造任务（创建时间倒序）",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ListRefinementsRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            },
             "post": {
                 "description": "对一批源素材触发 Caption 与图像再生成（ADR-0003，异步执行）；变体数 4~8，全部变体直接进入待审。",
                 "consumes": [
@@ -2378,6 +2478,28 @@ const docTemplate = `{
                 },
                 "total": {
                     "type": "integer"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ListCollectTasksRsp": {
+            "type": "object",
+            "properties": {
+                "tasks": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.CollectTaskRsp"
+                    }
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ListRefinementsRsp": {
+            "type": "object",
+            "properties": {
+                "refinements": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.RefinementRsp"
+                    }
                 }
             }
         },

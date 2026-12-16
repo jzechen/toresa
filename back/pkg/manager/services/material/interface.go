@@ -20,11 +20,15 @@ type Interface interface {
 	CreateCollectTask(ctx context.Context, req *dto.CreateCollectTaskReq) (*dto.CreateCollectTaskRsp, error)
 	// GetCollectTask 查询采集任务进度
 	GetCollectTask(ctx context.Context, req *dto.GetCollectTaskReq) (*dto.CollectTaskRsp, error)
+	// ListCollectTasks 近期采集任务列表（创建时间倒序，任务面板数据源）
+	ListCollectTasks(ctx context.Context, req *dto.ListCollectTasksReq) (*dto.ListCollectTasksRsp, error)
 
 	// TriggerRefinement 对一批源素材触发改造：Caption → 再生成，变体直接进入待审
 	TriggerRefinement(ctx context.Context, req *dto.TriggerRefinementReq) (*dto.TriggerRefinementRsp, error)
 	// GetRefinement 查询改造任务进度
 	GetRefinement(ctx context.Context, req *dto.GetRefinementReq) (*dto.RefinementRsp, error)
+	// ListRefinements 近期改造任务列表（创建时间倒序，任务面板数据源）
+	ListRefinements(ctx context.Context, req *dto.ListRefinementsReq) (*dto.ListRefinementsRsp, error)
 	// GetSourceMaterial 查询单条源素材（含 Caption 与改造状态）
 	GetSourceMaterial(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceMaterialRsp, error)
 	// ListSourceMaterials 源素材分页列表（素材库页数据源，按任务/状态/关键词/媒体类型筛选）

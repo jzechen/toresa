@@ -56,6 +56,17 @@ type GetCollectTaskReq struct {
 	TaskID string `uri:"taskID" binding:"required,max=64"`
 }
 
+// ListCollectTasksReq 近期采集任务列表查询（采集页任务面板数据源）：
+// 按创建时间倒序返回最近 N 条（缺省 20），无分页/筛选。
+type ListCollectTasksReq struct {
+	Limit int `form:"limit" binding:"omitempty,min=1,max=100" example:"20"`
+}
+
+// ListCollectTasksRsp 近期采集任务（创建时间倒序）。
+type ListCollectTasksRsp struct {
+	Tasks []CollectTaskRsp `json:"tasks"`
+}
+
 // CollectTaskRsp 采集任务进度。
 type CollectTaskRsp struct {
 	TaskID     string   `json:"taskID" example:"665f1a2b3c4d5e6f70819293"`
@@ -95,6 +106,17 @@ type TriggerRefinementRsp struct {
 // GetRefinementReq 查询改造任务进度。
 type GetRefinementReq struct {
 	TaskID string `uri:"taskID" binding:"required,max=64"`
+}
+
+// ListRefinementsReq 近期改造任务列表查询（素材库改造任务面板数据源）：
+// 按创建时间倒序返回最近 N 条（缺省 20），无分页/筛选。
+type ListRefinementsReq struct {
+	Limit int `form:"limit" binding:"omitempty,min=1,max=100" example:"20"`
+}
+
+// ListRefinementsRsp 近期改造任务（创建时间倒序）。
+type ListRefinementsRsp struct {
+	Refinements []RefinementRsp `json:"refinements"`
 }
 
 // RefinementRsp 改造任务进度。

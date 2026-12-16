@@ -37,9 +37,17 @@ const (
 type fetcher struct {
 	baseURL   string
 	userAgent string
-	http      *http.Client
-	limiter   *rate.Limiter
+	// http API 元数据取数客户端（响应 KB 级，60s 足够）
+	http *http.Client
+	// downloadHTTP 下载类大文件客户端（NASA 视频 / PolyHaven 模型可达数十
+	// 上百 MiB，源站 CDN 在部分网络下限速，实测 ~55 KB/s）：整请求超时按
+	// 慢链路下载上限体积给足预算，任务取消仍由请求 ctx 兜底。
+	downloadHTTP *http.Client
+	limiter      *rate.Limiter
 }
+
+// downloadTimeout 下载类大文件的整请求超时（见 fetcher.downloadHTTP）。
+const downloadTimeout = 10 * time.Minute
 
 // newFetcher 按源配置构造取数器；interval <= 0 时取 1s 保守缺省。
 func newFetcher(baseURL, userAgent string, interval time.Duration) *fetcher {
@@ -47,10 +55,11 @@ func newFetcher(baseURL, userAgent string, interval time.Duration) *fetcher {
 		interval = time.Second
 	}
 	return &fetcher{
-		baseURL:   baseURL,
-		userAgent: userAgent,
-		http:      &http.Client{Timeout: 60 * time.Second},
-		limiter:   rate.NewLimiter(rate.Every(interval), 1),
+		baseURL:      baseURL,
+		userAgent:    userAgent,
+		http:         &http.Client{Timeout: 60 * time.Second},
+		downloadHTTP: &http.Client{Timeout: downloadTimeout},
+		limiter:      rate.NewLimiter(rate.Every(interval), 1),
 	}
 }
 
@@ -128,7 +137,7 @@ func (f *fetcher) Download(ctx context.Context, rawURL string, limit int64) ([]b
 		return nil, "", err
 	}
 	req.Header.Set("User-Agent", f.userAgent)
-	resp, err := f.http.Do(req)
+	resp, err := f.downloadHTTP.Do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("download %s failed with %w", redact(rawURL), err)
 	}

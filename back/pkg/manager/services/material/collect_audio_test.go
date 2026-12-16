@@ -195,3 +195,57 @@ func doGetFile(t *testing.T, h http.Handler, path string) sourceFile {
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
 	return sourceFile{body: rec.Body.Bytes(), contentType: rec.Header().Get("Content-Type")}
 }
+
+// TestCollectAudioPartialDownloadFailure 单条音频文件下载失败（源站 500）不
+// 中止整页任务：任务成功、其余素材正常入库，失败条目缺失（回归：曾因首条
+// 下载超时令整个任务 failed、颗粒无收）。
+func TestCollectAudioPartialDownloadFailure(t *testing.T) {
+	fake := newFakeOpenverse(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAudioTestEngine(t, fake, &storageCfg)
+
+	// page_size=2：本页两条，仅第一条的文件下载失败
+	fake.failAudioFile("audio-thunder-p1-r1.mp3", http.StatusInternalServerError)
+
+	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/collections", map[string]interface{}{
+		"keyword":   "thunder",
+		"pages":     1,
+		"licenses":  []string{"cc0"},
+		"mediaType": "audio",
+	})
+	taskID, _ := data["taskID"].(string)
+	require.NotEmpty(t, taskID)
+
+	done := waitTaskDone(t, h, taskID)
+	require.Equal(t, float64(1), done["foundCount"], "仅成功处理的一条计入命中")
+	require.Equal(t, float64(1), done["savedCount"])
+
+	sources := listAudioSources(t, mgo, "thunder")
+	require.Len(t, sources, 1, "失败的条目不入库，成功的条目保留")
+	require.Equal(t, "audio-thunder-p1-r2", sources[0].Id_)
+}
+
+// TestCollectAudioAllDownloadFailure 页内全部条目下载失败 → 任务 failed 且
+// 错误可查（不允许假成功零数据：失败无提示比失败更糟）。
+func TestCollectAudioAllDownloadFailure(t *testing.T) {
+	fake := newFakeOpenverse(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAudioTestEngine(t, fake, &storageCfg)
+
+	fake.failAudioFile("audio-storm-p1-r1.mp3", http.StatusInternalServerError)
+	fake.failAudioFile("audio-storm-p1-r2.mp3", http.StatusInternalServerError)
+
+	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/collections", map[string]interface{}{
+		"keyword":   "storm",
+		"pages":     1,
+		"licenses":  []string{"cc0"},
+		"mediaType": "audio",
+	})
+	taskID, _ := data["taskID"].(string)
+	require.NotEmpty(t, taskID)
+
+	terminal := waitTaskTerminal(t, h, taskID)
+	require.Equal(t, mdb.CollectTaskFailed, terminal["status"], "全败不应假成功: %v", terminal)
+	require.Contains(t, terminal["error"], "save all 2 audio source materials failed")
+	require.Equal(t, int64(0), countSourceMaterials(t, mgo))
+}
