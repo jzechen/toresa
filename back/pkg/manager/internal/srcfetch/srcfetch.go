@@ -27,6 +27,10 @@ const (
 	MaxRetries429 = 3
 )
 
+// baseBackoff 当前生效的基础退避时长：生产恒等于 BaseBackoff；测试注入
+// 短值避免真睡（导出方 ccsources/openverse 以 const 引用 BaseBackoff，不感知此变量）。
+var baseBackoff = BaseBackoff
+
 // RateLimitError 源站返回 429。
 type RateLimitError struct {
 	RetryAfter time.Duration
@@ -63,7 +67,7 @@ func Retry(ctx context.Context, label string, attempt AttemptFunc) ([]byte, erro
 	for i := 0; i <= MaxRetries429; i++ {
 		if i > 0 {
 			// 429 退避：优先遵循 Retry-After，否则指数退避
-			backoff := BaseBackoff << (i - 1)
+			backoff := baseBackoff << (i - 1)
 			var rlErr *RateLimitError
 			if errors.As(lastErr, &rlErr) && rlErr.RetryAfter > 0 {
 				backoff = rlErr.RetryAfter
