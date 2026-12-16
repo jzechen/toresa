@@ -78,6 +78,17 @@ go test -p 1 ./...
    - **轮数护栏**：复杂多轮指令跑到上限时收到固定收尾文案，而非静默中断
 5. 异常路径（可选）：把主端点地址改错触发失败——未开始流式输出时自动切备用端点；已输出后不再重跑
 
+### AI 助手真机冒烟（假 LLM）
+
+没有真实模型端点时，用 `back/cmd/devllm` 假服务器走通对话 + 确认卡全流程——覆盖对话 happy path 与确认卡（pending_confirm → 确认 → 收尾）的真机验证，补上 agent 协议层「仅有契约测试」的盲区（PR #110 Merge Danger 提到项）：
+
+1. 起假 LLM：`go -C back run ./cmd/devllm`（默认监听 `127.0.0.1:9311`，`-addr` 可改）。剧本两轮：第 1 轮流式回一句确认前文案并发出 `create_collect_task` 工具调用（参数按 index 分片下发，最小必填集 `keyword` 取用户首条消息）；第 2 轮（检测到工具结果）流式回收尾文案「采集任务已创建…」
+2. 起依赖与管理进程（同上清单第 1 步），管理端登录 → 设置页，把 agent 主端点指到假 LLM：`baseURL=http://127.0.0.1:9311/v1`、模型名任意、API key 任意（保存即热生效；loopback 明文放行，见 ADR-0008）
+3. 业务端 AI 助手发消息（如「帮我采集晚霞照片」）→ 预期：先流式收到确认前文案，随后出 `pending_confirm` 确认卡
+4. 确认 → 真实执行 `create_collect_task`（keyword = 首条消息文本，会真调 Openverse 检索；只想过流程可取消）→ 第 2 轮收到收尾文案「采集任务已创建…」
+
+devllm 的 tool_call 参数分片形态已用 openai-go v3 流式探针验证：聚合出的 `create_collect_task` 调用名与参数 JSON 完整（ADK openaimodel 的流式聚合走同一路径）。devllm 是纯开发工具，不进任何生产部署路径。
+
 ## 代码陷阱备忘
 
 - **mongo-driver 全局设置了 `BSONOptions{UseJSONStructTags: true}`**：缺 bson tag 时回退 json tag；但 `mdb/items.go` 的模型一律显式写 bson tag，新模型照做（`_id` 字段命名 `Id_`）
