@@ -99,8 +99,15 @@ export function listSources(req: ListSourcesReq): Promise<ListSourcesRsp> {
   return getJSON<ListSourcesRsp>(`${MATERIAL_BASE}/sources?${q.toString()}`)
 }
 
-/** 源素材缩略图地址（同源代理端点，<img src> 直引；图片源首次访问触发按需归档 #114） */
+/** 源素材缩略图地址（file 端点，<img src> 直引；列表/卡片小图用。
+ * 图片源首次访问触发按需归档 #114） */
 export function sourceThumbnailURL(sourceID: string): string {
+  return `${MATERIAL_BASE}/sources/${encodeURIComponent(sourceID)}/file`
+}
+
+/** 源素材文件地址（file 端点，音频/视频播放与图片预览的 src 直引；语义上
+ * 是取文件本体而非缩略图，与 sourceThumbnailURL 同端点不同用途） */
+export function sourceFileURL(sourceID: string): string {
   return `${MATERIAL_BASE}/sources/${encodeURIComponent(sourceID)}/file`
 }
 

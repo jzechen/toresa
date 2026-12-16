@@ -8,26 +8,26 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import '@google/model-viewer'
-import { SourceMaterialRsp, sourceThumbnailURL, sourceZipEntryURL } from '../../api/library'
+import { SourceMaterialRsp, sourceFileURL, sourceZipEntryURL } from '../../api/library'
 
 export function SourceMediaPreview({ source }: { source: SourceMaterialRsp }) {
   const { t } = useTranslation()
   return (
     <div className="flex flex-col gap-1">
       {source.mediaType === 'audio' ? (
-        <audio className="h-12 w-full" controls src={sourceThumbnailURL(source.sourceID)} />
+        <audio className="h-12 w-full" controls src={sourceFileURL(source.sourceID)} />
       ) : source.mediaType === 'video' ? (
         <video
           className="max-h-[360px] w-full rounded bg-muted object-contain"
           controls
-          src={sourceThumbnailURL(source.sourceID)}
+          src={sourceFileURL(source.sourceID)}
         />
       ) : source.mediaType === 'model' ? (
         <ModelPreview source={source} />
       ) : (
         <img
           className="max-h-[360px] w-full rounded bg-muted object-contain"
-          src={sourceThumbnailURL(source.sourceID)}
+          src={sourceFileURL(source.sourceID)}
           alt={source.title}
         />
       )}
