@@ -22,9 +22,14 @@ const (
 	SettingsCollection = "settings"
 	// AgentChatCollection agent 会话集合（spec §8）：单会话单文档内嵌消息
 	AgentChatCollection = "agent_chats"
-	// AgentConfirmCollection agent 确认卡集合（spec §8）：待确认写工具调用
+	// AgentConfirmCollection agent 确认卡集合（spec #99）：待确认写工具调用
 	// 与暂停时对话快照；过期满 10 分钟（TTL 索引兜底清理）
 	AgentConfirmCollection = "agent_confirms"
+	// AgentSessionCollection ADK runner 会话事件集合（spec #99 / 票 #106）：
+	// agent conversation 主链路经 ADK runner，本轮对话的 ADK 事件流落此处
+	//（agent/adk.MongoSessionService 适配）。会话上下文仍由 agent_chats 驱动，
+	// 单轮执行完即清理（存储全面切换到 ADK 事件流在 #107/#108 落地）。
+	AgentSessionCollection = "agent_adk_sessions"
 	// ExportCollection 导出包集合（spec §7.4，票 #36）：异步打包任务的状态记录，
 	// zip 产物在 MinIO（ADR-0004），这里只存元数据
 	ExportCollection = "exports"

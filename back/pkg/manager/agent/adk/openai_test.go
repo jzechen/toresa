@@ -176,3 +176,27 @@ func drainLLM(t *testing.T, llm model.LLM, ctx context.Context, req *model.LLMRe
 	out.deltas = sb.String()
 	return out
 }
+
+// 空流平价（票 #106）：上游只回 `data: [DONE]`、无任何 chunk 时，原 loop 层
+// （agent/loop.go roundStream）返回空文本而非报错（「空流与手写版行为平价」）。
+// ADK openaimodel 对无 choices 的快照报 ErrNoChoices——模型层须吸收该错误，
+// 产出零内容的完成回合，行为与原 loop 对齐。
+func TestADKOpenAIModelEmptyStreamIsEmptyTurn(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	m, err := NewOpenAIModel(OpenAIEndpoint{BaseURL: srv.URL + "/v1", APIKey: "sk-test", Model: "fake"})
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	req := &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("hi", genai.RoleUser)}}
+	got := drainLLM(t, m, ctx, req, true)
+	require.Nil(t, got.err, "空流不应报错")
+	require.Equal(t, 1, got.finals, "空流吸收为零内容的完成回合")
+	require.Empty(t, got.deltas)
+}

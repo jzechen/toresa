@@ -8,7 +8,8 @@
 // Package agent agent 域服务实现（票 #37/#38 / spec §7.5、§8）：
 // agent_chats 会话存储（单会话单文档内嵌消息）、消息历史与 SSE 对话，
 // 工具循环（读工具直执行、写工具经确认卡）与护栏。
-// LLM loop 委托 pkg/manager/agent（主备端点请求级自动切换）。
+// LLM loop 委托 ADK runner（票 #106，见 adkturn.go：模型层 adk.Failover
+// 主备端点自动切换，写工具确认续跑仍走领域层 ResolveConfirm）。
 package agent
 
 import (
@@ -52,6 +53,7 @@ type Handler struct {
 	conf     *config.CollectorManager
 	chats    *mongo.Collection // agent_chats 集合
 	confirms *mongo.Collection // agent_confirms 集合（确认卡）
+	adkSess  *mongo.Collection // agent_adk_sessions 集合（ADK runner 单轮事件流）
 	material material.Interface
 }
 
@@ -68,8 +70,12 @@ func NewAgentHandler(cfg *config.CollectorManager, mgo mdb.Interface, mat materi
 	if err != nil {
 		klog.Fatal(err)
 	}
+	adkSess, err := mgo.GetCollection(cfg.Mongo.Database, mdb.AgentSessionCollection)
+	if err != nil {
+		klog.Fatal(err)
+	}
 
-	h := &Handler{conf: cfg, chats: chats, confirms: confirms, material: mat}
+	h := &Handler{conf: cfg, chats: chats, confirms: confirms, adkSess: adkSess, material: mat}
 	h.ensureIndexes()
 	h.ensureConfirmIndexes()
 	return h
@@ -241,8 +247,11 @@ func (h *Handler) AppendAgentMessage(ctx context.Context, req *dto.SendAgentMess
 
 	maxRounds, maxRefine := h.guardLimits()
 	state := &turnState{h: h, maxRefine: maxRefine}
-	res, err := agent.NewLoop(h.conf).RunToolLoop(ctx, window, ToolDefs(), state.dispatch, maxRounds,
-		func(delta string) { emit(&dto.AgentEvent{Type: dto.AgentEventDelta, Text: delta}) })
+
+	// 工具循环经 ADK runner（票 #106）：流式 delta、读工具直执行回灌、
+	// 写工具经 ADK 原生 toolconfirmation 挂起、超轮数强制收尾。
+	// LLM 请求层与主备 failover 在 adk.Failover（语义照搬原 loop 层）。
+	turn, err := h.runADKTurn(ctx, window, state, maxRounds, emit)
 	if err != nil {
 		klog.Warningf("agent round failed: %v", err)
 		emitError(emit, errcode.ServerErr, "模型服务暂不可用，请稍后重试")
@@ -250,34 +259,30 @@ func (h *Handler) AppendAgentMessage(ctx context.Context, req *dto.SendAgentMess
 	}
 
 	// 过程消息（assistant tool_calls / tool 结果）入库保全过程；
-	// 终轮 assistant 文本由 finishTurn 单独持久化，此处剔除避免重复
-	procMsgs := res.Messages[len(window):]
-	if !res.Paused && !res.ForcedFinish && len(procMsgs) > 0 {
-		procMsgs = procMsgs[:len(procMsgs)-1]
-	}
-	h.appendChatMessages(ctx, chat.Id_, procMsgs)
+	// 终轮 assistant 文本由 finishTurn 单独持久化
+	h.appendChatMessages(ctx, chat.Id_, turn.procMsgs)
 
-	if res.Paused {
+	if turn.Paused {
 		// 写工具待确认：落确认卡 → pending_confirm 帧 → 本轮流结束（无 done）
-		confirmID, err := h.saveConfirm(ctx, chat.Id_, res.Pause, res.Messages, state, res.Rounds)
+		confirmID, err := h.saveConfirm(ctx, chat.Id_, turn.Pause, turn.snapshot(window), state, turn.Rounds)
 		if err != nil {
 			klog.Errorf("save agent confirm failed: %v", err)
 			emitError(emit, errcode.DBErr, "确认卡创建失败，请重试")
 			return nil
 		}
 		klog.V(4).InfoS("agent pending confirm", "chatID", chat.Id_, "confirmID", confirmID,
-			"tool", res.Pause.Call.Function.Name)
+			"tool", turn.Pause.Call.Function.Name)
 		emit(&dto.AgentEvent{
 			Type:      dto.AgentEventPendingConfirm,
 			ConfirmID: confirmID,
-			Tool:      res.Pause.Call.Function.Name,
-			Args:      jsonRaw(res.Pause.Call.Function.Arguments),
-			Summary:   res.Pause.Summary,
+			Tool:      turn.Pause.Call.Function.Name,
+			Args:      jsonRaw(turn.Pause.Call.Function.Arguments),
+			Summary:   turn.Pause.Summary,
 		})
 		return nil
 	}
 
-	h.finishTurn(ctx, chat.Id_, res, maxRounds, emit)
+	h.finishTurn(ctx, chat.Id_, &agent.RunResult{Text: turn.Text, ForcedFinish: turn.ForcedFinish}, maxRounds, emit)
 	return nil
 }
 
