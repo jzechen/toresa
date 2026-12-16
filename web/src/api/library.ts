@@ -229,6 +229,19 @@ export interface MaterialEventDetail {
   source?: string
   bytes?: number
   durationMs?: number
+  /** 改造方式（regeneration|transform）/profile/模型名（#117） */
+  mode?: string
+  profile?: string
+  model?: string
+  /** 变体序号、随机种子（#117） */
+  variantNo?: number
+  seed?: number
+  /** 初筛分数、本地规则命中短标识、淘汰原因（#117） */
+  score?: number
+  rule?: string
+  rejectReason?: string
+  /** 终审决策（publish|reject，#117；审核人/理由随 #120） */
+  decision?: string
   reason?: string
   error?: string
 }
@@ -249,7 +262,8 @@ export interface MaterialEventRsp {
 
 export interface ListMaterialEventsReq {
   sourceID?: string
-  taskID?: string
+  /** 按任务 ID 过滤（可多个，服务端多锚点 OR——采集任务与历次改造任务一起取全） */
+  taskIDs?: string[]
   assetID?: string
   /** 按阶段过滤，缺省全部 */
   stage?: string
@@ -268,7 +282,7 @@ export interface ListMaterialEventsRsp {
 export function listMaterialEvents(req: ListMaterialEventsReq): Promise<ListMaterialEventsRsp> {
   const q = new URLSearchParams()
   if (req.sourceID) q.set('sourceID', req.sourceID)
-  if (req.taskID) q.set('taskID', req.taskID)
+  for (const id of req.taskIDs ?? []) q.append('taskID', id)
   if (req.assetID) q.set('assetID', req.assetID)
   if (req.stage) q.set('stage', req.stage)
   if (req.after) q.set('after', req.after)
