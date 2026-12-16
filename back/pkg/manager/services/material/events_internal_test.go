@@ -12,6 +12,7 @@ package material
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -83,4 +84,37 @@ func TestEmitTruncatesErrorDetail(t *testing.T) {
 	require.NoError(t, coll.FindOne(ctx, bson.D{{Key: "source_id", Value: "trunc-me"}}).Decode(&got))
 	// 上限 512 与 mdb.maxDetailErrorRunes 对应（变更时须同步 consciously）
 	require.Len(t, []rune(got.Detail.Error), 512)
+}
+
+// TestMaterialEventToRspCopiesAllFields detail 白名单逐字段拷贝兜底（code-review
+// S3，与 mdb 包的字段集合同构测试配套）：反射给 mdb.EventDetail 全字段填非零值，
+// 经 materialEventToRsp 投影后响应侧同名字段必须全部非零——两侧字段同名但
+// 拷贝漏项在此红（集合同构测不出「两侧都有、中间没抄」的漏拷）。
+func TestMaterialEventToRspCopiesAllFields(t *testing.T) {
+	// 非零值填充：detail 字段均为标量（string/整数/浮点），按 kind 覆盖
+	scalarNonZero := func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.String:
+			v.SetString("x")
+		case reflect.Int, reflect.Int32, reflect.Int64:
+			v.SetInt(1)
+		case reflect.Float64:
+			v.SetFloat(0.5)
+		default:
+			t.Fatalf("EventDetail 出现未覆盖的字段类型 %s，请同步本用例", v.Kind())
+		}
+	}
+
+	detail := mdb.EventDetail{}
+	dv := reflect.ValueOf(&detail).Elem()
+	for i := 0; i < dv.NumField(); i++ {
+		scalarNonZero(dv.Field(i))
+	}
+
+	rsp := materialEventToRsp(&mdb.MaterialEvent{Detail: detail})
+	rd := reflect.ValueOf(rsp.Detail)
+	for i := 0; i < rd.NumField(); i++ {
+		name := rd.Type().Field(i).Name
+		require.False(t, rd.Field(i).IsZero(), "detail 字段 %s 未拷贝进响应 DTO", name)
+	}
 }
