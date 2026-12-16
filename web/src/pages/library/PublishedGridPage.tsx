@@ -20,6 +20,7 @@ import { openAgentDrawer } from '../../state/agentDrawer'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
@@ -341,116 +342,107 @@ export default function PublishedGridPage() {
         </div>
       )}
 
-      {selected && <AssetDetail asset={selected} onClose={() => setSelected(null)} />}
+      {/* 详情弹窗：radix Dialog（Esc/遮罩点击关闭、焦点圈定、滚动锁），替代原手写遮罩 */}
+      <Dialog open={selected != null} onOpenChange={(o) => { if (!o) setSelected(null) }}>
+        <DialogContent aria-describedby={undefined}>
+          {selected && <AssetDetail asset={selected} />}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
 
-/** 单张详情：大图 + Caption + 署名 + 生成参数（轻量 modal：遮罩点击关闭，不引 radix-dialog） */
-function AssetDetail({ asset, onClose }: { asset: PublishedAsset; onClose: () => void }) {
+/** 单张详情：大图 + Caption + 署名 + 生成参数（Dialog 原语承载，关闭由 Dialog 处理） */
+function AssetDetail({ asset }: { asset: PublishedAsset }) {
   const { t } = useTranslation()
   return (
-    <div
-      className="fixed inset-0 z-20 flex items-center justify-center bg-foreground/45 p-4"
-      onClick={onClose}
-    >
-      <Card
-        className="max-h-[88vh] w-[min(720px,92vw)] overflow-auto gap-3 py-4"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <CardContent className="flex flex-col gap-3">
-          <div className="flex items-center gap-2">
-            <b>{t('published.detailTitle')}</b>
-            <Badge variant="outline">{asset.mediaType}</Badge>
-            <Badge variant="outline">
-              {asset.license.toUpperCase()}
-              {asset.licenseVersion ? ` ${asset.licenseVersion}` : ''}
-            </Badge>
-            <span className="flex-1" />
-            <Button variant="outline" size="sm" onClick={onClose}>
-              {t('common.close')}
-            </Button>
-          </div>
-          {asset.mediaType === 'video' ? (
-            <video
-              className="max-h-[420px] w-full max-w-full rounded-md bg-muted object-contain"
-              controls
-              src={assetFileURL(asset.assetID)}
-            />
-          ) : asset.mediaType === 'model' ? (
-            // 3D 变体（#75）：model-viewer 交互式加载 glb
-            <model-viewer
-              className="h-[420px] w-full rounded-md bg-muted"
-              src={assetFileURL(asset.assetID)}
-              alt={asset.caption || asset.prompt}
-              camera-controls
-              auto-rotate
-              shadow-intensity="1"
-            />
-          ) : (
-            <img
-              className="max-h-[420px] w-full max-w-full rounded-md bg-muted object-contain"
-              src={assetFileURL(asset.assetID)}
-              alt={asset.caption || asset.prompt}
-            />
-          )}
-          <dl className="text-sm">
-            {asset.caption && (
-              <>
-                <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">Caption</dt>
-                <dd className="m-0">{asset.caption}</dd>
-              </>
-            )}
-            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('common.genParams')}</dt>
-            <dd className="m-0 flex flex-wrap gap-1">
-              <Badge variant="secondary">{asset.profile}</Badge> <Badge variant="secondary">{asset.model}</Badge>{' '}
-              <Badge variant="secondary">seed {asset.seed}</Badge>
-              {typeof asset.score === 'number' && <Badge variant="secondary">★ {asset.score.toFixed(1)}</Badge>}
-            </dd>
-            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">Prompt</dt>
-            <dd className="m-0">{asset.prompt}</dd>
-            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('common.attribution')}</dt>
-            <dd className="m-0">
-              {asset.attribution || asset.creator || '—'}
-              {asset.creatorURL && (
-                <>
-                  {' '}
-                  <a className="break-all text-primary hover:underline" href={asset.creatorURL} target="_blank" rel="noreferrer">
-                    {t('published.creatorLink')}
-                  </a>
-                </>
-              )}
-            </dd>
-            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('common.source')}</dt>
-            <dd className="m-0">
-              {asset.foreignLandingURL ? (
-                <a className="break-all text-primary hover:underline" href={asset.foreignLandingURL} target="_blank" rel="noreferrer">
-                  {t('published.sourceLanding')}
-                </a>
-              ) : (
-                '—'
-              )}
-              {asset.licenseURL && (
-                <>
-                  {' · '}
-                  <a className="break-all text-primary hover:underline" href={asset.licenseURL} target="_blank" rel="noreferrer">
-                    {t('published.licenseText')}
-                  </a>
-                </>
-              )}
-            </dd>
-            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('published.publishedAt')}</dt>
-            <dd className="m-0">{new Date(asset.createdAt).toLocaleString()}</dd>
-          </dl>
-          <div className="flex items-center gap-2">
-            <Button asChild>
-              <a href={resolveAPIURL(asset.downloadURL)} download>
-                {t('common.download')}
+    <CardContent className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <DialogTitle className="text-sm">{t('published.detailTitle')}</DialogTitle>
+        <Badge variant="outline">{asset.mediaType}</Badge>
+        <Badge variant="outline">
+          {asset.license.toUpperCase()}
+          {asset.licenseVersion ? ` ${asset.licenseVersion}` : ''}
+        </Badge>
+      </div>
+      {asset.mediaType === 'video' ? (
+        <video
+          className="max-h-[420px] w-full max-w-full rounded-md bg-muted object-contain"
+          controls
+          src={assetFileURL(asset.assetID)}
+        />
+      ) : asset.mediaType === 'model' ? (
+        // 3D 变体（#75）：model-viewer 交互式加载 glb
+        <model-viewer
+          className="h-[420px] w-full rounded-md bg-muted"
+          src={assetFileURL(asset.assetID)}
+          alt={asset.caption || asset.prompt}
+          camera-controls
+          auto-rotate
+          shadow-intensity="1"
+        />
+      ) : (
+        <img
+          className="max-h-[420px] w-full max-w-full rounded-md bg-muted object-contain"
+          src={assetFileURL(asset.assetID)}
+          alt={asset.caption || asset.prompt}
+        />
+      )}
+      <dl className="text-sm">
+        {asset.caption && (
+          <>
+            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('published.captionLabel')}</dt>
+            <dd className="m-0">{asset.caption}</dd>
+          </>
+        )}
+        <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('common.genParams')}</dt>
+        <dd className="m-0 flex flex-wrap gap-1">
+          <Badge variant="secondary">{asset.profile}</Badge> <Badge variant="secondary">{asset.model}</Badge>{' '}
+          <Badge variant="secondary">seed {asset.seed}</Badge>
+          {typeof asset.score === 'number' && <Badge variant="secondary">★ {asset.score.toFixed(1)}</Badge>}
+        </dd>
+        <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('published.promptLabel')}</dt>
+        <dd className="m-0">{asset.prompt}</dd>
+        <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('common.attribution')}</dt>
+        <dd className="m-0">
+          {asset.attribution || asset.creator || '—'}
+          {asset.creatorURL && (
+            <>
+              {' '}
+              <a className="break-all text-primary hover:underline" href={asset.creatorURL} target="_blank" rel="noreferrer">
+                {t('published.creatorLink')}
               </a>
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-    </div>
+            </>
+          )}
+        </dd>
+        <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('common.source')}</dt>
+        <dd className="m-0">
+          {asset.foreignLandingURL ? (
+            <a className="break-all text-primary hover:underline" href={asset.foreignLandingURL} target="_blank" rel="noreferrer">
+              {t('published.sourceLanding')}
+            </a>
+          ) : (
+            '—'
+          )}
+          {asset.licenseURL && (
+            <>
+              {' · '}
+              <a className="break-all text-primary hover:underline" href={asset.licenseURL} target="_blank" rel="noreferrer">
+                {t('published.licenseText')}
+              </a>
+            </>
+          )}
+        </dd>
+        <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('published.publishedAt')}</dt>
+        <dd className="m-0">{new Date(asset.createdAt).toLocaleString()}</dd>
+      </dl>
+      <div className="flex items-center gap-2">
+        <Button asChild>
+          <a href={resolveAPIURL(asset.downloadURL)} download>
+            {t('common.download')}
+          </a>
+        </Button>
+      </div>
+    </CardContent>
   )
 }

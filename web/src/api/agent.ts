@@ -91,11 +91,13 @@ export async function streamAgentMessage(
   content: string,
   selection: AgentSelection | null,
   onEvent: (ev: AgentStreamEvent) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   await postAgentSSE(
     `${AGENT_BASE}/chats/${chatID}/messages`,
     selection ? { content, selection } : { content },
     onEvent,
+    signal,
   )
 }
 
@@ -105,8 +107,9 @@ export async function streamConfirm(
   confirmID: string,
   action: 'confirm' | 'cancel',
   onEvent: (ev: AgentStreamEvent) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
-  await postAgentSSE(`${AGENT_BASE}/chats/${chatID}/confirms`, { confirmID, action }, onEvent)
+  await postAgentSSE(`${AGENT_BASE}/chats/${chatID}/confirms`, { confirmID, action }, onEvent, signal)
 }
 
 /** POST SSE 公共骨架：发起请求、校验响应、按空行分帧解析。 */
@@ -114,11 +117,13 @@ async function postAgentSSE(
   url: string,
   payload: unknown,
   onEvent: (ev: AgentStreamEvent) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   const resp = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Accept-Language': i18n.language },
     body: JSON.stringify(payload),
+    signal,
   })
 
   // 流开始前的失败（404/400 等）：统一 JSON 错误壳

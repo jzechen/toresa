@@ -5,14 +5,25 @@
  * 单文件 web component、原生吃 Swagger 2.0、MIT。只读（allow-try=false），
  * 防止从文档页误触写端点；spec 内容是数据，不做翻译。
  */
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useTheme } from '@/components/theme-provider'
 import { MANAGER_BASE } from '@/api/client'
 
+/** 从主题 token 解析 --primary（oklch 值，rapidoc 原生吃 CSS 颜色），跟随明暗切换 */
+function usePrimaryColor(resolvedTheme: string): string {
+  const [color, setColor] = useState('')
+  useEffect(() => {
+    const v = getComputedStyle(document.documentElement).getPropertyValue('--primary').trim()
+    if (v) setColor(v)
+  }, [resolvedTheme])
+  return color
+}
+
 export default function ApiCataloguePage() {
   const { t } = useTranslation()
   const { resolvedTheme } = useTheme()
+  const primaryColor = usePrimaryColor(resolvedTheme)
 
   // 动态注册 rapi-doc 自定义元素（~1MB，独立 chunk 按需加载，不拖累主包）；
   // spec-url 属性已在 JSX 上，模块加载完成即触发元素升级与 spec 拉取
@@ -41,7 +52,7 @@ export default function ApiCataloguePage() {
           allow-auth-authentication="false"
           schema-style="table"
           theme={resolvedTheme}
-          primary-color={resolvedTheme === 'dark' ? '#7dd3fc' : '#0f172a'}
+          primary-color={primaryColor || undefined}
         />
       </div>
     </div>

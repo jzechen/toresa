@@ -116,7 +116,7 @@ export function AppShell({ loggedIn, onLoggedOut }: AppShellProps) {
       )}
       {!agentOpen && (
         <Button
-          className="fixed right-5 bottom-5 z-20 shadow-lg"
+          className="fixed right-5 bottom-5 z-30 shadow-lg"
           onClick={() => {
             setAgentMounted(true)
             setAgentOpen(true)

@@ -8,6 +8,7 @@ import {
   isTerminal,
   listCollectTasks,
 } from '../../api/collect'
+import { ProgressBar } from '@/components/progress-bar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -291,9 +292,7 @@ function TaskProgress({ task, pollError }: { task: CollectTaskRsp; pollError: st
           <span className="flex-1" />
           <span className="text-sm text-muted-foreground">{task.keyword}</span>
         </div>
-        <div className="my-1 h-2 w-full overflow-hidden rounded bg-muted">
-          <div className="h-full bg-primary transition-[width] duration-300" style={{ width: `${percent}%` }} />
-        </div>
+        <ProgressBar percent={percent} className="my-1" />
         <div className="flex flex-wrap items-center gap-4 text-[13px]">
           <span>{t('collect.donePages', { done: task.donePages, pages: task.pages })}</span>
           <span>{t('collect.found', { n: task.foundCount })}</span>

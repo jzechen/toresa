@@ -7,6 +7,10 @@
  * 确认卡（pending_confirm 帧）：渲染工具名/参数摘要 + 确认/取消按钮，
  * 操作后 POST confirms 并继续消费续跑 SSE 流（可能再出下一张卡，链式确认）。
  * error 帧与断流（AgentStreamAbortedError）都在消息流内呈现为错误条目。
+ *
+ * 回复气泡经 Markdown 渲染（components/markdown.tsx）；用户气泡保持纯文本。
+ * 流式期间发送键变「停止」：AbortController 中断 SSE，已收到的部分保留为普通消息。
+ * 自动滚动只在接近底部时跟随，上翻历史不被拽回。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -24,25 +28,31 @@ import {
 } from '../../api/agent'
 import { ApiError } from '../../api/client'
 import { useAgentSelection } from '../../state/agentSelection'
+import { Markdown } from '@/components/markdown'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { Textarea } from '@/components/ui/textarea'
+import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
-/** 输入框统一观感（原生 textarea + token 化边框/圆角，shadcn 暂未引入 Textarea 组件） */
-const TEXTAREA_CLS =
-  'h-16 flex-1 resize-none rounded-md border border-input bg-transparent px-2 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50'
-
 interface Bubble {
+  /** 组件内稳定标识（列表 key）；流式落定后 id 才是后端消息 ID */
+  uid: string
   role: AgentChatMessage['role']
   content: string
   /** 流式回复落定后的消息 ID（done 帧 messageID） */
   id?: string
   /** 本次回复失败（error 帧或断流） */
   failed?: boolean
+  /** 用户主动停止生成 */
+  stopped?: boolean
   /** 写工具确认卡（pending_confirm 帧） */
   confirm?: ConfirmCard
 }
+
+/** 气泡稳定 key：crypto.randomUUID 在 localhost/HTTPS 下可用（登录后页面即安全上下文） */
+const newUID = () =>
+  typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `b-${Date.now()}-${Math.random()}`
 
 interface ConfirmCard extends PendingConfirm {
   /** pending 待操作；confirmed/canceled 已处理（按钮置灰，卡片留档） */
@@ -62,6 +72,9 @@ interface AgentDrawerProps {
   onClose: () => void
 }
 
+/** 距底部小于该像素视为「贴底」，流式追加时才自动跟随滚动 */
+const PIN_THRESHOLD_PX = 80
+
 export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
   const { t } = useTranslation()
   const [chats, setChats] = useState<AgentChatSummary[]>([])
@@ -74,6 +87,10 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
   const [listError, setListError] = useState('')
   const [selection, clearSelection] = useAgentSelection()
   const scrollRef = useRef<HTMLDivElement>(null)
+  /** 是否贴底：onScroll 实时更新，流式 delta 追加时据此决定是否跟随 */
+  const pinnedRef = useRef(true)
+  /** 本轮流式的中断器：停止生成用 */
+  const abortRef = useRef<AbortController | null>(null)
 
   const refreshChats = useCallback(async () => {
     try {
@@ -86,27 +103,33 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
     }
   }, [t])
 
-  // 消息流追加时滚到底部
+  // 消息流追加时贴底跟随（用户上翻后不再拽回，见 pinnedRef）
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })
+    if (pinnedRef.current) {
+      scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })
+    }
   }, [bubbles])
 
-  const switchChat = useCallback(async (id: string) => {
-    if (sending) return
-    setChatID(id)
-    setBubbles([])
-    if (!id) return
-    try {
-      const rsp = await getChatMessages(id)
-      setBubbles(
-        rsp.messages
-          .filter((m) => m.role !== 'system')
-          .map((m) => ({ role: m.role, content: m.content, id: m.id })),
-      )
-    } catch (e) {
-      setListError(e instanceof Error ? e.message : t('agent.errLoadChat'))
-    }
-  }, [t, sending])
+  const switchChat = useCallback(
+    async (id: string) => {
+      if (sending) return
+      pinnedRef.current = true
+      setChatID(id)
+      setBubbles([])
+      if (!id) return
+      try {
+        const rsp = await getChatMessages(id)
+        setBubbles(
+          rsp.messages
+            .filter((m) => m.role !== 'system')
+            .map((m) => ({ uid: m.id, role: m.role, content: m.content, id: m.id })),
+        )
+      } catch (e) {
+        setListError(e instanceof Error ? e.message : t('agent.errLoadChat'))
+      }
+    },
+    [t, sending],
+  )
 
   // 首次进入：拉会话列表，选中最近会话；没有则不预建（点「新建会话」才建）。
   // 定义在 switchChat 之后：effect 引用后声明的变量会在初始化前触达。
@@ -144,12 +167,20 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
       return next
     })
 
+  /** 停止生成：中断当前 SSE 流（send/confirm 共用同一个控制器） */
+  const stop = useCallback(() => {
+    abortRef.current?.abort()
+  }, [])
+
   /** 消费一条 SSE 流（messages / confirms 共用）：delta 追加、确认卡成卡、error 标失败 */
   const consumeStream = async (
-    run: (onEvent: (ev: AgentStreamEvent) => void) => Promise<void>,
+    run: (onEvent: (ev: AgentStreamEvent) => void, signal: AbortSignal) => Promise<void>,
   ) => {
     // 新起一条 assistant 气泡承接续跑输出
-    setBubbles((prev) => [...prev, { role: 'assistant', content: '' }])
+    const uid = newUID()
+    const controller = new AbortController()
+    abortRef.current = controller
+    setBubbles((prev) => [...prev, { uid, role: 'assistant', content: '' }])
     try {
       await run((ev) => {
         if (ev.type === 'delta') {
@@ -169,14 +200,20 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
             content: b.content || t('agent.sendFailedWith', { msg: ev.msg }),
           }))
         }
-      })
+      }, controller.signal)
     } catch (e) {
-      const msg =
-        e instanceof ApiError || e instanceof AgentStreamAbortedError
-          ? e.message
-          : t('agent.sendFailed')
-      patchLast((b) => ({ ...b, failed: true, content: b.content || t('agent.sendFailedWith', { msg }) }))
+      // 用户主动停止：已收到的部分保留为普通消息，不算失败
+      if (controller.signal.aborted) {
+        patchLast((b) => ({ ...b, stopped: true, content: b.content || t('agent.stopped') }))
+      } else {
+        const msg =
+          e instanceof ApiError || e instanceof AgentStreamAbortedError
+            ? e.message
+            : t('agent.sendFailed')
+        patchLast((b) => ({ ...b, failed: true, content: b.content || t('agent.sendFailedWith', { msg }) }))
+      }
     } finally {
+      abortRef.current = null
       setSending(false)
       void refreshChats()
     }
@@ -188,12 +225,15 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
 
     setInput('')
     setSending(true)
-    setBubbles((prev) => [...prev, { role: 'user', content }])
+    pinnedRef.current = true
+    setBubbles((prev) => [...prev, { uid: newUID(), role: 'user', content }])
     // 勾选素材随本条消息发送（spec §8：临时注入本轮，发完即清）
     const withSelection = selection
     if (selection) clearSelection()
 
-    await consumeStream((onEvent) => streamAgentMessage(chatID, content, withSelection, onEvent))
+    await consumeStream((onEvent, signal) =>
+      streamAgentMessage(chatID, content, withSelection, onEvent, signal),
+    )
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [input, sending, chatID, hasPendingConfirm, selection, refreshChats])
 
@@ -201,6 +241,7 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
     async (confirmID: string, action: 'confirm' | 'cancel') => {
       if (sending || !chatID) return
       setSending(true)
+      pinnedRef.current = true
       // 卡片置为已处理态（留档），后续输出走新气泡
       setBubbles((prev) =>
         prev.map((b) =>
@@ -209,7 +250,7 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
             : b,
         ),
       )
-      await consumeStream((onEvent) => streamConfirm(chatID, confirmID, action, onEvent))
+      await consumeStream((onEvent, signal) => streamConfirm(chatID, confirmID, action, onEvent, signal))
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sending, chatID, refreshChats],
@@ -218,7 +259,7 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
   return (
     <aside
       className={cn(
-        'fixed inset-y-0 right-0 z-20 flex w-[600px] max-w-[92vw] flex-col border-l bg-card shadow-lg transition-transform duration-200',
+        'fixed inset-y-0 right-0 z-40 flex w-[600px] max-w-[92vw] flex-col border-l bg-card shadow-lg transition-transform duration-200',
         open ? 'translate-x-0' : 'translate-x-full',
       )}
       aria-hidden={!open}
@@ -238,7 +279,7 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
               aria-label={t('agent.closeAria')}
               title={t('common.close')}
             >
-              ✕
+              <X className="size-4" />
             </Button>
           )}
         </div>
@@ -283,6 +324,7 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
                   onClick={() => void switchChat(c.chatID)}
                   disabled={sending}
                   title={c.summary || t('agent.emptyChat')}
+                  aria-current={c.chatID === chatID || undefined}
                 >
                   <span className="max-w-full overflow-hidden text-ellipsis whitespace-nowrap text-[13px]">
                     {c.summary || t('agent.emptyChat')}
@@ -298,22 +340,38 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
 
         {/* 对话区：仅当前会话的消息流 + 输入 */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex flex-1 flex-col gap-2.5 overflow-auto p-3.5" ref={scrollRef}>
+          <div
+            className="flex flex-1 flex-col gap-2.5 overflow-auto p-3.5"
+            ref={scrollRef}
+            onScroll={(e) => {
+              const el = e.currentTarget
+              pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < PIN_THRESHOLD_PX
+            }}
+          >
             {bubbles.length === 0 && (
               <p className="text-sm text-muted-foreground">{t('agent.hint')}</p>
             )}
-            {bubbles.map((b, i) => (
+            {bubbles.map((b) => (
               <div
-                key={i}
+                key={b.uid}
                 className={cn(
-                  'max-w-[85%] rounded-[10px] px-3 py-2 break-words whitespace-pre-wrap',
+                  'max-w-[85%] rounded-[10px] px-3 py-2 break-words',
                   b.role === 'user'
-                    ? 'self-end bg-primary text-primary-foreground'
+                    ? 'self-end bg-primary text-primary-foreground whitespace-pre-wrap'
                     : 'self-start bg-muted',
                   b.failed && 'bg-destructive/10 text-destructive',
                 )}
               >
-                {b.content || (b.role === 'assistant' && sending ? '…' : '')}
+                {b.role === 'assistant' && !b.failed && b.content ? (
+                  <Markdown content={b.content} />
+                ) : (
+                  <>
+                    {b.content || (b.role === 'assistant' && sending ? '…' : '')}
+                    {b.stopped && b.content && (
+                      <span className="ml-1 text-xs opacity-70">{t('agent.stoppedSuffix')}</span>
+                    )}
+                  </>
+                )}
                 {b.confirm && <ConfirmCardView card={b.confirm} onResolve={resolve} disabled={sending} />}
               </div>
             ))}
@@ -343,8 +401,8 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
       )}
 
       <div className="flex items-end gap-2 border-t p-2.5">
-        <textarea
-          className={TEXTAREA_CLS}
+        <Textarea
+          className="max-h-40 min-h-16 flex-1 resize-none"
           value={input}
           placeholder={
             hasPendingConfirm
@@ -362,12 +420,18 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
             }
           }}
         />
-        <Button
-          disabled={sending || !input.trim() || !chatID || hasPendingConfirm}
-          onClick={() => void send()}
-        >
-          {sending ? t('agent.replying') : t('common.send')}
-        </Button>
+        {sending ? (
+          <Button variant="outline" onClick={stop} data-testid="agent-stop">
+            {t('agent.stop')}
+          </Button>
+        ) : (
+          <Button
+            disabled={!input.trim() || !chatID || hasPendingConfirm}
+            onClick={() => void send()}
+          >
+            {t('common.send')}
+          </Button>
+        )}
           </div>
         </div>
       </div>
