@@ -139,6 +139,9 @@ type RefinementRsp struct {
 // GetSourceMaterialReq 查询单条源素材（含 Caption 与改造状态）。
 type GetSourceMaterialReq struct {
 	SourceID string `uri:"sourceID" binding:"required,max=64"`
+	// Range 未经解析的 HTTP Range 请求头（空表示整文件）；仅对已落本地对象
+	// 存储的源素材生效（音频/视频拖动播放，#112/#114），代理路径忽略。
+	Range string `json:"-"`
 }
 
 // UploadAudioSourceReq 业务端语音上传（multipart 文件在 HTTP 层读出后传入，
@@ -221,10 +224,15 @@ type ListSourceMaterialsRsp struct {
 	Sources []SourceMaterialListRsp `json:"sources"`
 }
 
-// SourceFileRsp 源素材文件内容（缩略图/原图代理，由 HTTP 层直接写响应体）。
+// SourceFileRsp 源素材文件内容（缩略图/原图代理或对象存储取流，由 HTTP 层
+// 直接写响应体）。Range 命中时 Data 为对应切片，Partial=true，Start 为切片
+// 起始偏移，TotalSize 为对象完整字节数；否则 Data 为整文件。
 type SourceFileRsp struct {
 	Data        []byte
 	ContentType string
+	TotalSize   int64
+	Start       int64
+	Partial     bool
 }
 
 // ListVariantsReq 查询某源素材产出的全部变体（含完整生成参数）。

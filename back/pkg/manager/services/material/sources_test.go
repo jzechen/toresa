@@ -13,13 +13,16 @@ package material_test
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/jzechen/toresa/pkg/manager/mdb"
+	"github.com/jzechen/toresa/pkg/manager/storage"
 	"github.com/stretchr/testify/require"
+	"go.mongodb.org/mongo-driver/bson"
 )
 
 // listSources 调用列表端点，返回 data（含 total 与 sources）。
@@ -272,6 +275,175 @@ func TestSourceFileOverLimit(t *testing.T) {
 
 // maxProxyTestSize 比代理上限（20 MiB）大 1 字节，用于超限用例。
 const maxProxyTestSize = 20<<20 + 1
+
+// insertUnarchivedImageSource 直插一条无本地文件的图片源素材（按需归档用例的夹具）。
+func insertUnarchivedImageSource(t *testing.T, mgo mdb.Interface, id, sourceURL, thumbnail string) {
+	t.Helper()
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	now := time.Now()
+	_, err = coll.InsertOne(context.Background(), mdb.SourceMaterial{
+		Id_:         id,
+		MediaType:   mdb.MediaTypeImage,
+		TaskID:      "task-x",
+		Keyword:     "dog",
+		Title:       "image source " + id,
+		SourceURL:   sourceURL,
+		Thumbnail:   thumbnail,
+		License:     "by",
+		Status:      mdb.SourceMaterialCollected,
+		CollectedAt: now,
+		UpdatedAt:   now,
+	})
+	require.NoError(t, err)
+}
+
+// getSourceDoc 读回源素材文档（归档字段断言用）。
+func getSourceDoc(t *testing.T, mgo mdb.Interface, id string) mdb.SourceMaterial {
+	t.Helper()
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	var sm mdb.SourceMaterial
+	require.NoError(t, coll.FindOne(context.Background(), bson.D{{Key: "_id", Value: id}}).Decode(&sm))
+	return sm
+}
+
+// TestSourceImageOnDemandArchive 图片源首次预览按需抓取并归档（#114，spec §3.1）：
+// 下载远端原文件入 MinIO（sources/{id}.{ext}），回写 storage_key/file_type/
+// archived_at；此后复用归档对象——源站下线后仍可预览。
+func TestSourceImageOnDemandArchive(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	store, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	ctx := context.Background()
+	require.NoError(t, store.EnsureBucket(ctx))
+
+	img := testPNG(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(img)
+	}))
+	insertUnarchivedImageSource(t, mgo, "archive-me", upstream.URL+"/original.png", "")
+
+	// 首次预览：200 + 图片字节，同时完成归档
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/sources/archive-me/file", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "image/png", rec.Header().Get("Content-Type"))
+	require.Equal(t, img, rec.Body.Bytes())
+
+	// 归档对象入库，文档回写归档字段
+	stored, err := store.Get(ctx, "sources/archive-me.png")
+	require.NoError(t, err, "archived object should exist at sources/{sourceID}.{ext}")
+	require.Equal(t, img, stored)
+	sm := getSourceDoc(t, mgo, "archive-me")
+	require.Equal(t, "sources/archive-me.png", sm.StorageKey)
+	require.Equal(t, "image/png", sm.FileType)
+	require.False(t, sm.ArchivedAt.IsZero(), "archived_at should be set")
+	require.Empty(t, sm.ArchiveError)
+
+	// 源站下线：仍从归档对象取流（缓存复用，不再依赖源站）
+	upstream.Close()
+	req = httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/sources/archive-me/file", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, "archived copy should keep serving after upstream dies")
+	require.Equal(t, img, rec.Body.Bytes())
+}
+
+// TestSourceImageArchiveFailureFallsBack 抓取失败回退现有代理行为并记录归档错误：
+// 原文件抓取失败（源站 500）→ 代理路径取缩略图照常返回，文档记录
+// archive_error，不落 storage_key/archived_at。
+func TestSourceImageArchiveFailureFallsBack(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	store, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	ctx := context.Background()
+	require.NoError(t, store.EnsureBucket(ctx))
+
+	thumb := testPNG(t)
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "gone", http.StatusInternalServerError)
+	}))
+	t.Cleanup(bad.Close)
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(thumb)
+	}))
+	t.Cleanup(good.Close)
+
+	insertUnarchivedImageSource(t, mgo, "archive-fail", bad.URL+"/original.png", good.URL+"/thumb.png")
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/sources/archive-fail/file", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, "抓取失败应回退代理（缩略图）而非报错")
+	require.Equal(t, "image/png", rec.Header().Get("Content-Type"))
+	require.Equal(t, thumb, rec.Body.Bytes())
+
+	// 归档失败落文档：archive_error 有值，归档字段保持空值（下次预览重试归档）
+	sm := getSourceDoc(t, mgo, "archive-fail")
+	require.NotEmpty(t, sm.ArchiveError)
+	require.Empty(t, sm.StorageKey)
+	require.True(t, sm.ArchivedAt.IsZero())
+	_, err := store.Get(ctx, "sources/archive-fail.png")
+	require.True(t, storage.IsNoSuchKey(err), "失败不应产生归档对象")
+}
+
+// TestSourceFileRangeOnStored 已落本地对象的源素材（音频/视频/3D，#112/#114）
+// 文件端点支持 Range：合法片段 206 + Content-Range，无 Range 头整文件 200
+// 并声明 Accept-Ranges。
+func TestSourceFileRangeOnStored(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	store, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	ctx := context.Background()
+	require.NoError(t, store.EnsureBucket(ctx))
+
+	payload := []byte("0123456789")
+	key := "sources/range-audio.mp3"
+	require.NoError(t, store.Put(ctx, key, payload, "audio/mpeg"))
+
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	now := time.Now()
+	_, err = coll.InsertOne(ctx, mdb.SourceMaterial{
+		Id_:         "range-audio",
+		MediaType:   mdb.MediaTypeAudio,
+		TaskID:      "task-x",
+		Keyword:     "dog",
+		Title:       "stored audio",
+		License:     "by",
+		StorageKey:  key,
+		Filetype:    "mp3",
+		Status:      mdb.SourceMaterialCollected,
+		CollectedAt: now,
+		UpdatedAt:   now,
+	})
+	require.NoError(t, err)
+
+	// 无 Range 头：整文件 200，声明 Range 能力
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/sources/range-audio/file", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "bytes", rec.Header().Get("Accept-Ranges"))
+	require.Equal(t, payload, rec.Body.Bytes())
+	require.Equal(t, "audio/mpeg", rec.Header().Get("Content-Type"))
+
+	// 合法片段：206 + Content-Range，只回请求的字节段
+	req = httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/sources/range-audio/file", nil)
+	req.Header.Set("Range", "bytes=2-5")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusPartialContent, rec.Code)
+	require.Equal(t, "bytes 2-5/10", rec.Header().Get("Content-Range"))
+	require.Equal(t, payload[2:6], rec.Body.Bytes())
+}
 
 // TestSourceRefineLoopFromList 缝隙 A 全流程（列表驱动）：
 // 采集 → 列表选材（status=collected）→ 批量触发改造 → 轮询至变体产出
