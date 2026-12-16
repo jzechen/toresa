@@ -16,6 +16,8 @@
 
 ## 改判记录
 
+**2026-12-16：agent loop 改判为 Google ADK Go v2 框架承载（ADR-0012）。** 本 ADR 对 agent 框架（eino/langchaingo 等）的否决中，"循环推进等业务语义必须留在薄循环"的前提被 ADK 推翻——上述语义在 ADK 中均有原生挂点（RunConfig.MaxLLMCalls、BeforeModelCallback、toolconfirmation、model.LLM 包装层）。对 eino/langchaingo/genkit 的否决维持；本 ADR 改判记录引入的 bearerDoer 在 agent 链路退役（ADK 依赖的 openai-go v3 已回退明文守卫），生成侧 v4 链路保留。详见 ADR-0012。
+
 **2026-12-14：主端点明文 HTTP 放行，未退选 SDK。** 迁移当日实测发现主端点为非 loopback 明文 HTTP（`http://<公网IP>:8021`），被 SDK 凭证守卫拒绝（每次请求打空主端点、静默降级到后备）。按本 ADR 的既定路径应"上 TLS 反代或退选 sashabaranov"；需求方权衡后决定**不走 TLS、不换 SDK**。
 
 实查 SDK v4.7.0 源码（`internal/requestconfig/credential_transport.go`）后确认：`option.WithUnsafeAllowHTTP` 内部就是硬编码的 loopback 白名单（打开 `allowLoopbackHTTP` 后 `validateCredentialURL` 仍只接受 localhost/回环 IP），**无公开选项可放行非回环明文 HTTP**；但守卫只拦"带凭证"的请求（`hasAuthorization`）——凭证不存在的请求整体跳过守卫。故放宽实现为：不使用 `WithAPIKey`，改由自定义 Doer（`bearerDoer`，实现 `option.HTTPClient`）在守卫下层为每个请求注入 `Authorization: Bearer <key>`，SDK 视角为无凭证请求，明文 HTTP 与 HTTPS 端点均可直连（`back/pkg/manager/agent/loop.go`）。`isLoopbackHTTP` 判定函数随之删除。
