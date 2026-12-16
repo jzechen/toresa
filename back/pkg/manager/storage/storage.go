@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/jzechen/toresa/pkg/manager/config"
 	"github.com/minio/minio-go/v7"
@@ -137,6 +138,46 @@ func (c *Client) Delete(ctx context.Context, key string) error {
 // 存储的源素材用它作 source_url 记录（#61，不依赖外部 URL），不对外可解引。
 func (c *Client) ObjectURI(key string) string {
 	return "minio://" + c.bucket + "/" + key
+}
+
+// ReaderAt 把对象适配成 io.ReaderAt：每次读取按需经 GetRange 取对应字节段，
+// 不把整个对象读进内存（zip 包内条目按需直出：archive/zip 依 ReaderAt 随机
+// 读中央目录与条目数据，一段 zip 只拉一段字节）。size 为对象字节数（先 Stat
+// 取得）；读取越过对象末尾返回 io.EOF，符合 io.ReaderAt 语义。
+func (c *Client) ReaderAt(ctx context.Context, key string, size int64) io.ReaderAt {
+	return &objectReaderAt{c: c, ctx: ctx, key: key, size: size}
+}
+
+// objectReaderAt storage.GetRange 的 io.ReaderAt 适配（无内部游标，并发读安全）。
+type objectReaderAt struct {
+	c    *Client
+	ctx  context.Context
+	key  string
+	size int64
+}
+
+// ReadAt 填满 p 或返回错误：可用字节不足时返回读到的字节数与 io.EOF；
+// 起点越界返回 io.EOF（io.ReaderAt 约定）。
+func (r *objectReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if off < 0 || off >= r.size {
+		return 0, io.EOF
+	}
+	n := int64(len(p))
+	if off+n > r.size {
+		n = r.size - off
+	}
+	data, err := r.c.GetRange(r.ctx, r.key, off, n)
+	if err != nil {
+		return 0, err
+	}
+	copy(p, data)
+	if int64(len(data)) < int64(len(p)) {
+		return len(data), io.EOF
+	}
+	return len(data), nil
 }
 
 // IsNoSuchKey 判断错误是否为对象不存在（MinIO NoSuchKey），

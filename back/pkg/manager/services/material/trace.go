@@ -52,25 +52,7 @@ func (h *Handler) GetMaterialTrace(ctx context.Context, req *dto.GetMaterialTrac
 	}
 
 	return &dto.MaterialTraceRsp{
-		Source: &dto.SourceMaterialRsp{ // 与 GetSourceMaterial 相同的投影
-			SourceID:          sm.Id_,
-			MediaType:         sm.MediaType,
-			Duration:          sm.Duration,
-			Filetype:          sm.Filetype,
-			Title:             sm.Title,
-			SourceURL:         sm.SourceURL,
-			ForeignLandingURL: sm.ForeignLandingURL,
-			License:           sm.License,
-			LicenseVersion:    sm.LicenseVersion,
-			LicenseURL:        sm.LicenseURL,
-			Creator:           sm.Creator,
-			CreatorURL:        sm.CreatorURL,
-			Attribution:       sm.Attribution,
-			Caption:           sm.Caption,
-			Status:            sm.Status,
-			RefineError:       sm.RefineError,
-			CollectedAt:       sm.CollectedAt,
-		},
+		Source:      sourceMaterialToRsp(&sm), // 与 GetSourceMaterial 相同的投影
 		Collect:     collect,
 		Refinements: refinements,
 		Attempts:    attempts,
@@ -124,7 +106,7 @@ func (h *Handler) traceRefinements(ctx context.Context, sourceID string) ([]dto.
 }
 
 // traceAttempts 该源素材的改造尝试（票 #115，spec §3.1）：按开始时间倒序
-//（最新尝试在前，界面默认展示最新）。无尝试文档的存量源素材返回空列表。
+// （最新尝试在前，界面默认展示最新）。无尝试文档的存量源素材返回空列表。
 func (h *Handler) traceAttempts(ctx context.Context, sourceID string) ([]dto.SourceAttemptRsp, error) {
 	opts := options.Find().SetSort(bson.D{{Key: "started_at", Value: -1}, {Key: "attempt", Value: -1}})
 	cur, err := h.attempt.Find(ctx, bson.D{{Key: "source_id", Value: sourceID}}, opts)

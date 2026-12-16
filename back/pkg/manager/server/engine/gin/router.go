@@ -33,6 +33,7 @@ func (g *Engine) CreateHandler() http.Handler {
 	material.GET("/sources/:sourceID", g.getSourceMaterial)
 	material.GET("/sources", g.listSourceMaterials)
 	material.GET("/sources/:sourceID/file", g.getSourceFile)
+	material.GET("/sources/:sourceID/files/*path", g.getSourceZipEntry)
 	material.GET("/sources/:sourceID/variants", g.listVariants)
 
 	// 素材域：源素材全过程详情聚合（素材库详情页数据源，spec §7.4）

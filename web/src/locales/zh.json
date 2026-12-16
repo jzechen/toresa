@@ -232,6 +232,10 @@
     "attemptSelector": "改造尝试",
     "attemptHistoryHint": "正在查看历史尝试，其产物仅供预览与对比。",
     "attemptNoCaption": "该尝试未生成特征描述",
+    "sourcePreview": "源素材",
+    "archiveErrorHint": "源站文件暂未归档，当前以外链形式预览：{{msg}}",
+    "modelFallbackAlt": "3D 预览不可用，显示来源缩略图",
+    "previewUnavailable": "暂无可预览的内容",
     "tab": {
       "overview": "概览",
       "source": "源素材",

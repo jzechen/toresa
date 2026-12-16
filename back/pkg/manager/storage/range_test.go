@@ -9,6 +9,7 @@ package storage_test
 
 import (
 	"context"
+	"io"
 	"testing"
 
 	"github.com/jzechen/toresa/pkg/manager/storage"
@@ -85,4 +86,43 @@ func TestGetRangeReadsExactSlice(t *testing.T) {
 
 	_, err = client.GetRange(ctx, "assets/missing.wav", 0, 1)
 	require.Error(t, err, "missing object should error")
+}
+
+// TestReaderAtSlicesObject ReaderAt 适配 io.ReaderAt 语义：随机访问分段读取
+// （zip 包内条目按需直出的数据源），越过对象末尾返回 io.EOF，起点越界返回
+// (0, io.EOF)，全程不把整个对象读进内存。
+func TestReaderAtSlicesObject(t *testing.T) {
+	client, _ := startMinIO(t)
+	ctx := context.Background()
+	require.NoError(t, client.EnsureBucket(ctx))
+
+	data := []byte("abcdefghijklmnopqrstuvwxyz")
+	key := "assets/source-1/bundle.zip"
+	require.NoError(t, client.Put(ctx, key, data, "application/zip"))
+
+	ra := client.ReaderAt(ctx, key, int64(len(data)))
+
+	// 中段读取：填满缓冲
+	buf := make([]byte, 4)
+	n, err := ra.ReadAt(buf, 10)
+	require.NoError(t, err)
+	require.Equal(t, 4, n)
+	require.Equal(t, []byte("klmn"), buf)
+
+	// 尾段不足：读到末尾并返回 io.EOF
+	buf = make([]byte, 10)
+	n, err = ra.ReadAt(buf, 22)
+	require.Equal(t, io.EOF, err)
+	require.Equal(t, 4, n)
+	require.Equal(t, []byte("wxyz"), buf[:n])
+
+	// 起点越界：(0, io.EOF)
+	n, err = ra.ReadAt(buf, int64(len(data)))
+	require.Equal(t, 0, n)
+	require.Equal(t, io.EOF, err)
+
+	// 空缓冲：(0, nil)
+	n, err = ra.ReadAt(nil, 0)
+	require.NoError(t, err)
+	require.Equal(t, 0, n)
 }

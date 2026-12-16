@@ -139,6 +139,9 @@ type RefinementRsp struct {
 // GetSourceMaterialReq 查询单条源素材（含 Caption 与改造状态）。
 type GetSourceMaterialReq struct {
 	SourceID string `uri:"sourceID" binding:"required,max=64"`
+	// Range 未经解析的 HTTP Range 请求头（空表示整文件）；仅对已落本地对象
+	// 存储的源素材生效（音频/视频拖动播放，#112/#114），代理路径忽略。
+	Range string `json:"-"`
 }
 
 // UploadAudioSourceReq 业务端语音上传（multipart 文件在 HTTP 层读出后传入，
@@ -167,23 +170,26 @@ type UploadAudioSourceRsp struct {
 
 // SourceMaterialRsp 源素材详情。
 type SourceMaterialRsp struct {
-	SourceID          string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
-	MediaType         string    `json:"mediaType" example:"image"`
-	Duration          int32     `json:"duration,omitempty" example:"180000"` // 音频时长毫秒（#63），图像无此值
-	Filetype          string    `json:"filetype,omitempty" example:"mp3"`    // 音频容器格式（#63）
-	Title             string    `json:"title" example:"Sunset over the bay"`
-	SourceURL         string    `json:"sourceURL" example:"https://example.org/images/sunset.jpg"`
-	ForeignLandingURL string    `json:"foreignLandingURL" example:"https://example.org/photos/sunset"`
-	License           string    `json:"license" example:"cc0"`
-	LicenseVersion    string    `json:"licenseVersion" example:"1.0"`
-	LicenseURL        string    `json:"licenseURL" example:"https://creativecommons.org/publicdomain/zero/1.0/"`
-	Creator           string    `json:"creator" example:"Jane Doe"`
-	CreatorURL        string    `json:"creatorURL" example:"https://example.org/~jane"`
-	Attribution       string    `json:"attribution" example:"Sunset over the bay by Jane Doe, CC0"`
-	Caption           string    `json:"caption,omitempty"`
-	Status            string    `json:"status" example:"collected" enums:"collected,refining,pending_review"`
-	RefineError       string    `json:"refineError,omitempty"`
-	CollectedAt       time.Time `json:"collectedAt"`
+	SourceID          string     `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
+	MediaType         string     `json:"mediaType" example:"image"`
+	Duration          int32      `json:"duration,omitempty" example:"180000"` // 音频时长毫秒（#63），图像无此值
+	Filetype          string     `json:"filetype,omitempty" example:"mp3"`    // 音频容器格式（#63）
+	Title             string     `json:"title" example:"Sunset over the bay"`
+	SourceURL         string     `json:"sourceURL" example:"https://example.org/images/sunset.jpg"`
+	ForeignLandingURL string     `json:"foreignLandingURL" example:"https://example.org/photos/sunset"`
+	License           string     `json:"license" example:"cc0"`
+	LicenseVersion    string     `json:"licenseVersion" example:"1.0"`
+	LicenseURL        string     `json:"licenseURL" example:"https://creativecommons.org/publicdomain/zero/1.0/"`
+	Creator           string     `json:"creator" example:"Jane Doe"`
+	CreatorURL        string     `json:"creatorURL" example:"https://example.org/~jane"`
+	Attribution       string     `json:"attribution" example:"Sunset over the bay by Jane Doe, CC0"`
+	Caption           string     `json:"caption,omitempty"`
+	Status            string     `json:"status" example:"collected" enums:"collected,refining,pending_review"`
+	RefineError       string     `json:"refineError,omitempty"`
+	ThumbnailURL      string     `json:"thumbnailURL,omitempty" example:"https://example.org/thumbs/sunset.jpg"` // 来源缩略图（外链；3D 源预览失败回退用，#114）
+	ArchivedAt        *time.Time `json:"archivedAt,omitempty"`                                                   // 图片源按需归档完成时间（#114），未归档为 nil
+	ArchiveError      string     `json:"archiveError,omitempty"`                                                 // 最近一次按需归档失败原因（#114）
+	CollectedAt       time.Time  `json:"collectedAt"`
 }
 
 // ListSourceMaterialsReq 源素材分页列表查询（素材库页数据源）。
@@ -221,8 +227,27 @@ type ListSourceMaterialsRsp struct {
 	Sources []SourceMaterialListRsp `json:"sources"`
 }
 
-// SourceFileRsp 源素材文件内容（缩略图/原图代理，由 HTTP 层直接写响应体）。
+// SourceFileRsp 源素材文件内容（缩略图/原图代理或对象存储取流，由 HTTP 层
+// 直接写响应体）。Range 命中时 Data 为对应切片，Partial=true，Start 为切片
+// 起始偏移，TotalSize 为对象完整字节数；否则 Data 为整文件。
 type SourceFileRsp struct {
+	Data        []byte
+	ContentType string
+	TotalSize   int64
+	Start       int64
+	Partial     bool
+}
+
+// GetSourceZipEntryReq 取 3D 源素材 zip 包内条目（#114）。
+type GetSourceZipEntryReq struct {
+	SourceID string `uri:"sourceID" binding:"required,max=64"`
+	// Path 包内相对路径（gin 通配符原样传入，含前导 /；根路径由服务层解析
+	// 包内主 gltf 文件）。规范化拒绝 `..` 与绝对路径。
+	Path string `json:"-"`
+}
+
+// SourceZipEntryRsp 源素材 zip 包内条目内容（由 HTTP 层直接写响应体）。
+type SourceZipEntryRsp struct {
 	Data        []byte
 	ContentType string
 }
@@ -277,7 +302,7 @@ type ListVariantsRsp struct {
 // AssetRsp 变体详情：生成参数（profile、模型、prompt、seed）可追溯（ADR-0003），
 // 含初筛结果（美学分与淘汰原因）。fileURL/snapshotURL 由路由层补全（票 #113），
 // 指向文件与 3D 快照端点，供全模态预览直引。attempt 为所属改造尝试
-//（票 #115，存量数据为 1），status 含已被取代（superseded）。
+// （票 #115，存量数据为 1），status 含已被取代（superseded）。
 type AssetRsp struct {
 	AssetID      string    `json:"assetID" example:"665f1a2b3c4d5e6f70819999"`
 	SourceID     string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`

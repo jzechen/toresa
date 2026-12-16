@@ -1,21 +1,14 @@
 /**
- * 素材详情/谱系页（票 #113，spec material-lineage §3.2 / ADR-0013 §6）：
- * 素材库行点开源素材进入，数据源 GET /material/trace/:sourceID（变体列表端点
- * 并行拉取）。顶部阶段时间线：采集 → 特征描述 → 改造 → 初筛 → 终审 → 上架，
- * 各阶段状态与数量由 trace 数据推导；页签「概览 / 源素材 / 特征描述 / 改造产物 /
- * 流程日志」。变体全模态预览（图片/音频/视频/3D，3D 失败回退快照），已淘汰
- * 变体可见并明确标注——仍不进浏览网格与终审队列（由各自端点的状态过滤保证）。
- * 流程日志页签为 #116 占位；改造尝试选择器为 #115 范围，本票不做。
- */
-/**
- * 素材详情/谱系页（票 #113/#115，spec material-lineage §3.2 / ADR-0013 §6）：
+ * 素材详情/谱系页（票 #113/#114/#115，spec material-lineage §3.2 / ADR-0013 §6）：
  * 素材库行点开源素材进入，数据源 GET /material/trace/:sourceID（变体列表端点
  * 并行拉取）。顶部阶段时间线：采集 → 特征描述 → 改造 → 初筛 → 终审 → 上架，
  * 各阶段状态与数量由 trace 数据推导；页签「概览 / 源素材 / 特征描述 / 改造产物 /
  * 流程日志」。变体全模态预览（图片/音频/视频/3D，3D 失败回退快照），已淘汰/
  * 已取代变体可见并明确标注——仍不进浏览网格与终审队列（由各自端点的状态过滤
- * 保证）。改造尝试选择器（票 #115）：改造产物页签默认最新尝试可切换历次；
- * 特征描述页签按尝试展示历史 caption。流程日志页签为 #116 占位。
+ * 保证）。「源素材」页签预览为 #114 的 SourceMediaPreview（音视频源文件端点
+ * 直出可拖动、3D 走 zip 条目端点加载 gltf，失败回退缩略图）。改造产物页签带
+ * 尝试选择器（#115，缺省最新），特征描述页签按尝试展示历史 caption。
+ * 流程日志页签为 #116 占位。
  */
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -33,6 +26,7 @@ import {
 } from '../../api/library'
 import { resolveAPIURL } from '../../api/client'
 import { MediaPreview } from '@/components/library/MediaPreview'
+import { SourceMediaPreview } from '@/components/media/SourceMediaPreview'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -664,12 +658,13 @@ function RefinementsCard({ refinements }: { refinements: MaterialTraceRsp['refin
 /* 源素材页签：全模态播放器                                           */
 /* ---------------------------------------------------------------- */
 
-/** 源素材全模态预览（票 #113）：image/audio/video 走 file 端点直出；
- * 3D 源素材是 gltf+贴图打包 zip，条目端点随 #114 提供，本票回退来源缩略图 */
+/** 源素材页签（票 #113 页签骨架 + #114 全模态预览）：预览由 SourceMediaPreview
+ * 提供——image/audio/video 走源文件端点直出（Range 可拖动），3D 源素材经
+ * zip 条目端点加载 gltf，zip 缺失/损坏时回退来源缩略图；归档失败在预览下方
+ * 提示「仅外链」。卡片保留署名义务与来源链接 */
 function SourceMediaCard({ trace }: { trace: MaterialTraceRsp }) {
   const { t } = useTranslation()
   const s = trace.source
-  const url = sourceThumbnailURL(s.sourceID)
   return (
     <Card className="mb-4" data-testid="trace-source-media">
       <CardContent className="flex flex-col gap-3">
@@ -677,23 +672,7 @@ function SourceMediaCard({ trace }: { trace: MaterialTraceRsp }) {
           <h3 className="text-base font-semibold">{s.title || t('common.untitled')}</h3>
           <Badge variant="outline">{s.mediaType}</Badge>
         </div>
-        {s.mediaType === 'model' ? (
-          <>
-            <img
-              className="block max-h-[420px] w-full max-w-full rounded-md bg-muted object-contain"
-              src={url}
-              alt={s.title}
-            />
-            <p className="text-xs text-muted-foreground">{t('trace.modelSourcePending')}</p>
-          </>
-        ) : (
-          <MediaPreview
-            mediaType={s.mediaType}
-            fileURL={url}
-            alt={s.title || t('common.untitled')}
-            className="block max-h-[420px] w-full max-w-full rounded-md bg-muted object-contain"
-          />
-        )}
+        <SourceMediaPreview source={s} />
         <dl className="grid grid-cols-[72px_1fr] gap-x-3 gap-y-1 text-[13px]">
           <KV label={t('common.license')}>
             {s.license}

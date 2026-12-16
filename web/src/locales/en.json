@@ -232,6 +232,10 @@
     "attemptSelector": "Attempt",
     "attemptHistoryHint": "Viewing a historical attempt; its artifacts are for preview and comparison.",
     "attemptNoCaption": "No caption was generated for this attempt",
+    "sourcePreview": "Source material",
+    "archiveErrorHint": "Source file not archived yet; previewing via external link: {{msg}}",
+    "modelFallbackAlt": "3D preview unavailable, showing source thumbnail",
+    "previewUnavailable": "Nothing to preview",
     "tab": {
       "overview": "Overview",
       "source": "Source",

@@ -1782,7 +1782,7 @@ const docTemplate = `{
         },
         "/v1/collector/manager/material/sources/{sourceID}/file": {
             "get": {
-                "description": "返回源素材文件本体：图像走缩略图/原图实时代理；音频在采集时已下载入 MinIO，直接返回存储的对象（#63）。Content-Type 与素材类型一致。",
+                "description": "返回源素材文件本体：图像走缩略图/原图实时代理（无本地文件时按需抓取并归档进 MinIO，失败回退代理，#114）；音频/视频在采集时已下载入 MinIO，直接返回存储的对象（#63/#74）。支持单段 HTTP Range（bytes=start-end / start- / -suffix）：命中返回 206 与 Content-Range，非法或不可满足的范围回退整文件 200。",
                 "produces": [
                     "application/octet-stream"
                 ],
@@ -1797,11 +1797,23 @@ const docTemplate = `{
                         "name": "sourceID",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "单段字节范围，如 bytes=0-1023",
+                        "name": "Range",
+                        "in": "header"
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "文件本体（Content-Type 按素材类型）",
+                        "description": "整文件（Content-Type 按素材类型）",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "206": {
+                        "description": "Range 片段（Content-Range 指明范围）",
                         "schema": {
                             "type": "string"
                         }
@@ -1820,6 +1832,66 @@ const docTemplate = `{
                     },
                     "429": {
                         "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/sources/{sourceID}/files/{path}": {
+            "get": {
+                "description": "按包内相对路径直出 3D 源素材 zip 的条目（gltf 主文件、贴图、.bin），供 model-viewer 加载：src 指向根路径（/files/，服务端解析包内主 gltf），gltf 内相对路径引用的贴图/.bin 由同端点按相对路径解析。仅对 media_type=model 且 storage_key 为 .zip 的源素材开放（其余 404）；路径规范化拒绝 ` + "`" + `..` + "`" + ` 与绝对路径（400）；包内条目缺失 404，zip 缺失 404、损坏 5xx（前端据此回退来源缩略图）。",
+                "produces": [
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "获取 3D 源素材 zip 包内条目",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "源素材 ID",
+                        "name": "sourceID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "包内相对路径（根路径 / 解析主 gltf）",
+                        "name": "path",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "条目内容（Content-Type 按扩展名）",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "路径含 .. 或绝对路径等非法形态",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "源素材不存在 / 非 3D zip 源 / 条目或 zip 缺失",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "500": {
+                        "description": "zip 损坏或对象存储故障",
                         "schema": {
                             "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
                         }
@@ -3139,6 +3211,14 @@ const docTemplate = `{
         "github_com_jzechen_toresa_pkg_manager_dto.SourceMaterialRsp": {
             "type": "object",
             "properties": {
+                "archiveError": {
+                    "description": "最近一次按需归档失败原因（#114）",
+                    "type": "string"
+                },
+                "archivedAt": {
+                    "description": "图片源按需归档完成时间（#114），未归档为 nil",
+                    "type": "string"
+                },
                 "attribution": {
                     "type": "string",
                     "example": "Sunset over the bay by Jane Doe, CC0"
@@ -3206,6 +3286,11 @@ const docTemplate = `{
                         "pending_review"
                     ],
                     "example": "collected"
+                },
+                "thumbnailURL": {
+                    "description": "来源缩略图（外链；3D 源预览失败回退用，#114）",
+                    "type": "string",
+                    "example": "https://example.org/thumbs/sunset.jpg"
                 },
                 "title": {
                     "type": "string",
