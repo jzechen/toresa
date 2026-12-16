@@ -134,9 +134,14 @@ type SourceMaterial struct {
 	RefineError       string    `bson:"refine_error"`            // 最近一次改造失败的错误，成功后清空
 	ArchivedAt        time.Time `bson:"archived_at,omitempty"`   // 图片源按需归档完成时间（#114）；未归档为零值
 	ArchiveError      string    `bson:"archive_error,omitempty"` // 最近一次按需归档失败原因（#114）；成功后清空
-	Status            string    `bson:"status"`
-	CollectedAt       time.Time `bson:"collected_at"`
-	UpdatedAt         time.Time `bson:"updated_at"`
+	// ArchiveExt 归档对象扩展名（#114）：首次派生（URL 扩展名白名单 → 响应
+	// Content-Type 回退）后即持久化，重试复用同一扩展名复写同一对象——派生
+	// 依赖响应 Content-Type，不持久化则重试时类型变化会换对象 key 留孤儿
+	// （CODING_STANDARDS 规则 5）
+	ArchiveExt  string    `bson:"archive_ext,omitempty"`
+	Status      string    `bson:"status"`
+	CollectedAt time.Time `bson:"collected_at"`
+	UpdatedAt   time.Time `bson:"updated_at"`
 }
 
 // RefineTask 改造任务：对一批源素材执行 Caption → 再生成 的配置与进度。

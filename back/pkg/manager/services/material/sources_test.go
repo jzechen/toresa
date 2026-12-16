@@ -16,6 +16,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -306,6 +307,80 @@ func getSourceDoc(t *testing.T, mgo mdb.Interface, id string) mdb.SourceMaterial
 	var sm mdb.SourceMaterial
 	require.NoError(t, coll.FindOne(context.Background(), bson.D{{Key: "_id", Value: id}}).Decode(&sm))
 	return sm
+}
+
+// resetArchiveState 把源素材置回「未归档」（storage_key 清空，archive_ext 保留）：
+// 模拟归档对象已写入对象存储、归档状态未落库的中间态——下次预览会重试归档。
+func resetArchiveState(t *testing.T, mgo mdb.Interface, id string) {
+	t.Helper()
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	_, err = coll.UpdateOne(context.Background(), bson.D{{Key: "_id", Value: id}}, bson.D{
+		{Key: "$set", Value: bson.D{{Key: "storage_key", Value: ""}, {Key: "archive_error", Value: ""}}},
+	})
+	require.NoError(t, err)
+}
+
+// TestSourceImageArchiveRetryKeepsKey 归档 key 稳定性（#114，CODING_STANDARDS
+// 规则 5）：URL 无可信扩展名时归档扩展名回退响应 Content-Type 派生，首次派生
+// 结果持久化进 archive_ext——中间态下重试（源站响应类型变化）复用持久化扩展名
+// 复写同一对象，不换 key 留孤儿。
+func TestSourceImageArchiveRetryKeepsKey(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	store, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	ctx := context.Background()
+	require.NoError(t, store.EnsureBucket(ctx))
+
+	// URL 不带扩展名：归档扩展名只能由响应 Content-Type 派生（重试时类型可变）
+	pngPayload := testPNG(t)
+	var mu sync.Mutex
+	serveJPEG := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		jpeg := serveJPEG
+		mu.Unlock()
+		if jpeg {
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write([]byte("second-attempt-bytes"))
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngPayload)
+	}))
+	t.Cleanup(upstream.Close)
+	insertUnarchivedImageSource(t, mgo, "retry-key", upstream.URL+"/original", "")
+
+	// 首次预览归档：key 按响应类型派生为 .png，扩展名随之持久化
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/sources/retry-key/file", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	sm := getSourceDoc(t, mgo, "retry-key")
+	require.Equal(t, "sources/retry-key.png", sm.StorageKey)
+	require.Equal(t, "png", sm.ArchiveExt, "首次派生的归档扩展名应持久化进 archive_ext")
+
+	// 中间态重试：置回未归档（archive_ext 保留），源站响应类型变化
+	resetArchiveState(t, mgo, "retry-key")
+	mu.Lock()
+	serveJPEG = true
+	mu.Unlock()
+	req = httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/sources/retry-key/file", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	sm = getSourceDoc(t, mgo, "retry-key")
+	require.Equal(t, "sources/retry-key.png", sm.StorageKey, "重试不得换 key")
+	require.Equal(t, "image/jpeg", sm.FileType, "file_type 随最新响应更新")
+	require.Equal(t, "png", sm.ArchiveExt)
+	stored, err := store.Get(ctx, "sources/retry-key.png")
+	require.NoError(t, err)
+	require.Equal(t, []byte("second-attempt-bytes"), stored, "重试应复写同一对象")
+	_, err = store.Get(ctx, "sources/retry-key.jpg")
+	require.True(t, storage.IsNoSuchKey(err), "重试不得留下换名孤儿对象")
 }
 
 // TestSourceImageOnDemandArchive 图片源首次预览按需抓取并归档（#114，spec §3.1）：
