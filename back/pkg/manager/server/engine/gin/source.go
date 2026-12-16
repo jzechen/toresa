@@ -76,7 +76,7 @@ func (g *Engine) getSourceFile(ctx *gin.Context) {
 		ctx.Error(err)
 		return
 	}
-	writeFileResponse(ctx, rsp.ContentType, rsp.Data, rsp.TotalSize, rsp.Start, rsp.Partial)
+	writeFileResponse(ctx, newSourceFilePayload(rsp))
 }
 
 // getSourceZipEntry 直出 3D 源素材 zip 包内条目（model-viewer 加载 gltf/贴图）。
