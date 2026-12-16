@@ -278,17 +278,42 @@ func intersectStrings(a, b []string) []string {
 	return out
 }
 
-// GetAssetFile 读取素材文件本体（审核页预览）。
-// 仅待审与已上架素材可见；淘汰素材保留记录但不通过文件端点访问。
+// GetAssetFile 读取素材文件本体（详情页/审核页预览，支持 Range）。
+// 待审、已上架与已淘汰素材均可预览（票 #113：谱系页要展示已淘汰变体，
+// ADR-0013「预览不再以已上架为前置条件」）；下载端点维持仅已上架门槛。
 func (h *Handler) GetAssetFile(ctx context.Context, req *dto.GetAssetFileReq) (*dto.AssetFileRsp, error) {
 	asset, err := h.getAsset(ctx, req.AssetID)
 	if err != nil {
 		return nil, err
 	}
-	if asset.Status != mdb.AssetPendingReview && asset.Status != mdb.AssetPublished {
+	if asset.Status != mdb.AssetPendingReview && asset.Status != mdb.AssetPublished && asset.Status != mdb.AssetRejected {
 		return nil, errcode.NotFound
 	}
 	return h.readAssetFile(ctx, asset, req.Range)
+}
+
+// GetAssetSnapshot 读取 3D 变体快照（#75 生成工作流顺带产出的预览帧）。
+// 票 #113 起快照对外开放：3D 变体经 model-viewer 交互加载，加载失败时以此
+// 回退。未产快照（snapshot_key 为空）、素材不存在或快照对象缺失均按 404。
+func (h *Handler) GetAssetSnapshot(ctx context.Context, req *dto.AssetURIReq) (*dto.AssetFileRsp, error) {
+	asset, err := h.getAsset(ctx, req.AssetID)
+	if err != nil {
+		return nil, err
+	}
+	if asset.SnapshotKey == "" {
+		return nil, errcode.NotFound // 非 3D 变体或工作流未产出快照
+	}
+	if h.store == nil {
+		return nil, errcode.ServerErr
+	}
+	data, err := h.store.Get(ctx, asset.SnapshotKey)
+	if err != nil {
+		if storage.IsNoSuchKey(err) {
+			return nil, errcode.NotFound // 快照对象缺失按 404 处理，而非服务器错误
+		}
+		return nil, fmt.Errorf("get object %s failed with %w", asset.SnapshotKey, err)
+	}
+	return &dto.AssetFileRsp{Data: data, ContentType: fileContentType(asset.SnapshotKey), TotalSize: int64(len(data))}, nil
 }
 
 // DownloadAsset 下载已上架素材：返回文件本体与源素材的许可证/署名元数据

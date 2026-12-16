@@ -1,10 +1,13 @@
 /**
- * 源素材全过程详情页（票 #34、#53，spec §7.4）：
- * 素材库列表点开源素材进入，单请求 GET /material/trace/:sourceID 渲染全过程：
- * 源素材信息 → 采集任务 → 各改造任务（含失败与重试）→ 全部变体（含被拒）
- * → 终审裁决状态。被拒变体保留记录但不可通过文件端点访问。
- * 变体区数据来自变体列表端点 GET /material/sources/:sourceID/variants（票 #53），
- * 按改造批次（taskID）分组，便于比较一次改造批的多个再生成结果。
+ * 素材详情/谱系页（票 #113，spec material-lineage §3.2 / ADR-0013 §6）：
+ * 素材库行点开源素材进入，数据源 GET /material/trace/:sourceID（变体列表端点
+ * 并行拉取）。顶部阶段时间线：采集 → 特征描述 → 改造 → 初筛 → 终审 → 上架，
+ * 各阶段状态与数量由 trace 数据推导；页签「概览 / 源素材 / 特征描述 / 改造产物 /
+ * 流程日志」。变体全模态预览（图片/音频/视频/3D，3D 失败回退快照），已淘汰
+ * 变体可见并明确标注——仍不进浏览网格与终审队列（由各自端点的状态过滤保证）。
+ * 「源素材」页签的预览为 #114 的 SourceMediaPreview（音视频源文件端点直出、
+ * 3D 走 zip 条目端点加载 gltf，失败回退缩略图）。
+ * 流程日志页签为 #116 占位；改造尝试选择器为 #115 范围，本票不做。
  */
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -13,15 +16,19 @@ import {
   AssetRsp,
   MaterialTraceRsp,
   assetFileURL,
+  assetSnapshotURL,
   getMaterialTrace,
   getSourceMaterial,
   listVariants,
   sourceThumbnailURL,
 } from '../../api/library'
+import { resolveAPIURL } from '../../api/client'
+import { MediaPreview } from '@/components/library/MediaPreview'
 import { SourceMediaPreview } from '@/components/media/SourceMediaPreview'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 
 /** 各状态 → 语言包键（status.* 组）；未知状态原样展示后端枚举 */
 const SOURCE_STATUS_KEYS: Record<string, string> = {
@@ -50,6 +57,10 @@ const ASSET_STATUS_KEYS: Record<string, string> = {
   rejected: 'status.asset.rejected',
 }
 
+/** 页签（票 #113）：流程日志为 #116 占位 */
+const TRACE_TABS = ['overview', 'source', 'caption', 'variants', 'log'] as const
+type TraceTab = (typeof TRACE_TABS)[number]
+
 function fmtTime(iso: string): string {
   const t = Date.parse(iso)
   return Number.isNaN(t) ? '-' : new Date(t).toLocaleString()
@@ -74,6 +85,9 @@ export default function SourceTracePage() {
   const [variants, setVariants] = useState<AssetRsp[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [activeTab, setActiveTab] = useState<TraceTab>('overview')
+  /** 弹窗预览中的变体（全模态，含已淘汰） */
+  const [preview, setPreview] = useState<AssetRsp | null>(null)
 
   const load = useCallback(async () => {
     if (!sourceID) return
@@ -152,7 +166,13 @@ export default function SourceTracePage() {
           </CardContent>
         </Card>
       )}
-      {trace && <TraceView trace={trace} variants={variants} />}
+      {trace && (
+        <>
+          <StageTimeline trace={trace} />
+          <TabRow active={activeTab} onChange={setActiveTab} />
+          <TabContent trace={trace} variants={variants} tab={activeTab} onPreview={setPreview} />
+        </>
+      )}
       {!trace && fallback && (
         <>
           <SourceCard trace={fallback} />
@@ -167,32 +187,187 @@ export default function SourceTracePage() {
           </Card>
         </>
       )}
+
+      {/* 变体全模态预览弹窗（票 #113）：radix Dialog，Esc/遮罩关闭 */}
+      <Dialog open={preview != null} onOpenChange={(o) => { if (!o) setPreview(null) }}>
+        <DialogContent aria-describedby={undefined}>
+          {preview && <VariantDetail asset={preview} />}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
 
-function TraceView({ trace, variants }: { trace: MaterialTraceRsp; variants: AssetRsp[] }) {
+/* ---------------------------------------------------------------- */
+/* 阶段时间线（票 #113：状态与数量由 trace 数据推导）                  */
+/* ---------------------------------------------------------------- */
+
+type StageState = 'done' | 'running' | 'failed' | 'pending' | 'missing'
+
+/** 阶段圆点配色：完成绿、进行中琥珀呼吸、失败红、未开始/缺失灰 */
+const STAGE_DOT_CLS: Record<StageState, string> = {
+  done: 'bg-emerald-500',
+  running: 'bg-amber-500 animate-pulse',
+  failed: 'bg-destructive',
+  pending: 'bg-muted-foreground/30',
+  missing: 'bg-muted-foreground/20',
+}
+
+interface Stage {
+  key: 'collect' | 'caption' | 'refine' | 'screen' | 'review' | 'published'
+  state: StageState
+  /** 阶段数量：采集入库数 / 特征描述 1 / 变体数 / 初筛淘汰数 / 已裁决数 / 上架数 */
+  count: number
+}
+
+/** 由聚合数据推导各阶段状态（纯函数：初筛在变体入库前完成，终审只看变体状态分布） */
+function deriveStages(trace: MaterialTraceRsp): Stage[] {
+  const { source, collect, refinements, assets } = trace
+  const published = assets.filter((a) => a.status === 'published').length
+  const rejected = assets.filter((a) => a.status === 'rejected').length
+  const pendingReview = assets.filter((a) => a.status === 'pending_review').length
+  const screenedOut = assets.filter((a) => !!a.rejectReason).length
+  // refinements 按创建时间升序（trace 端点约定），最近一次代表当前改造状态
+  const latest = refinements.length > 0 ? refinements[refinements.length - 1] : null
+
+  const collectState: StageState = !collect
+    ? 'missing'
+    : collect.status === 'succeeded'
+      ? 'done'
+      : collect.status === 'failed'
+        ? 'failed'
+        : 'running'
+
+  const captionState: StageState = source.caption
+    ? 'done'
+    : source.status === 'refining' || latest?.status === 'running'
+      ? 'running'
+      : 'pending'
+
+  const refineState: StageState = !latest
+    ? 'pending'
+    : latest.status === 'succeeded'
+      ? 'done'
+      : latest.status === 'failed'
+        ? 'failed'
+        : 'running'
+
+  // 初筛在入库前完成：有变体即已筛（数量=初筛淘汰数）
+  const screenState: StageState = assets.length > 0 ? 'done' : 'pending'
+
+  const reviewState: StageState =
+    published + rejected === 0 ? 'pending' : pendingReview === 0 ? 'done' : 'running'
+
+  const publishedState: StageState = published > 0 ? 'done' : 'pending'
+
+  return [
+    { key: 'collect', state: collectState, count: collect?.savedCount ?? 0 },
+    { key: 'caption', state: captionState, count: source.caption ? 1 : 0 },
+    { key: 'refine', state: refineState, count: assets.length },
+    { key: 'screen', state: screenState, count: screenedOut },
+    { key: 'review', state: reviewState, count: published + rejected },
+    { key: 'published', state: publishedState, count: published },
+  ]
+}
+
+function StageTimeline({ trace }: { trace: MaterialTraceRsp }) {
+  const { t } = useTranslation()
+  const stages = deriveStages(trace)
+  return (
+    <Card className="mb-4" data-testid="trace-timeline">
+      <CardContent className="flex flex-wrap items-center gap-x-1 gap-y-2">
+        {stages.map((stage, i) => (
+          <div key={stage.key} className="flex items-center">
+            {i > 0 && (
+              <span aria-hidden className="mx-1.5 text-muted-foreground/50">
+                →
+              </span>
+            )}
+            <span
+              className="flex items-center gap-1.5"
+              title={t(`trace.stageState.${stage.state}`)}
+              data-testid={`trace-stage-${stage.key}`}
+              data-state={stage.state}
+            >
+              <span className={`inline-block size-2 shrink-0 rounded-full ${STAGE_DOT_CLS[stage.state]}`} />
+              <span className="text-sm whitespace-nowrap">{t(`trace.stage.${stage.key}`)}</span>
+              {stage.count > 0 && <span className="text-xs text-muted-foreground">{stage.count}</span>}
+            </span>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  )
+}
+
+/* ---------------------------------------------------------------- */
+/* 页签                                                              */
+/* ---------------------------------------------------------------- */
+
+function TabRow({ active, onChange }: { active: TraceTab; onChange: (tab: TraceTab) => void }) {
+  const { t } = useTranslation()
+  return (
+    <div className="mb-3 flex flex-wrap gap-1 border-b" role="tablist">
+      {TRACE_TABS.map((tab) => (
+        <button
+          key={tab}
+          type="button"
+          role="tab"
+          aria-selected={tab === active}
+          data-testid={`trace-tab-${tab}`}
+          onClick={() => onChange(tab)}
+          className={`-mb-px cursor-pointer rounded-t-md border-b-2 px-3 py-2 text-sm transition-colors ${
+            tab === active
+              ? 'border-primary font-medium text-foreground'
+              : 'border-transparent text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          {t(`trace.tab.${tab}`)}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function TabContent({
+  trace,
+  variants,
+  tab,
+  onPreview,
+}: {
+  trace: MaterialTraceRsp
+  variants: AssetRsp[]
+  tab: TraceTab
+  onPreview: (asset: AssetRsp) => void
+}) {
   const { t } = useTranslation()
   const { collect, refinements } = trace
-  return (
-    <>
-      <SourceCard trace={trace} />
-      {/* 源素材全模态预览（#114）：独立区块，素材详情页签化后可整体迁入「源素材」页签 */}
-      <Card className="mb-4" data-testid="trace-source-preview">
-        <CardContent>
-          <h3 className="mb-2 text-base font-semibold">{t('trace.sourcePreview')}</h3>
-          <SourceMediaPreview source={trace.source} />
-        </CardContent>
-      </Card>
-      <CollectCard trace={trace} />
-      <RefinementsCard refinements={refinements} />
-      <VariantsCard batches={groupByBatch(variants)} refinements={refinements} />
-      <p className="mt-3 text-xs text-muted-foreground">
-        {t('trace.summary', { refinements: refinements.length, variants: variants.length })}
-        {collect ? t('trace.summaryCollect', { id: collect.taskID }) : ''}
-      </p>
-    </>
-  )
+  switch (tab) {
+    case 'source':
+      return <SourceMediaCard trace={trace} />
+    case 'caption':
+      return <CaptionCard trace={trace} />
+    case 'variants':
+      return <VariantsCard batches={groupByBatch(variants)} refinements={refinements} onPreview={onPreview} />
+    case 'log':
+      return (
+        <Card className="mb-4" data-testid="trace-log">
+          <CardContent className="py-8 text-center text-sm text-muted-foreground">{t('trace.logPending')}</CardContent>
+        </Card>
+      )
+    default:
+      return (
+        <>
+          <SourceCard trace={trace} />
+          <CollectCard trace={trace} />
+          <RefinementsCard refinements={refinements} />
+          <p className="mt-3 text-xs text-muted-foreground">
+            {t('trace.summary', { refinements: refinements.length, variants: variants.length })}
+            {collect ? t('trace.summaryCollect', { id: collect.taskID }) : ''}
+          </p>
+        </>
+      )
+  }
 }
 
 /** 一次改造批产出的全部变体：同一改造任务（taskID）下的变体为一组 */
@@ -216,6 +391,10 @@ function groupByBatch(assets: AssetRsp[]): VariantBatch[] {
   }
   return batches
 }
+
+/* ---------------------------------------------------------------- */
+/* 概览页签                                                          */
+/* ---------------------------------------------------------------- */
 
 /** 源素材信息：缩略图、署名义务（license/attribution）、Caption 与状态 */
 function SourceCard({ trace }: { trace: MaterialTraceRsp }) {
@@ -381,14 +560,95 @@ function RefinementsCard({ refinements }: { refinements: MaterialTraceRsp['refin
   )
 }
 
-/** 全部变体（含被拒，来自变体列表端点，票 #53）：按改造批次分组展示，
+/* ---------------------------------------------------------------- */
+/* 源素材页签：全模态播放器                                           */
+/* ---------------------------------------------------------------- */
+
+/** 源素材页签（票 #113 页签骨架 + #114 全模态预览）：预览由 SourceMediaPreview
+ * 提供——image/audio/video 走源文件端点直出（Range 可拖动），3D 源素材经
+ * zip 条目端点加载 gltf，zip 缺失/损坏时回退来源缩略图；归档失败在预览下方
+ * 提示「仅外链」。卡片保留署名义务与来源链接 */
+function SourceMediaCard({ trace }: { trace: MaterialTraceRsp }) {
+  const { t } = useTranslation()
+  const s = trace.source
+  return (
+    <Card className="mb-4" data-testid="trace-source-media">
+      <CardContent className="flex flex-col gap-3">
+        <div className="flex items-center gap-2">
+          <h3 className="text-base font-semibold">{s.title || t('common.untitled')}</h3>
+          <Badge variant="outline">{s.mediaType}</Badge>
+        </div>
+        <SourceMediaPreview source={s} />
+        <dl className="grid grid-cols-[72px_1fr] gap-x-3 gap-y-1 text-[13px]">
+          <KV label={t('common.license')}>
+            {s.license}
+            {s.licenseVersion ? ` ${s.licenseVersion}` : ''}
+          </KV>
+          <KV label={t('common.attribution')}>{s.attribution || '—'}</KV>
+          <KV label={t('common.source')}>
+            <a
+              href={s.foreignLandingURL || s.sourceURL}
+              target="_blank"
+              rel="noreferrer"
+              className="break-all text-primary hover:underline"
+            >
+              {s.foreignLandingURL || s.sourceURL}
+            </a>
+          </KV>
+        </dl>
+      </CardContent>
+    </Card>
+  )
+}
+
+/* ---------------------------------------------------------------- */
+/* 特征描述页签                                                      */
+/* ---------------------------------------------------------------- */
+
+/** 特征描述（Caption，ADR-0003）：语音源为转写文本；改造进行中尚未生成时占位 */
+function CaptionCard({ trace }: { trace: MaterialTraceRsp }) {
+  const { t } = useTranslation()
+  const s = trace.source
+  const profiles = [...new Set(trace.refinements.map((r) => r.captionProfile).filter(Boolean))]
+  return (
+    <Card className="mb-4" data-testid="trace-caption">
+      <CardContent className="flex flex-col gap-3">
+        <h3 className="text-base font-semibold">{t('trace.tab.caption')}</h3>
+        {s.caption ? (
+          <p className="text-sm break-words whitespace-pre-wrap">{s.caption}</p>
+        ) : (
+          <p className="text-sm text-muted-foreground">{t('trace.captionPending')}</p>
+        )}
+        {profiles.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span>{t('trace.captionProfiles')}</span>
+            {profiles.map((p) => (
+              <Badge key={p} variant="secondary">
+                {p}
+              </Badge>
+            ))}
+          </div>
+        )}
+        {s.refineError && <p className="text-sm text-destructive">{t('trace.refineError', { msg: s.refineError })}</p>}
+      </CardContent>
+    </Card>
+  )
+}
+
+/* ---------------------------------------------------------------- */
+/* 改造产物页签：变体卡片 + 全模态预览弹窗                            */
+/* ---------------------------------------------------------------- */
+
+/** 全部变体（含被拒，票 #113 起可见可预览）：按改造批次分组展示，
  * 每批标注该次改造的生成配置，便于比较同一批的多个再生成结果 */
 function VariantsCard({
   batches,
   refinements,
+  onPreview,
 }: {
   batches: VariantBatch[]
   refinements: MaterialTraceRsp['refinements']
+  onPreview: (asset: AssetRsp) => void
 }) {
   const { t } = useTranslation()
   const total = batches.reduce((n, b) => n + b.assets.length, 0)
@@ -419,7 +679,7 @@ function VariantsCard({
               </div>
               <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
                 {batch.assets.map((a) => (
-                  <AssetCard key={a.assetID} asset={a} />
+                  <AssetCard key={a.assetID} asset={a} onPreview={onPreview} />
                 ))}
               </div>
             </div>
@@ -430,37 +690,31 @@ function VariantsCard({
   )
 }
 
-function AssetCard({ asset }: { asset: AssetRsp }) {
+/** 变体文件/快照的可直连地址：优先后端下发的 URL（路由层补全），兜底本端构造。
+ * 快照地址仅在 3D 变体加载失败时被请求（非 3D 传了也不会被请求） */
+function variantFileURL(asset: AssetRsp): string {
+  return resolveAPIURL(asset.fileURL || assetFileURL(asset.assetID))
+}
+
+function variantSnapshotURL(asset: AssetRsp): string {
+  return resolveAPIURL(asset.snapshotURL || assetSnapshotURL(asset.assetID))
+}
+
+/** 变体卡片：缩略图（按媒体类型）+ 状态/分数/参数/prompt；点击进全模态预览弹窗。
+ * 已淘汰变体同样展示（destructive 徽标 + 淘汰原因），不再隐藏 */
+function AssetCard({ asset, onPreview }: { asset: AssetRsp; onPreview: (asset: AssetRsp) => void }) {
   const { t } = useTranslation()
-  const statusKey = ASSET_STATUS_KEYS[asset.status]
-  const label = statusKey ? t(statusKey) : asset.status
-  const previewable = asset.status !== 'rejected'
   return (
-    <div
-      className="flex flex-col gap-1 rounded-md border p-2"
+    <button
+      type="button"
+      className="flex cursor-pointer flex-col gap-1 rounded-md border p-2 text-left transition-colors hover:border-primary"
       data-testid="trace-asset"
+      onClick={() => onPreview(asset)}
+      title={t('trace.previewHint')}
     >
-      {previewable ? (
-        <img
-          className="block h-[120px] w-full rounded bg-muted object-cover"
-          src={assetFileURL(asset.assetID)}
-          alt={t('trace.variantAlt', { no: asset.variantNo })}
-          loading="lazy"
-        />
-      ) : (
-        <div
-          className="flex h-[120px] w-full items-center justify-center rounded bg-muted text-xs text-muted-foreground"
-          title={t('trace.hiddenTitle')}
-        >
-          {t('trace.hidden')}
-        </div>
-      )}
+      <VariantThumb asset={asset} />
       <div className="flex items-center gap-2">
-        <Badge
-          variant={asset.status === 'published' ? 'default' : asset.status === 'rejected' ? 'destructive' : 'outline'}
-        >
-          {label}
-        </Badge>
+        <AssetStatusBadge status={asset.status} />
         <span className="text-xs text-muted-foreground">#{asset.variantNo}</span>
         {asset.score > 0 && (
           <span className="text-xs text-muted-foreground">{t('trace.score', { score: asset.score.toFixed(2) })}</span>
@@ -478,6 +732,123 @@ function AssetCard({ asset }: { asset: AssetRsp }) {
       <div className="truncate text-xs text-muted-foreground">
         {t('trace.taskTime', { id: asset.taskID, time: fmtTime(asset.createdAt) })}
       </div>
+    </button>
+  )
+}
+
+/** 卡片缩略图：image 直出；video 取首帧（静音不加载全片）；audio/未产快照的
+ * model 用占位块（完整播放器在弹窗内） */
+function VariantThumb({ asset }: { asset: AssetRsp }) {
+  const { t } = useTranslation()
+  const mediaType = asset.mediaType || 'image'
+  const thumbCls = 'block h-[120px] w-full rounded bg-muted object-cover'
+  if (mediaType === 'audio') {
+    return (
+      <div className="flex h-[120px] w-full items-center justify-center rounded bg-muted text-xs text-muted-foreground">
+        {t('trace.audioThumb')}
+      </div>
+    )
+  }
+  if (mediaType === 'video') {
+    return <video className={thumbCls} src={variantFileURL(asset)} muted preload="metadata" />
+  }
+  if (mediaType === 'model') {
+    return <ModelThumb asset={asset} />
+  }
+  return <ImageThumb asset={asset} thumbCls={thumbCls} />
+}
+
+/** 3D 卡片缩略图：快照优先，缺失/加载失败降级占位（交互式预览在弹窗内） */
+function ModelThumb({ asset }: { asset: AssetRsp }) {
+  const { t } = useTranslation()
+  const [failed, setFailed] = useState(false)
+  const snapshot = variantSnapshotURL(asset)
+  if (snapshot && !failed) {
+    return (
+      <img
+        className="block h-[120px] w-full rounded bg-muted object-cover"
+        src={snapshot}
+        alt={t('trace.variantAlt', { no: asset.variantNo })}
+        loading="lazy"
+        onError={() => setFailed(true)}
+      />
+    )
+  }
+  return (
+    <div className="flex h-[120px] w-full items-center justify-center rounded bg-muted text-xs text-muted-foreground">
+      {t('trace.modelThumb')}
     </div>
+  )
+}
+
+/** 图片卡片缩略图：对象缺失/加载失败时降级占位，不留破图 */
+function ImageThumb({ asset, thumbCls }: { asset: AssetRsp; thumbCls: string }) {
+  const { t } = useTranslation()
+  const [failed, setFailed] = useState(false)
+  if (failed) {
+    return (
+      <div className="flex h-[120px] w-full items-center justify-center rounded bg-muted text-xs text-muted-foreground">
+        {t('preview.unavailable')}
+      </div>
+    )
+  }
+  return (
+    <img
+      className={thumbCls}
+      src={variantFileURL(asset)}
+      alt={t('trace.variantAlt', { no: asset.variantNo })}
+      loading="lazy"
+      onError={() => setFailed(true)}
+    />
+  )
+}
+
+/** 变体状态徽标：published 默认、rejected 红淘汰、pending_review 描边 */
+function AssetStatusBadge({ status }: { status: string }) {
+  const { t } = useTranslation()
+  const key = ASSET_STATUS_KEYS[status]
+  return (
+    <Badge variant={status === 'published' ? 'default' : status === 'rejected' ? 'destructive' : 'outline'}>
+      {key ? t(key) : status}
+    </Badge>
+  )
+}
+
+/** 变体详情弹窗：全模态播放器（3D 可旋转，失败回退快照）+ 生成参数与初筛结果 */
+function VariantDetail({ asset }: { asset: AssetRsp }) {
+  const { t } = useTranslation()
+  return (
+    <CardContent className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <DialogTitle className="text-sm">{t('trace.variantNo', { no: asset.variantNo })}</DialogTitle>
+        <AssetStatusBadge status={asset.status} />
+        <Badge variant="outline">{asset.mediaType || 'image'}</Badge>
+      </div>
+      <MediaPreview
+        mediaType={asset.mediaType || 'image'}
+        fileURL={variantFileURL(asset)}
+        snapshotURL={variantSnapshotURL(asset)}
+        alt={t('trace.variantAlt', { no: asset.variantNo })}
+      />
+      {asset.rejectReason && (
+        <p className="text-sm text-destructive">{t('trace.rejectReason', { reason: asset.rejectReason })}</p>
+      )}
+      <dl className="text-sm">
+        {asset.prompt && (
+          <>
+            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('published.promptLabel')}</dt>
+            <dd className="m-0">{asset.prompt}</dd>
+          </>
+        )}
+        <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('common.genParams')}</dt>
+        <dd className="m-0 flex flex-wrap gap-1">
+          <Badge variant="secondary">{asset.profile}</Badge> <Badge variant="secondary">{asset.model}</Badge>{' '}
+          <Badge variant="secondary">seed {asset.seed}</Badge>
+          {asset.score > 0 && <Badge variant="secondary">★ {asset.score.toFixed(1)}</Badge>}
+        </dd>
+        <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('published.publishedAt')}</dt>
+        <dd className="m-0">{t('trace.taskTime', { id: asset.taskID, time: fmtTime(asset.createdAt) })}</dd>
+      </dl>
+    </CardContent>
   )
 }

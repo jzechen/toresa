@@ -77,6 +77,32 @@ func (g *Engine) getAssetFile(ctx *gin.Context) {
 	writeFileResponse(ctx, rsp.ContentType, rsp.Data, rsp.TotalSize, rsp.Start, rsp.Partial)
 }
 
+// getAssetSnapshot 返回 3D 变体快照（model-viewer 加载失败时的回退预览帧）。
+//
+//	@Summary		获取 3D 变体快照
+//	@Description	返回 3D 变体生成时顺带产出的快照预览帧（PNG）。未产快照（非 3D 变体或工作流未输出）、素材不存在或快照对象缺失均返回 404。
+//	@Tags			material
+//	@Produce		png
+//	@Param			assetID	path		string	true	"素材 ID"
+//	@Success		200		{string}	binary	"快照 PNG（image/png）"
+//	@Failure		400		{object}	response.Envelope	"参数校验失败"
+//	@Failure		404		{object}	response.Envelope	"素材不存在 / 未产快照 / 快照对象缺失"
+//	@Failure		429		{object}	response.Envelope	"触发限流"
+//	@Router			/v1/collector/manager/material/assets/{assetID}/snapshot [get]
+func (g *Engine) getAssetSnapshot(ctx *gin.Context) {
+	req := dto.AssetURIReq{}
+	err := ctx.ShouldBindUri(&req)
+	response.CheckError(ctx, http.StatusBadRequest, "material/getAssetSnapshot", "validate", err)
+
+	klog.V(4).InfoS("material/getAssetSnapshot", "req", req)
+	rsp, err := g.services.GetAssetSnapshot(ctx.Request.Context(), &req)
+	if err != nil {
+		ctx.Error(err)
+		return
+	}
+	writeFileResponse(ctx, rsp.ContentType, rsp.Data, rsp.TotalSize, rsp.Start, rsp.Partial)
+}
+
 // downloadAsset 下载已上架素材：文件本体 + 许可证/署名元数据写入响应头。
 //
 //	@Summary		下载已上架素材
@@ -143,7 +169,18 @@ func (g *Engine) browseAssets(ctx *gin.Context) {
 		for i := range rsp.Assets {
 			rsp.Assets[i].DownloadURL = "/v1/collector/manager/material/assets/" + rsp.Assets[i].AssetID + "/download"
 			rsp.Assets[i].FileURL = "/v1/collector/manager/material/assets/" + rsp.Assets[i].AssetID + "/file"
+			rsp.Assets[i].SnapshotURL = "/v1/collector/manager/material/assets/" + rsp.Assets[i].AssetID + "/snapshot"
 		}
 	}
 	response.JsonResponse(ctx, "material/browseAssets", rsp, err)
+}
+
+// fillAssetURLs 变体的文件与 3D 快照地址由路由层补全（票 #113），保持服务层
+// 与 URL 布局解耦（先例：browseAssets 的 fileURL/downloadURL、sources 列表的
+// thumbnailURL）。trace 与 variants 端点共用。
+func fillAssetURLs(assets []dto.AssetRsp) {
+	for i := range assets {
+		assets[i].FileURL = "/v1/collector/manager/material/assets/" + assets[i].AssetID + "/file"
+		assets[i].SnapshotURL = "/v1/collector/manager/material/assets/" + assets[i].AssetID + "/snapshot"
+	}
 }

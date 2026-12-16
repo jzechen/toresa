@@ -158,12 +158,15 @@ export interface SourceMaterialRsp {
   collectedAt: string
 }
 
-/** 变体详情：生成参数可追溯（ADR-0003），不含感知指纹字段 */
+/** 变体详情：生成参数可追溯（ADR-0003），不含感知指纹字段。
+ * fileURL/snapshotURL 由路由层补全（票 #113）：文件与 3D 快照端点地址，
+ * 供全模态预览直引；snapshotURL 仅 3D 变体有对应对象（其余 404，作回退用）。 */
 export interface AssetRsp {
   assetID: string
   sourceID: string
   taskID: string
   variantNo: number
+  mediaType?: string
   status: 'pending_review' | 'published' | 'rejected'
   storageKey: string
   profile: string
@@ -172,6 +175,8 @@ export interface AssetRsp {
   seed: number
   score: number
   rejectReason?: string
+  fileURL?: string
+  snapshotURL?: string
   createdAt: string
 }
 
@@ -200,9 +205,16 @@ export function listVariants(sourceID: string): Promise<ListVariantsRsp> {
   return getJSON<ListVariantsRsp>(`${MATERIAL_BASE}/sources/${encodeURIComponent(sourceID)}/variants`)
 }
 
-/** 变体文件地址（同源代理端点，<img> 直引；被拒变体不可访问该端点） */
+/** 变体文件地址（同源代理端点，<img>/<audio>/<video> 直引；票 #113 起已淘汰
+ * 变体也开放预览，仅下载端点维持上架门槛） */
 export function assetFileURL(assetID: string): string {
   return `${MATERIAL_BASE}/assets/${encodeURIComponent(assetID)}/file`
+}
+
+/** 3D 变体快照地址（票 #113）：model-viewer 加载失败时的回退预览帧；
+ * 未产快照的变体该端点 404，调用方自行降级 */
+export function assetSnapshotURL(assetID: string): string {
+  return `${MATERIAL_BASE}/assets/${encodeURIComponent(assetID)}/snapshot`
 }
 
 /* ---- 自有素材上传（#79，TTS 源语音唯一入口）---- */

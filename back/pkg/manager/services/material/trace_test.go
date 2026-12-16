@@ -111,6 +111,10 @@ func TestMaterialTraceFullPipeline(t *testing.T) {
 		require.Equal(t, float64(i+1), asset["variantNo"])
 		require.Equal(t, taskID, asset["taskID"])
 		require.NotEmpty(t, asset["prompt"])
+		// 票 #113：变体带媒体类型与路由层补全的预览地址（原字段不破坏）
+		require.Equal(t, mdb.MediaTypeImage, asset["mediaType"], "image task variants carry their media type")
+		require.Equal(t, "/v1/collector/manager/material/assets/"+assetIDs[i]+"/file", asset["fileURL"])
+		require.Equal(t, "/v1/collector/manager/material/assets/"+assetIDs[i]+"/snapshot", asset["snapshotURL"])
 		statuses[asset["status"].(string)]++
 	}
 	require.Equal(t, 1, statuses[mdb.AssetPublished], "exactly one published variant")

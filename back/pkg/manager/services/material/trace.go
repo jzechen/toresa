@@ -120,12 +120,14 @@ func (h *Handler) traceAssets(ctx context.Context, sourceID string) ([]dto.Asset
 }
 
 // assetToRsp 素材 → 变体详情 DTO（生成参数可追溯 ADR-0003；不含 phash）。
+// MediaType 供前端选播放器（票 #113 全模态预览）；fileURL/snapshotURL 由路由层补全。
 func assetToRsp(a *mdb.Asset) dto.AssetRsp {
 	return dto.AssetRsp{
 		AssetID:      a.Id_,
 		SourceID:     a.SourceID,
 		TaskID:       a.TaskID,
 		VariantNo:    a.VariantNo,
+		MediaType:    a.MediaType,
 		Status:       a.Status,
 		StorageKey:   a.StorageKey,
 		Profile:      a.Profile,

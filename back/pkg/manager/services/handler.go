@@ -141,6 +141,10 @@ func (h *Handler) GetAssetFile(ctx context.Context, req *dto.GetAssetFileReq) (*
 	return h.Material.GetAssetFile(ctx, req)
 }
 
+func (h *Handler) GetAssetSnapshot(ctx context.Context, req *dto.AssetURIReq) (*dto.AssetFileRsp, error) {
+	return h.Material.GetAssetSnapshot(ctx, req)
+}
+
 func (h *Handler) DownloadAsset(ctx context.Context, req *dto.AssetURIReq) (*dto.DownloadAssetRsp, error) {
 	return h.Material.DownloadAsset(ctx, req)
 }

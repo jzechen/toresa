@@ -279,12 +279,14 @@ type ListVariantsRsp struct {
 }
 
 // AssetRsp 变体详情：生成参数（profile、模型、prompt、seed）可追溯（ADR-0003），
-// 含初筛结果（美学分与淘汰原因）。
+// 含初筛结果（美学分与淘汰原因）。fileURL/snapshotURL 由路由层补全（票 #113），
+// 指向文件与 3D 快照端点，供全模态预览直引。
 type AssetRsp struct {
 	AssetID      string    `json:"assetID" example:"665f1a2b3c4d5e6f70819999"`
 	SourceID     string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
 	TaskID       string    `json:"taskID" example:"665f1a2b3c4d5e6f70819444"`
 	VariantNo    int32     `json:"variantNo" example:"1"`
+	MediaType    string    `json:"mediaType,omitempty" example:"image" enums:"image,audio,video,model"`
 	Status       string    `json:"status" example:"generated" enums:"generated,pending_review,published,rejected"`
 	StorageKey   string    `json:"storageKey" example:"assets/665f/variant-1.png"`
 	Profile      string    `json:"profile" example:"gen-default"`
@@ -293,6 +295,8 @@ type AssetRsp struct {
 	Seed         int64     `json:"seed" example:"42"`
 	Score        float64   `json:"score" example:"8.1"`
 	RejectReason string    `json:"rejectReason,omitempty"`
+	FileURL      string    `json:"fileURL,omitempty" example:"/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/file"`
+	SnapshotURL  string    `json:"snapshotURL,omitempty" example:"/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/snapshot"`
 	CreatedAt    time.Time `json:"createdAt"`
 }
 
@@ -359,6 +363,7 @@ type BrowseAssetsReq struct {
 
 // PublishedAssetRsp 已上架素材：含来自源素材的许可证与署名信息
 // （来源 URL、作者、license，履行署名义务，ADR-0001）。
+// SnapshotURL 由路由层补全（票 #113），3D 变体加载失败时回退快照。
 type PublishedAssetRsp struct {
 	AssetID     string    `json:"assetID"`
 	SourceID    string    `json:"sourceID"`
@@ -372,6 +377,7 @@ type PublishedAssetRsp struct {
 	Score       *float64  `json:"score,omitempty"`
 	DownloadURL string    `json:"downloadURL"`
 	FileURL     string    `json:"fileURL"`
+	SnapshotURL string    `json:"snapshotURL,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
 
 	// Caption 来自源素材（改造阶段生成，ADR-0003），详情页与署名信息一并展示
