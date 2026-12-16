@@ -235,6 +235,20 @@ type SourceFileRsp struct {
 	Partial     bool
 }
 
+// GetSourceZipEntryReq 取 3D 源素材 zip 包内条目（#114）。
+type GetSourceZipEntryReq struct {
+	SourceID string `uri:"sourceID" binding:"required,max=64"`
+	// Path 包内相对路径（gin 通配符原样传入，含前导 /；根路径由服务层解析
+	// 包内主 gltf 文件）。规范化拒绝 `..` 与绝对路径。
+	Path string `json:"-"`
+}
+
+// SourceZipEntryRsp 源素材 zip 包内条目内容（由 HTTP 层直接写响应体）。
+type SourceZipEntryRsp struct {
+	Data        []byte
+	ContentType string
+}
+
 // ListVariantsReq 查询某源素材产出的全部变体（含完整生成参数）。
 type ListVariantsReq struct {
 	SourceID string `uri:"sourceID" binding:"required,max=64"`

@@ -109,6 +109,10 @@ func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceM
 	return h.Material.GetSourceMaterialFile(ctx, req)
 }
 
+func (h *Handler) GetSourceZipEntry(ctx context.Context, req *dto.GetSourceZipEntryReq) (*dto.SourceZipEntryRsp, error) {
+	return h.Material.GetSourceZipEntry(ctx, req)
+}
+
 func (h *Handler) UploadAudioSource(ctx context.Context, req *dto.UploadAudioSourceReq) (*dto.UploadAudioSourceRsp, error) {
 	return h.Material.UploadAudioSource(ctx, req)
 }
