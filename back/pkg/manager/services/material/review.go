@@ -114,6 +114,15 @@ func (h *Handler) DecideAsset(ctx context.Context, req *dto.DecideAssetReq) (*dt
 		}
 		return nil, errcode.Conflict
 	}
+	// 流程事件（#117，spec §6 决议：写入 review.decision；审核人/理由随
+	// #120）：读回变体补全谱系锚点（source/task/attempt），读失败降级为仅
+	// asset_id 锚点——裁决已生效，日志是旁路，不回滚
+	var asset mdb.Asset
+	if err := h.asset.FindOne(ctx, bson.D{{Key: "_id", Value: req.AssetID}}).Decode(&asset); err == nil {
+		h.emitReviewDecision(ctx, &asset, req.Decision)
+	} else {
+		h.emitLineage(ctx, mdb.EventStageReview, "", "", req.AssetID, 0, mdb.EventReviewDecision, mdb.EventLevelInfo, &mdb.EventDetail{Decision: req.Decision})
+	}
 	return &dto.NullRsp{}, nil
 }
 

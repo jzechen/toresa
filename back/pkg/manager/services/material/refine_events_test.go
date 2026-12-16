@@ -13,11 +13,13 @@ package material_test
 // 复用 events_test.go 的 listEvents/eventStr 断言工具。
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
 
 	"github.com/jzechen/toresa/pkg/manager/config"
+	"go.mongodb.org/mongo-driver/bson"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	managergin "github.com/jzechen/toresa/pkg/manager/server/engine/gin"
 	"github.com/jzechen/toresa/pkg/manager/services"
@@ -266,4 +268,105 @@ func TestScreenVariantRuleEvent(t *testing.T) {
 	require.Equal(t, mdb.AssetRejectLowScore, detail["rejectReason"])
 	require.NotContains(t, detail, "score", "规则层淘汰不打分（0=无值哨兵，序列化省略）")
 	require.NotEmpty(t, eventStr(evt, "assetID"))
+}
+
+// TestReviewDecisionEvent 终审裁决事件（#117，spec §5 review 阶段）：
+// 上架/淘汰各落一条 review.decision（决策值进 detail），事件带
+// asset/source/task/attempt 全锚点；被拒素材不产生事件（状态机未流转）。
+func TestReviewDecisionEvent(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
+
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "dog")
+
+	// 上架：事件带决策值与全锚点
+	require.Equal(t, http.StatusOK, postDecision(t, h, token, assetIDs[0], "publish", "json"))
+	// 重复裁决（已上架再裁决）：409 冲突，状态机未流转，不发事件
+	require.Equal(t, http.StatusConflict, postDecision(t, h, token, assetIDs[0], "reject", "json"))
+
+	events := listEvents(t, h, "sourceID="+sourceID+"&stage=review&limit=200")
+	require.Len(t, events, 1, "仅成功流转的裁决发事件")
+	evt := events[0]
+	require.Equal(t, "review.decision", eventStr(evt, "event"))
+	require.Equal(t, "info", eventStr(evt, "level"))
+	require.Equal(t, "review", eventStr(evt, "stage"))
+	require.Equal(t, assetIDs[0], eventStr(evt, "assetID"), "事件应带变体锚点")
+	require.Equal(t, sourceID, eventStr(evt, "sourceID"), "事件应带来源锚点")
+	require.Equal(t, "publish", evt["detail"].(map[string]interface{})["decision"])
+
+	// 淘汰另一变体：决策值 reject
+	require.Equal(t, http.StatusOK, postDecision(t, h, token, assetIDs[1], "reject", "json"))
+	events = listEvents(t, h, "sourceID="+sourceID+"&stage=review&limit=200")
+	require.Len(t, events, 2)
+	last := events[len(events)-1]
+	require.Equal(t, "reject", last["detail"].(map[string]interface{})["decision"])
+}
+
+// TestEventsMultiTaskAnchor 多任务锚点 OR（#116 交接：日志页签把历次改造
+// 任务也纳入）：refine.task.started/finished 只带 task_id，仅按 sourceID 锚点
+// 查不到；sourceID + 采集任务 ID + 改造任务 ID 三个锚点一次取全该源的
+// 完整故事（任务级 + 条目级同列，at 升序）。
+func TestEventsMultiTaskAnchor(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	// 采集任务：记下 taskID
+	cdata := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/collections", map[string]interface{}{
+		"keyword": "dog",
+		"pages":   1,
+	})
+	collectTaskID := cdata["taskID"].(string)
+	waitTaskDone(t, h, collectTaskID)
+	coll, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	cur, err := coll.Find(context.Background(), bson.D{{Key: "keyword", Value: "dog"}}, nil)
+	require.NoError(t, err)
+	var sources []mdb.SourceMaterial
+	require.NoError(t, cur.All(context.Background(), &sources))
+	require.NotEmpty(t, sources)
+	sourceID := sources[0].Id_
+
+	// 改造任务：记下 taskID
+	refineTaskID := triggerImageRefinement(t, h, []string{sourceID}, 4)
+
+	// 仅 sourceID 锚点：任务级事件（refine.task.started/finished）不可见
+	onlySource := listEvents(t, h, "sourceID="+sourceID+"&limit=200")
+	sawTaskStarted := false
+	for _, evt := range onlySource {
+		if eventStr(evt, "event") == "refine.task.started" {
+			sawTaskStarted = true
+		}
+	}
+	require.False(t, sawTaskStarted, "任务级事件不落 source_id，仅按源锚点查不到")
+
+	// 三锚点 OR：任务级 + 条目级同列
+	merged := listEvents(t, h, "sourceID="+sourceID+"&taskID="+collectTaskID+"&taskID="+refineTaskID+"&limit=200")
+	require.NotEmpty(t, merged)
+	sawRefineStarted, sawCollectStarted, sawOwnCaption, sawOwnSaved := false, false, false, false
+	for _, evt := range merged {
+		switch eventStr(evt, "event") {
+		case "refine.task.started", "refine.task.finished":
+			sawRefineStarted = true
+			require.Equal(t, refineTaskID, eventStr(evt, "taskID"))
+		case "collect.task.started":
+			sawCollectStarted = true
+		case "caption.succeeded":
+			if eventStr(evt, "sourceID") == sourceID {
+				sawOwnCaption = true
+			}
+		case "collect.item.saved":
+			if eventStr(evt, "sourceID") == sourceID {
+				sawOwnSaved = true
+			}
+		}
+	}
+	require.True(t, sawRefineStarted, "改造任务级事件应并入")
+	require.True(t, sawCollectStarted, "采集任务级事件应并入")
+	require.True(t, sawOwnCaption, "该源 caption 事件应并入")
+	require.True(t, sawOwnSaved, "该源条目级采集事件应并入")
 }

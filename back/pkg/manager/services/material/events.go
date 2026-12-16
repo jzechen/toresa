@@ -251,16 +251,25 @@ func (h *Handler) emitScreenVariantResult(ctx context.Context, taskID, sourceID,
 	})
 }
 
+// emitReviewDecision 终审裁决（spec §5：决策值；审核人/理由随 #120 扩展）。
+// asset 为裁决后的变体记录，锚点取自其 source/task/attempt。
+func (h *Handler) emitReviewDecision(ctx context.Context, asset *mdb.Asset, decision string) {
+	h.emitLineage(ctx, mdb.EventStageReview, asset.TaskID, asset.SourceID, asset.Id_, asset.Attempt, mdb.EventReviewDecision, mdb.EventLevelInfo, &mdb.EventDetail{
+		Decision: decision,
+	})
+}
+
 // ListMaterialEvents 流程事件查询（spec §5）：按谱系锚点（sourceID/taskID/
 // assetID，至少一个）过滤，多锚点之间为 OR（同一素材的谱系事件分散在
 // source/task/asset 三个维度——任务级事件只带 task_id，条目级事件带
-// source_id——详情页按谱系聚合需一次取全）；stage/after 与锚点取值为 AND。
+// source_id——详情页按谱系聚合需一次取全）；taskID 可重复传（#117：采集
+// 任务与历次改造任务一并纳入）；stage/after 与锚点取值为 AND。
 // after 为 RFC3339 增量游标（at > after），按 at 升序（同毫秒按 _id 即插入序）。
 // limit 缺省 100、上限 200（绑定层与服务层双保险）。
 // 已知边界：游标为毫秒精度，同毫秒内后写入的事件会被 $gt 排除——事件突发
 // （毫秒级）远小于轮询间隔（3s），实际轮询总是整批取到，不构成增量丢失。
 func (h *Handler) ListMaterialEvents(ctx context.Context, req *dto.ListMaterialEventsReq) (*dto.ListMaterialEventsRsp, error) {
-	if req.SourceID == "" && req.TaskID == "" && req.AssetID == "" {
+	if req.SourceID == "" && len(req.TaskIDs) == 0 && req.AssetID == "" {
 		return nil, errcode.InvalidArgument
 	}
 
@@ -269,8 +278,10 @@ func (h *Handler) ListMaterialEvents(ctx context.Context, req *dto.ListMaterialE
 	if req.SourceID != "" {
 		anchors = append(anchors, bson.D{{Key: "source_id", Value: req.SourceID}})
 	}
-	if req.TaskID != "" {
-		anchors = append(anchors, bson.D{{Key: "task_id", Value: req.TaskID}})
+	for _, taskID := range req.TaskIDs {
+		if taskID != "" {
+			anchors = append(anchors, bson.D{{Key: "task_id", Value: taskID}})
+		}
 	}
 	if req.AssetID != "" {
 		anchors = append(anchors, bson.D{{Key: "asset_id", Value: req.AssetID}})
