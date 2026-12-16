@@ -11,7 +11,7 @@
  * 「流程日志」页签为 #116 实现：事件时间线（at 升序）+ 阶段筛选；任务非终态
  * 时以 after 游标 3s 轮询增量（spec §5，不引入 SSE）。
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useParams } from 'react-router-dom'
 import {
@@ -505,10 +505,11 @@ const EVENTS_MAX_PAGES = 5
 const LOG_POLL_MS = 3000
 
 /** 流程日志页签：事件时间线（at 升序）+ 阶段筛选 + 增量轮询。
- * 查询锚点 = sourceID + 该源的采集任务 ID（多锚点 OR）：任务级事件只带
- * task_id，条目级事件带 source_id，一次拉全该源的谱系事件；阶段筛选走
- * 服务端参数（切换时重置游标重拉）；轮询只在采集/改造任务非终态时进行，
- * 以最后一条事件的 at 为 after 游标追加。 */
+ * 查询锚点 = sourceID + 采集任务 ID + 历次改造任务 ID（多锚点 OR，#117）：
+ * 任务级事件（collect.task.*、refine.task.*）只带 task_id，条目级事件带
+ * source_id，一次拉全该源的谱系事件；阶段筛选走服务端参数（切换时重置
+ * 游标重拉）；轮询只在采集/改造任务非终态时进行，以最后一条事件的 at 为
+ * after 游标追加。 */
 function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialTraceRsp }) {
   const { t } = useTranslation()
   const [events, setEvents] = useState<MaterialEventRsp[]>([])
@@ -521,8 +522,15 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
     (trace.collect != null && !isCollectTerminal(trace.collect.status)) ||
     trace.refinements.some((r) => !isRefineTerminal(r.status))
 
-  /** 谱系锚点：源 + 其采集任务（collect 为 null 时仅源维度） */
-  const collectTaskID = trace.collect?.taskID
+  /** 谱系锚点：源 + 其采集任务 + 历次改造任务（task 级事件按 task_id 命中）；
+   * useMemo 稳定身份，避免数组字面量每渲染新建导致 effect 重拉 */
+  const taskIDs = useMemo(
+    () => [
+      ...(trace.collect?.taskID ? [trace.collect.taskID] : []),
+      ...trace.refinements.map((r) => r.taskID),
+    ],
+    [trace],
+  )
 
   /** 最后一条事件时间（增量游标）：ref 供轮询 tick 读取，避免重建定时器 */
   const cursorRef = useRef('')
@@ -541,7 +549,7 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
         for (let i = 0; i < EVENTS_MAX_PAGES; i++) {
           const rsp = await listMaterialEvents({
             sourceID,
-            taskID: collectTaskID,
+            taskIDs,
             stage: stage || undefined,
             offset,
             limit: EVENTS_PAGE_LIMIT,
@@ -560,7 +568,7 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
     return () => {
       cancelled = true
     }
-  }, [sourceID, collectTaskID, stage])
+  }, [sourceID, taskIDs, stage])
 
   // 任务非终态：3s 轮询增量（after=最后一条事件时间）
   useEffect(() => {
@@ -570,7 +578,7 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
         try {
           const rsp = await listMaterialEvents({
             sourceID,
-            taskID: collectTaskID,
+            taskIDs,
             stage: stage || undefined,
             after: cursorRef.current || undefined,
             limit: EVENTS_PAGE_LIMIT,
@@ -582,7 +590,7 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
       })()
     }, LOG_POLL_MS)
     return () => clearInterval(timer)
-  }, [taskActive, sourceID, collectTaskID, stage])
+  }, [taskActive, sourceID, taskIDs, stage])
 
   return (
     <Card className="mb-4" data-testid="trace-log">
@@ -651,13 +659,18 @@ function levelTextCls(level: string): string {
 }
 
 /** 单条事件行：时间 · 阶段 · 事件（语言包渲染，未知码回退原值） · 级别；
- * 次行摘要：错误消息（destructive）/ 跳过原因 / 未知事件的 k=v 全量。 */
+ * 次行摘要：错误消息（destructive）/ 跳过原因 / 初筛结果（分数·规则·淘汰
+ * 原因，#117）/ 未知事件的 k=v 全量。 */
 function EventRow({ evt }: { evt: MaterialEventRsp }) {
   const { t, i18n } = useTranslation()
   const key = `trace.log.event.${evt.event}`
   const known = i18n.exists(key)
-  // 事件文案由语言包渲染（spec §5）；detail 白名单字段作为插值参数
-  const label = known ? t(key, { ...evt.detail, defaultValue: evt.event }) : evt.event
+  // 事件文案由语言包渲染（spec §5）；detail 白名单字段 + attempt 作为插值
+  // 参数（decision 经语言包转译后注入，与 #116 时间线同构）
+  const decision = evt.detail.decision
+    ? t(`trace.log.decision.${evt.detail.decision}`, { defaultValue: evt.detail.decision })
+    : ''
+  const label = known ? t(key, { ...evt.detail, attempt: evt.attempt, decision, defaultValue: evt.event }) : evt.event
   const reason = evt.detail.reason
     ? t(`trace.log.reason.${evt.detail.reason}`, { defaultValue: evt.detail.reason })
     : ''
@@ -667,6 +680,15 @@ function EventRow({ evt }: { evt: MaterialEventRsp }) {
     summary = evt.detail.error
   } else if (reason) {
     summary = reason
+  } else if (evt.detail.score != null || evt.detail.rule || evt.detail.rejectReason) {
+    // 初筛结果（#117）：得分（0=未打分哨兵不显示）· 规则命中 · 淘汰原因
+    const parts: string[] = []
+    if (evt.detail.score != null) parts.push(t('trace.log.score', { score: evt.detail.score }))
+    if (evt.detail.rule) parts.push(t(`trace.log.rule.${evt.detail.rule}`, { defaultValue: evt.detail.rule }))
+    if (evt.detail.rejectReason) {
+      parts.push(t(`trace.log.reason.${evt.detail.rejectReason}`, { defaultValue: evt.detail.rejectReason }))
+    }
+    summary = parts.join(' · ')
   } else if (!known) {
     // 未知事件码（后续票新增）：detail 原样 k=v 兜底，保证日志不缺信息
     summary = Object.entries(evt.detail)

@@ -270,11 +270,32 @@
         "error": "Error"
       },
       "reason": {
-        "duplicate": "duplicate collect",
+        "duplicate": "duplicate",
         "license_excluded": "license not allowed",
         "no_file": "no usable file",
         "download_failed": "download failed",
-        "oversize": "over size limit"
+        "oversize": "over size limit",
+        "save_failed": "save failed",
+        "score_below_threshold": "score below threshold"
+      },
+      "score": "score {{score}}",
+      "rule": {
+        "min_duration": "duration below minimum",
+        "max_duration": "duration above maximum",
+        "silence_ratio": "silence ratio above maximum",
+        "clip_ratio": "clipping ratio above maximum",
+        "payload_limit": "payload exceeds scoring limit",
+        "max_width": "width above maximum",
+        "max_height": "height above maximum",
+        "container": "container not decodable",
+        "file_size": "file size above limit",
+        "glb_parse": "glb unparseable",
+        "min_triangles": "triangle count below minimum",
+        "max_triangles": "triangle count above maximum"
+      },
+      "decision": {
+        "publish": "Published",
+        "reject": "Rejected"
       },
       "event": {
         "collect": {
@@ -296,6 +317,33 @@
             "succeeded": "Source file archived ({{bytes}} bytes · {{durationMs}}ms)",
             "failed": "Source file archive failed: {{error}}"
           }
+        },
+        "caption": {
+          "started": "Caption started ({{profile}})",
+          "succeeded": "Caption completed",
+          "failed": "Caption failed: {{error}}"
+        },
+        "refine": {
+          "task": {
+            "started": "Refine task started ({{profile}})",
+            "finished": "Refine task finished"
+          },
+          "attempt": {
+            "started": "Refine attempt #{{attempt}} started ({{model}})",
+            "failed": "Refine attempt #{{attempt}} failed: {{error}}"
+          },
+          "variant": {
+            "generated": "Variant {{variantNo}} generated",
+            "failed": "Variant {{variantNo}} generation failed: {{error}}"
+          }
+        },
+        "screen": {
+          "variant": {
+            "result": "Variant {{variantNo}} screening"
+          }
+        },
+        "review": {
+          "decision": "Review decision: {{decision}}"
         }
       }
     }
