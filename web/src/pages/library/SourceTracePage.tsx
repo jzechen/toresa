@@ -8,19 +8,24 @@
  * 保证）。「源素材」页签预览为 #114 的 SourceMediaPreview（音视频源文件端点
  * 直出可拖动、3D 走 zip 条目端点加载 gltf，失败回退缩略图）。改造产物页签带
  * 尝试选择器（#115，缺省最新），特征描述页签按尝试展示历史 caption。
- * 流程日志页签为 #116 占位。
+ * 「流程日志」页签为 #116 实现：事件时间线（at 升序）+ 阶段筛选；任务非终态
+ * 时以 after 游标 3s 轮询增量（spec §5，不引入 SSE）。
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useParams } from 'react-router-dom'
 import {
   AssetRsp,
+  MaterialEventRsp,
   MaterialTraceRsp,
   SourceAttemptRsp,
   assetFileURL,
   assetSnapshotURL,
   getMaterialTrace,
   getSourceMaterial,
+  isCollectTerminal,
+  isRefineTerminal,
+  listMaterialEvents,
   listVariants,
   sourceThumbnailURL,
 } from '../../api/library'
@@ -67,9 +72,12 @@ const ASSET_STATUS_KEYS: Record<string, string> = {
   superseded: 'status.asset.superseded',
 }
 
-/** 页签（票 #113）：流程日志为 #116 占位 */
+/** 页签（票 #113 起骨架；流程日志内容为 #116 实现） */
 const TRACE_TABS = ['overview', 'source', 'caption', 'variants', 'log'] as const
 type TraceTab = (typeof TRACE_TABS)[number]
+
+/** 流程事件阶段全集（spec §5；采集/归档本票已产生，其余随 #117/#118） */
+const EVENT_STAGES = ['collect', 'archive', 'caption', 'refine', 'screen', 'review', 'export'] as const
 
 function fmtTime(iso: string): string {
   const t = Date.parse(iso)
@@ -186,6 +194,7 @@ export default function SourceTracePage() {
           <TabContent
             trace={trace}
             variants={variants}
+            sourceID={sourceID}
             tab={activeTab}
             onPreview={setPreview}
             activeAttempt={activeAttempt}
@@ -352,6 +361,7 @@ function TabRow({ active, onChange }: { active: TraceTab; onChange: (tab: TraceT
 function TabContent({
   trace,
   variants,
+  sourceID,
   tab,
   onPreview,
   activeAttempt,
@@ -359,6 +369,7 @@ function TabContent({
 }: {
   trace: MaterialTraceRsp
   variants: AssetRsp[]
+  sourceID: string
   tab: TraceTab
   onPreview: (asset: AssetRsp) => void
   activeAttempt: number | null
@@ -383,11 +394,7 @@ function TabContent({
         />
       )
     case 'log':
-      return (
-        <Card className="mb-4" data-testid="trace-log">
-          <CardContent className="py-8 text-center text-sm text-muted-foreground">{t('trace.logPending')}</CardContent>
-        </Card>
-      )
+      return <ProcessLogTab sourceID={sourceID} trace={trace} />
     default:
       return (
         <>
@@ -484,6 +491,208 @@ function groupByBatch(assets: AssetRsp[]): VariantBatch[] {
     batch.assets.push(a)
   }
   return batches
+}
+
+/* ---------------------------------------------------------------- */
+/* 流程日志页签（票 #116，spec material-lineage §5）                   */
+/* ---------------------------------------------------------------- */
+
+/** 单页拉取条数（端点上限）与初始加载的向后翻页上限：大任务（如 12 页采集）
+ * 事件可超单页，按 offset 顺序取满近期事件，1000 条封顶 */
+const EVENTS_PAGE_LIMIT = 200
+const EVENTS_MAX_PAGES = 5
+/** 任务非终态时的增量轮询间隔（spec §5：沿用现有 3s 轮询，不引入 SSE） */
+const LOG_POLL_MS = 3000
+
+/** 流程日志页签：事件时间线（at 升序）+ 阶段筛选 + 增量轮询。
+ * 查询锚点 = sourceID + 该源的采集任务 ID（多锚点 OR）：任务级事件只带
+ * task_id，条目级事件带 source_id，一次拉全该源的谱系事件；阶段筛选走
+ * 服务端参数（切换时重置游标重拉）；轮询只在采集/改造任务非终态时进行，
+ * 以最后一条事件的 at 为 after 游标追加。 */
+function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialTraceRsp }) {
+  const { t } = useTranslation()
+  const [events, setEvents] = useState<MaterialEventRsp[]>([])
+  const [stage, setStage] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState(false)
+
+  /** 采集任务或任一改造任务进行中（终态后停止轮询） */
+  const taskActive =
+    (trace.collect != null && !isCollectTerminal(trace.collect.status)) ||
+    trace.refinements.some((r) => !isRefineTerminal(r.status))
+
+  /** 谱系锚点：源 + 其采集任务（collect 为 null 时仅源维度） */
+  const collectTaskID = trace.collect?.taskID
+
+  /** 最后一条事件时间（增量游标）：ref 供轮询 tick 读取，避免重建定时器 */
+  const cursorRef = useRef('')
+  cursorRef.current = events.length > 0 ? events[events.length - 1].at : ''
+
+  // 初始加载与阶段切换：向后翻页取满近期事件
+  useEffect(() => {
+    if (!sourceID) return
+    let cancelled = false
+    setLoading(true)
+    setError(false)
+    void (async () => {
+      try {
+        let all: MaterialEventRsp[] = []
+        let offset = 0
+        for (let i = 0; i < EVENTS_MAX_PAGES; i++) {
+          const rsp = await listMaterialEvents({
+            sourceID,
+            taskID: collectTaskID,
+            stage: stage || undefined,
+            offset,
+            limit: EVENTS_PAGE_LIMIT,
+          })
+          all = all.concat(rsp.events)
+          if (rsp.events.length < EVENTS_PAGE_LIMIT) break
+          offset += rsp.events.length
+        }
+        if (!cancelled) setEvents(all)
+      } catch {
+        if (!cancelled) setError(true)
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [sourceID, collectTaskID, stage])
+
+  // 任务非终态：3s 轮询增量（after=最后一条事件时间）
+  useEffect(() => {
+    if (!taskActive || !sourceID) return
+    const timer = setInterval(() => {
+      void (async () => {
+        try {
+          const rsp = await listMaterialEvents({
+            sourceID,
+            taskID: collectTaskID,
+            stage: stage || undefined,
+            after: cursorRef.current || undefined,
+            limit: EVENTS_PAGE_LIMIT,
+          })
+          if (rsp.events.length > 0) setEvents((prev) => prev.concat(rsp.events))
+        } catch {
+          // 轮询失败静默：下一轮重试，不打断时间线
+        }
+      })()
+    }, LOG_POLL_MS)
+    return () => clearInterval(timer)
+  }, [taskActive, sourceID, collectTaskID, stage])
+
+  return (
+    <Card className="mb-4" data-testid="trace-log">
+      <CardContent>
+        <div className="mb-3 flex flex-wrap items-center gap-1.5" role="group" aria-label={t('trace.log.filter')}>
+          <StageChip stage="all" active={stage === ''} onClick={() => setStage('')} label={t('trace.log.filterAll')} />
+          {EVENT_STAGES.map((s) => (
+            <StageChip key={s} stage={s} active={stage === s} onClick={() => setStage(s)} label={t(`trace.stage.${s}`)} />
+          ))}
+        </div>
+        {loading && <div className="py-6 text-center text-sm text-muted-foreground">{t('common.loading')}</div>}
+        {!loading && error && (
+          <div className="py-6 text-center text-sm text-destructive" role="alert">
+            {t('trace.log.loadFailed')}
+          </div>
+        )}
+        {!loading && !error && events.length === 0 && (
+          <div className="py-6 text-center text-sm text-muted-foreground">{t('trace.log.empty')}</div>
+        )}
+        {!loading && !error && events.length > 0 && (
+          <ol className="flex flex-col" data-testid="trace-log-list">
+            {events.map((evt) => (
+              <EventRow key={evt.id} evt={evt} />
+            ))}
+          </ol>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+/** 阶段筛选 chip：全部 / 各阶段（选中高亮）；testid 用阶段键，不随语言变化 */
+function StageChip({
+  stage,
+  active,
+  onClick,
+  label,
+}: {
+  stage: string
+  active: boolean
+  onClick: () => void
+  label: string
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      data-testid={`trace-log-stage-${stage}`}
+      onClick={onClick}
+      className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-xs transition-colors ${
+        active
+          ? 'border-primary bg-primary/10 font-medium text-foreground'
+          : 'border-transparent bg-muted text-muted-foreground hover:text-foreground'
+      }`}
+    >
+      {label}
+    </button>
+  )
+}
+
+/** 事件级别配色：error 红、warn 琥珀、info 灰 */
+function levelTextCls(level: string): string {
+  if (level === 'error') return 'text-destructive'
+  if (level === 'warn') return 'text-amber-600 dark:text-amber-400'
+  return 'text-muted-foreground'
+}
+
+/** 单条事件行：时间 · 阶段 · 事件（语言包渲染，未知码回退原值） · 级别；
+ * 次行摘要：错误消息（destructive）/ 跳过原因 / 未知事件的 k=v 全量。 */
+function EventRow({ evt }: { evt: MaterialEventRsp }) {
+  const { t, i18n } = useTranslation()
+  const key = `trace.log.event.${evt.event}`
+  const known = i18n.exists(key)
+  // 事件文案由语言包渲染（spec §5）；detail 白名单字段作为插值参数
+  const label = known ? t(key, { ...evt.detail, defaultValue: evt.event }) : evt.event
+  const reason = evt.detail.reason
+    ? t(`trace.log.reason.${evt.detail.reason}`, { defaultValue: evt.detail.reason })
+    : ''
+
+  let summary = ''
+  if (evt.detail.error) {
+    summary = evt.detail.error
+  } else if (reason) {
+    summary = reason
+  } else if (!known) {
+    // 未知事件码（后续票新增）：detail 原样 k=v 兜底，保证日志不缺信息
+    summary = Object.entries(evt.detail)
+      .filter(([, v]) => v !== '' && v != null)
+      .map(([k, v]) => `${k}: ${v}`)
+      .join(' · ')
+  }
+
+  return (
+    <li
+      className="flex flex-col gap-0.5 border-b py-2 last:border-b-0"
+      data-testid="trace-log-event"
+      data-event={evt.event}
+      data-level={evt.level}
+    >
+      <div className="flex items-center gap-2.5">
+        <span className="w-36 shrink-0 text-xs tabular-nums text-muted-foreground">{fmtTime(evt.at)}</span>
+        <Badge variant="outline" className="w-16 justify-center shrink-0">
+          {t(`trace.stage.${evt.stage}`, { defaultValue: evt.stage })}
+        </Badge>
+        <span className="min-w-0 flex-1 text-sm">{label}</span>
+        <span className={`shrink-0 text-xs ${levelTextCls(evt.level)}`}>{t(`trace.log.level.${evt.level}`)}</span>
+      </div>
+      {summary && <div className={`pl-[10.5rem] text-xs break-words ${evt.detail.error ? 'text-destructive' : 'text-muted-foreground'}`}>{summary}</div>}
+    </li>
+  )
 }
 
 /* ---------------------------------------------------------------- */

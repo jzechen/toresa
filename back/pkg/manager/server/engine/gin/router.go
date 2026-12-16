@@ -39,6 +39,9 @@ func (g *Engine) CreateHandler() http.Handler {
 	// 素材域：源素材全过程详情聚合（素材库详情页数据源，spec §7.4）
 	material.GET("/trace/:sourceID", g.getMaterialTrace)
 
+	// 素材域：流程日志（业务端匿名可见脱敏事件，spec material-lineage §5，票 #116）
+	material.GET("/events", g.listMaterialEvents)
+
 	// 素材域：终审（管理端能力，ADR-0006 挂 JWT；HTML 审核页已下线，票 #39）
 	materialAuthed := material.Group("")
 	materialAuthed.Use(middleware.JWTAuth())

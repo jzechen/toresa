@@ -125,6 +125,10 @@ func (h *Handler) GetMaterialTrace(ctx context.Context, req *dto.GetMaterialTrac
 	return h.Material.GetMaterialTrace(ctx, req)
 }
 
+func (h *Handler) ListMaterialEvents(ctx context.Context, req *dto.ListMaterialEventsReq) (*dto.ListMaterialEventsRsp, error) {
+	return h.Material.ListMaterialEvents(ctx, req)
+}
+
 func (h *Handler) ListReviewQueue(ctx context.Context, req *dto.GetReviewQueueReq) (*dto.ReviewQueueRsp, error) {
 	return h.Material.ListReviewQueue(ctx, req)
 }

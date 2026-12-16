@@ -38,4 +38,7 @@ const (
 	// ExportCollection 导出包集合（spec §7.4，票 #36）：异步打包任务的状态记录，
 	// zip 产物在 MinIO（ADR-0004），这里只存元数据
 	ExportCollection = "exports"
+	// MaterialEventCollection 流程事件集合（spec material-lineage §2.2/§5，票 #116）：
+	// 素材谱系各环节的只增事件日志，随素材长期保留（无 TTL），随包导出（#119）
+	MaterialEventCollection = "material_events"
 )

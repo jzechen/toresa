@@ -224,7 +224,6 @@
     "audioThumb": "Audio variant",
     "modelThumb": "3D variant",
     "modelSourcePending": "3D sources ship as a bundle; interactive preview arrives in a later release.",
-    "logPending": "Process log arrives in a later release.",
     "score": "Aesthetic score {{score}}",
     "rejectReason": "Reject reason: {{reason}}",
     "taskTime": "Task {{id}} · {{time}}",
@@ -249,7 +248,9 @@
       "refine": "Refine",
       "screen": "Screening",
       "review": "Final review",
-      "published": "Published"
+      "published": "Published",
+      "archive": "Archive",
+      "export": "Export"
     },
     "stageState": {
       "done": "Done",
@@ -257,6 +258,46 @@
       "failed": "Failed",
       "pending": "Not started",
       "missing": "Missing"
+    },
+    "log": {
+      "filter": "Filter by stage",
+      "filterAll": "All",
+      "empty": "No events yet.",
+      "loadFailed": "Failed to load process log",
+      "level": {
+        "info": "Info",
+        "warn": "Warn",
+        "error": "Error"
+      },
+      "reason": {
+        "duplicate": "duplicate collect",
+        "license_excluded": "license not allowed",
+        "no_file": "no usable file",
+        "download_failed": "download failed",
+        "oversize": "over size limit"
+      },
+      "event": {
+        "collect": {
+          "task": {
+            "started": "Collect task started: {{keyword}} · {{pages}} pages · {{source}}",
+            "failed": "Collect task failed: {{error}}"
+          },
+          "page": {
+            "done": "Page {{page}} done: found {{found}} · saved {{saved}}"
+          },
+          "item": {
+            "saved": "Source material saved",
+            "skipped": "Source material skipped"
+          }
+        },
+        "archive": {
+          "source": {
+            "started": "Source file archive started",
+            "succeeded": "Source file archived ({{bytes}} bytes · {{durationMs}}ms)",
+            "failed": "Source file archive failed: {{error}}"
+          }
+        }
+      }
     }
   },
   "review": {
