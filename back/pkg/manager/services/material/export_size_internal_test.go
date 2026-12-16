@@ -399,10 +399,11 @@ func TestRunExportPacksSnapshotAndLegacyAttempt(t *testing.T) {
 		require.NoError(t, err)
 		files[f.Name] = content
 	}
-	// 快照（存量 attempt 规整为 1）+ 上游源文件 + manifest
+	// 快照（存量 attempt 规整为 1）+ 上游源文件 + 每源日志（#119）+ manifest
 	require.Contains(t, files, "snapshots/src-3d/a1/v1.png")
 	require.Equal(t, snapshotPNG, files["snapshots/src-3d/a1/v1.png"])
 	require.Contains(t, files, "sources/src-3d/original.jpg")
+	require.Contains(t, files, "logs/src-3d.jsonl", "includeLogs 开时每源一份流程日志（#119）")
 	require.Contains(t, files, "manifest.json")
-	require.Len(t, files, 3)
+	require.Len(t, files, 4)
 }
