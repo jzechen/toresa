@@ -1308,7 +1308,7 @@
         },
         "/v1/collector/manager/material/exports/{exportID}": {
             "get": {
-                "description": "轮询导出包打包状态（异步打包，直到 ready/failed）；ready 后 downloadURL 指向 zip 流端点。warnings 为打包警告（图片源归档失败等，票 #119：与 manifest.warnings 同步，其余项照常打包）。",
+                "description": "轮询导出包打包状态（异步打包，直到 ready/failed）；ready 后 downloadURL 指向 zip 流端点。warnings 为打包警告（图片源归档失败等，票 #119：与 manifest.warnings 同步，其余项照常打包）；summary 为展开后的清单摘要（spec §2.2，ready 后按 manifest 实际打包条目按 kind 计数回读）。",
                 "produces": [
                     "application/json"
                 ],
@@ -2768,11 +2768,44 @@
                     ],
                     "example": "ready"
                 },
+                "summary": {
+                    "description": "Summary 展开后的清单摘要（spec §2.2，票 #119）：打包完成后按 manifest\n实际打包条目按 kind 计数回读（含 upstream/downstream 补全项）",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ExportSummaryRsp"
+                        }
+                    ]
+                },
                 "warnings": {
                     "type": "array",
                     "items": {
                         "type": "string"
                     }
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ExportSummaryRsp": {
+            "type": "object",
+            "properties": {
+                "captionCount": {
+                    "type": "integer",
+                    "example": 2
+                },
+                "logCount": {
+                    "type": "integer",
+                    "example": 1
+                },
+                "snapshotCount": {
+                    "type": "integer",
+                    "example": 1
+                },
+                "sourceCount": {
+                    "type": "integer",
+                    "example": 1
+                },
+                "variantCount": {
+                    "type": "integer",
+                    "example": 8
                 }
             }
         },
