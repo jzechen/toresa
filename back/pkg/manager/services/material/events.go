@@ -251,11 +251,14 @@ func (h *Handler) emitScreenVariantResult(ctx context.Context, taskID, sourceID,
 	})
 }
 
-// emitReviewDecision 终审裁决（spec §5：决策值；审核人/理由随 #120 扩展）。
-// asset 为裁决后的变体记录，锚点取自其 source/task/attempt。
-func (h *Handler) emitReviewDecision(ctx context.Context, asset *mdb.Asset, decision string) {
+// emitReviewDecision 终审裁决（spec §5/§6，票 #120）：决策值 + 审核人（管理端
+// JWT username）+ note 摘要（入库前 Sanitize 截断）。asset 为裁决后的变体记录，
+// 锚点取自其 source/task/attempt。
+func (h *Handler) emitReviewDecision(ctx context.Context, asset *mdb.Asset, decision, reviewer, note string) {
 	h.emitLineage(ctx, mdb.EventStageReview, asset.TaskID, asset.SourceID, asset.Id_, asset.Attempt, mdb.EventReviewDecision, mdb.EventLevelInfo, &mdb.EventDetail{
 		Decision: decision,
+		Reviewer: reviewer,
+		Note:     note,
 	})
 }
 
@@ -361,6 +364,8 @@ func materialEventToRsp(e *mdb.MaterialEvent) dto.MaterialEventRsp {
 			Rule:         e.Detail.Rule,
 			RejectReason: e.Detail.RejectReason,
 			Decision:     e.Detail.Decision,
+			Reviewer:     e.Detail.Reviewer,
+			Note:         e.Detail.Note,
 			Reason:       e.Detail.Reason,
 			Error:        e.Detail.Error,
 		},

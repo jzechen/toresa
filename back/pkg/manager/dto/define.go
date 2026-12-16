@@ -548,8 +548,12 @@ type MaterialEventDetail struct {
 	Rule         string  `json:"rule,omitempty" example:"min_duration"`
 	RejectReason string  `json:"rejectReason,omitempty" example:"score_below_threshold"`
 	Decision     string  `json:"decision,omitempty" example:"publish" enums:"publish,reject"`
-	Reason       string  `json:"reason,omitempty" example:"duplicate"`
-	Error        string  `json:"error,omitempty"`
+	// 终审审计摘要（票 #120，spec §6）：审核人与理由摘要随 review.decision
+	// 事件透出；空理由（旧调用）缺省
+	Reviewer string `json:"reviewer,omitempty" example:"admin"`
+	Note     string `json:"note,omitempty" example:"构图完整，色彩符合主题"`
+	Reason   string `json:"reason,omitempty" example:"duplicate"`
+	Error    string `json:"error,omitempty"`
 }
 
 // MaterialEventRsp 流程事件条目（业务端与管理端同形：detail 写入侧已脱敏）。

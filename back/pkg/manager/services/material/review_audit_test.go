@@ -70,3 +70,38 @@ func TestDecisionAuditFields(t *testing.T) {
 	require.Equal(t, "admin", c.ReviewedBy)
 	require.False(t, c.ReviewedAt.IsZero())
 }
+
+// TestReviewDecisionEventAuditDetail 终审裁决事件带审计摘要（票 #120，spec §6：
+// 事件含决策、审核人、note 摘要）：带 note 的裁决 detail 带决策值 + 审核人 +
+// 理由；不带 note 的旧调用审核人照记，理由字段缺省（omitempty）。全锚点
+// （asset/source/task/attempt）由 #117 保证，不在此重复。
+func TestReviewDecisionEventAuditDetail(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
+
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "harbor")
+
+	// 带 note 上架：detail 三件套齐
+	require.Equal(t, http.StatusOK,
+		postDecisionWithNote(t, h, token, assetIDs[0], "publish", "构图完整", "json"))
+	events := listEvents(t, h, "sourceID="+sourceID+"&stage=review&limit=200")
+	require.Len(t, events, 1)
+	evt := events[0]
+	require.Equal(t, "review.decision", eventStr(evt, "event"))
+	detail := evt["detail"].(map[string]interface{})
+	require.Equal(t, "publish", detail["decision"])
+	require.Equal(t, "admin", detail["reviewer"], "审核人应进事件 detail")
+	require.Equal(t, "构图完整", detail["note"], "裁决理由应进事件 detail")
+
+	// 旧调用（无 note）：审核人照记，理由字段缺省
+	require.Equal(t, http.StatusOK, postDecision(t, h, token, assetIDs[1], "reject", "json"))
+	events = listEvents(t, h, "sourceID="+sourceID+"&stage=review&limit=200")
+	require.Len(t, events, 2)
+	lastDetail := events[len(events)-1]["detail"].(map[string]interface{})
+	require.Equal(t, "reject", lastDetail["decision"])
+	require.Equal(t, "admin", lastDetail["reviewer"])
+	require.NotContains(t, lastDetail, "note", "空理由序列化省略")
+}
