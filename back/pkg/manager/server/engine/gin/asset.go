@@ -47,22 +47,26 @@ func (g *Engine) decideAsset(ctx *gin.Context) {
 	response.JsonResponse(ctx, "material/decideAsset", rsp, err)
 }
 
-// getAssetFile 返回素材文件本体（审核页图片预览）。
+// getAssetFile 返回素材文件本体（审核页图片预览）；支持 HTTP Range，
+// 音频/视频可拖动播放。
 //
 //	@Summary		获取素材文件
-//	@Description	返回素材文件本体（审核页图片预览），Content-Type 与素材媒体类型一致。
+//	@Description	返回素材文件本体（审核页图片预览），Content-Type 与素材媒体类型一致。支持单段 HTTP Range（bytes=start-end / start- / -suffix）：命中返回 206 与 Content-Range，非法或不可满足的范围回退整文件 200。
 //	@Tags			material
 //	@Produce		octet-stream
 //	@Param			assetID	path		string	true	"素材 ID"
-//	@Success		200		{string}	binary	"文件本体（Content-Type 按素材类型）"
+//	@Param			Range	header		string	false	"单段字节范围，如 bytes=0-1023"
+//	@Success		200		{string}	binary	"整文件（Content-Type 按素材类型）"
+//	@Success		206		{string}	binary	"Range 片段（Content-Range 指明范围）"
 //	@Failure		400		{object}	response.Envelope	"参数校验失败"
 //	@Failure		404		{object}	response.Envelope	"素材不存在"
 //	@Failure		429		{object}	response.Envelope	"触发限流"
 //	@Router			/v1/collector/manager/material/assets/{assetID}/file [get]
 func (g *Engine) getAssetFile(ctx *gin.Context) {
-	req := dto.AssetURIReq{}
+	req := dto.GetAssetFileReq{}
 	err := ctx.ShouldBindUri(&req)
 	response.CheckError(ctx, http.StatusBadRequest, "material/getAssetFile", "validate", err)
+	req.Range = ctx.GetHeader("Range")
 
 	klog.V(4).InfoS("material/getAssetFile", "req", req)
 	rsp, err := g.services.GetAssetFile(ctx.Request.Context(), &req)
@@ -70,7 +74,7 @@ func (g *Engine) getAssetFile(ctx *gin.Context) {
 		ctx.Error(err)
 		return
 	}
-	ctx.Data(http.StatusOK, rsp.ContentType, rsp.Data)
+	writeFileResponse(ctx, rsp.ContentType, rsp.Data, rsp.TotalSize, rsp.Start, rsp.Partial)
 }
 
 // downloadAsset 下载已上架素材：文件本体 + 许可证/署名元数据写入响应头。

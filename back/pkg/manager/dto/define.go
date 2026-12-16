@@ -369,13 +369,21 @@ type BrowseAssetsRsp struct {
 	Assets []PublishedAssetRsp `json:"assets"`
 }
 
-// GetAssetFileReq 取素材文件（审核页预览与下载共用路径参数）。
-type GetAssetFileReq = AssetURIReq
+// GetAssetFileReq 取素材文件：路径参数 + 原始 HTTP Range 头（空表示整文件）。
+type GetAssetFileReq struct {
+	AssetID string `uri:"assetID" binding:"required,max=64"`
+	// Range 未经解析的 Range 请求头，服务层解析为偏移/长度后按段读取对象。
+	Range string `json:"-"`
+}
 
-// AssetFileRsp 素材文件内容。
+// AssetFileRsp 素材文件内容。Range 命中时 Data 为对应切片，Partial=true，
+// Start 为切片起始偏移，TotalSize 为对象完整字节数；否则 Data 为整文件。
 type AssetFileRsp struct {
 	Data        []byte
 	ContentType string
+	TotalSize   int64
+	Start       int64
+	Partial     bool
 }
 
 // DownloadAssetRsp 下载已上架素材：文件内容 + 许可证与署名元数据
