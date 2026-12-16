@@ -280,6 +280,135 @@ func TestExportLogItemSourceAnchors(t *testing.T) {
 	require.Contains(t, generatedAssets, dogAssets[0], "变体级事件带 asset 锚点")
 }
 
+// TestExportIncludeDownstreamFullLineage 一键完整谱系（票 #119，spec §4.1）：
+// 选中 kind=source 且 includeDownstream=true 时带入该源全部尝试——全部变体
+// （含 superseded 与 rejected，状态如实标注）、全部尝试 caption、快照与日志；
+// 与 includeUpstream 正交（仅选 source 项即已含源文件）。
+func TestExportIncludeDownstreamFullLineage(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	sourceID, firstAssets := refineOneSource(t, h, mgo, "dog")
+
+	// 同参重发触发第二次改造（票 #115）：caption 换文案，旧待审变体被取代
+	const captionV2 = "A second-attempt watercolor of a golden retriever in the park."
+	fakeGen.setCaptionText(captionV2)
+	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
+		"sourceIDs":       []string{sourceID},
+		"captionProfile":  "vlm-caption",
+		"generateProfile": "image-gen",
+		"variantCount":    4,
+	})
+	taskID, _ := data["taskID"].(string)
+	waitRefinementTerminal(t, h, taskID)
+
+	// 图片源未归档：原文件指向本地图片服务器（导出触发按需归档）
+	img := testPNG(t)
+	upstream := newImageUpstream(t, img)
+	repointSourceURL(t, mgo, sourceID, upstream.URL+"/original-dog.png")
+
+	code, data := postExportItems(t, h, map[string]interface{}{
+		"items":             []map[string]interface{}{{"kind": "source", "id": sourceID}},
+		"includeDownstream": true,
+	})
+	require.Equal(t, http.StatusOK, code, "data: %v", data)
+	exportID, _ := data["exportID"].(string)
+	require.NotEmpty(t, exportID)
+
+	terminal, _ := waitExportTerminal(t, h, exportID)
+	require.Equal(t, mdb.ExportReady, terminal["status"])
+
+	files := readExportZip(t, h, exportID)
+	// 两次尝试共 8 个变体 + 2 份 caption + 源文件 + 日志 + manifest
+	require.Len(t, files, 13, "完整谱系：8 变体 + 2 caption + 源文件 + 日志 + manifest")
+	variantCount := 0
+	superseded, pending := 0, 0
+	for name := range files {
+		parts := strings.Split(name, "/")
+		if len(parts) == 4 && parts[0] == "variants" {
+			variantCount++
+			switch parts[2] { // a1 / a2
+			case "a1":
+				superseded++
+			case "a2":
+				pending++
+			}
+		}
+	}
+	require.Equal(t, 8, variantCount, "两次尝试的全部变体都应随包")
+	require.Equal(t, 4, superseded)
+	require.Equal(t, 4, pending)
+	require.Equal(t, testPNG(t), files["sources/"+sourceID+"/original.png"])
+	require.Equal(t, fakeCaptionText, string(files["captions/"+sourceID+"/a1.txt"]))
+	require.Equal(t, captionV2, string(files["captions/"+sourceID+"/a2.txt"]))
+	require.Contains(t, files, "logs/"+sourceID+".jsonl", "完整谱系含该源日志")
+
+	m := manifestOf(t, files)
+	require.Equal(t, true, m["includeDownstream"])
+	for _, it := range m["items"].([]interface{}) {
+		item := it.(map[string]interface{})
+		if item["kind"] != "variant" {
+			continue
+		}
+		if item["attempt"] == float64(1) {
+			require.Equal(t, mdb.AssetSuperseded, item["status"], "被取代状态如实标注")
+		} else {
+			require.Equal(t, mdb.AssetPendingReview, item["status"])
+		}
+	}
+	// caption 条目两次尝试齐全
+	require.Equal(t, float64(1), manifestItemByFile(t, m, "captions/"+sourceID+"/a1.txt")["attempt"])
+	require.Equal(t, float64(2), manifestItemByFile(t, m, "captions/"+sourceID+"/a2.txt")["attempt"])
+	_ = firstAssets
+}
+
+// TestExportIncludeDownstreamCountLimit 完整谱系展开后的条目计入 500 上限
+// （票 #119，spec §4.1：补全后的条目计入，超限 400 不静默截断）；不开
+// downstream 时同请求照常成功。
+func TestExportIncludeDownstreamCountLimit(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	store, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	// 本用例不跑改造（桶由 runRefinement 惰性创建），导出落盘前先建桶
+	require.NoError(t, store.EnsureBucket(context.Background()))
+
+	sourceIDs := collectSomeSources(t, h, mgo, "dog", 1)
+	sourceID := sourceIDs[0]
+	insertAssets(t, mgo, sourceID, 501)
+
+	// 不展开：仅选中 source 项，1 条目
+	code, data := postExportItems(t, h, map[string]interface{}{
+		"items": []map[string]interface{}{{"kind": "source", "id": sourceID}},
+	})
+	require.Equal(t, http.StatusOK, code, "不开 downstream 不受展开条数影响")
+	exportID, _ := data["exportID"].(string)
+	terminal, _ := waitExportTerminal(t, h, exportID)
+	require.Equal(t, mdb.ExportReady, terminal["status"])
+	exportsBefore := countExportsForSource(t, mgo, sourceID)
+
+	// 展开：501 变体 + 1 源文件 > 500 → 400，不创建导出包
+	code, _ = postExportItems(t, h, map[string]interface{}{
+		"items":             []map[string]interface{}{{"kind": "source", "id": sourceID}},
+		"includeDownstream": true,
+	})
+	require.Equal(t, http.StatusBadRequest, code, "展开后 502 条目应超上限 400")
+	require.Equal(t, exportsBefore, countExportsForSource(t, mgo, sourceID), "超限不应创建导出包")
+}
+
+// countExportsForSource 统计 items 引用某源素材的导出包数（超限用例：不应创建）。
+func countExportsForSource(t *testing.T, mgo mdb.Interface, sourceID string) int64 {
+	t.Helper()
+	coll, err := mgo.GetCollection("toresa_test", mdb.ExportCollection)
+	require.NoError(t, err)
+	n, err := coll.CountDocuments(context.Background(), bson.D{{Key: "items.id", Value: sourceID}})
+	require.NoError(t, err)
+	return n
+}
+
 // insertAssets 直接为源素材插入 n 条变体文档（downstream 展开条数上限用例：
 // 条数校验先于体积校验，无需 MinIO 对象）。
 func insertAssets(t *testing.T, mgo mdb.Interface, sourceID string, n int) {
@@ -297,14 +426,4 @@ func insertAssets(t *testing.T, mgo mdb.Interface, sourceID string, n int) {
 		})
 		require.NoError(t, err)
 	}
-}
-
-// countExportDoc 统计某导出包文档是否存在（超限用例：不应创建导出包）。
-func countExportDoc(t *testing.T, mgo mdb.Interface, exportID string) int64 {
-	t.Helper()
-	coll, err := mgo.GetCollection("toresa_test", mdb.ExportCollection)
-	require.NoError(t, err)
-	n, err := coll.CountDocuments(context.Background(), bson.D{{Key: "_id", Value: exportID}})
-	require.NoError(t, err)
-	return n
 }

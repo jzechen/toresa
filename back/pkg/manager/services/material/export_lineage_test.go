@@ -162,6 +162,9 @@ func TestExportItemsContractLineage(t *testing.T) {
 
 	terminal, _ := waitExportTerminal(t, h, exportID)
 	require.Equal(t, mdb.ExportReady, terminal["status"])
+	// 无警告时状态响应不带 warnings 键（票 #119：warnings 随状态响应透出）
+	_, hasWarnings := terminal["warnings"]
+	require.False(t, hasWarnings, "归档成功不应有警告")
 
 	files := readExportZip(t, h, exportID)
 
@@ -364,6 +367,8 @@ func TestExportArchiveFailureWarning(t *testing.T) {
 
 	terminal, _ := waitExportTerminal(t, h, exportID)
 	require.Equal(t, mdb.ExportReady, terminal["status"])
+	// 状态响应同步 warnings（票 #119：GET /material/exports/:id 与 manifest 同源）
+	require.Equal(t, []interface{}{"source " + sourceID + ": external only (fetch failed)"}, terminal["warnings"])
 
 	files := readExportZip(t, h, exportID)
 	require.Len(t, files, 4, "变体 + 上游 caption + 该源日志 + manifest，源文件缺席")
