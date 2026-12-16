@@ -512,7 +512,7 @@ type ExportFileRsp struct {
 // limit ≤200，按 at 升序。
 type ListMaterialEventsReq struct {
 	SourceID string   `form:"sourceID" binding:"omitempty,max=64"`
-	TaskIDs  []string `form:"taskID" binding:"omitempty,max=16,dive,max=64"`
+	TaskIDs  []string `form:"taskID" binding:"omitempty,max=64,dive,max=64"`
 	AssetID  string   `form:"assetID" binding:"omitempty,max=64"`
 	Stage    string   `form:"stage" binding:"omitempty,oneof=collect archive caption refine screen review export"`
 	Level    string   `form:"level" binding:"omitempty,oneof=info warn error"`
