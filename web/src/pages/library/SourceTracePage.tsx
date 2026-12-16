@@ -809,9 +809,12 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
     [trace],
   )
 
-  /** 最后一条事件时间（增量游标）：ref 供轮询 tick 读取，避免重建定时器 */
+  /** 最后一条事件时间（增量游标）：ref 供轮询 tick 读取，避免重建定时器；
+   *  赋值放 effect——渲染期写 ref 违反 react-hooks/refs */
   const cursorRef = useRef('')
-  cursorRef.current = events.length > 0 ? events[events.length - 1].at : ''
+  useEffect(() => {
+    cursorRef.current = events.length > 0 ? events[events.length - 1].at : ''
+  }, [events])
 
   // 初始加载与阶段切换：向后翻页取满近期事件
   useEffect(() => {
