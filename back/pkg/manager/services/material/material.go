@@ -45,6 +45,7 @@ type Handler struct {
 	refine    *mongo.Collection // 改造任务集合
 	asset     *mongo.Collection // 素材（变体）集合
 	expo      *mongo.Collection // 导出包集合
+	events    *mongo.Collection // 流程事件集合（spec material-lineage §5，#116）
 	// gpuMu/gpuDomains 模态域槽（ADR-0010）：key 为模态域名（generation.
 	// DomainComfyUI / DomainACEStep），value 为该域运行中的本地任务数。
 	// 域内不互斥（ComfyUI 域并发提交入队，串行由其自身任务队列保证）；域间
@@ -76,6 +77,10 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 	if err != nil {
 		klog.Fatal(err)
 	}
+	events, err := mongo.GetCollection(cfg.Mongo.Database, mdb.MaterialEventCollection)
+	if err != nil {
+		klog.Fatal(err)
+	}
 
 	var store *storage.Client
 	if cfg.Storage.Endpoint != "" {
@@ -103,6 +108,7 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 		refine:     refine,
 		asset:      asset,
 		expo:       expo,
+		events:     events,
 		gpuDomains: map[string]int{},
 	}
 	h.ensureIndexes()
@@ -194,6 +200,18 @@ func (h *Handler) ensureIndexes() {
 	})
 	if err != nil {
 		klog.Fatalf("create refine_task source_ids index failed with %v", err)
+	}
+
+	// 流程事件（spec material-lineage §2.2，#116）：三个谱系锚点各配 (锚点, at)
+	// 复合索引，供按时间升序的增量查询；只增日志无 TTL，随素材长期保留
+	for _, idx := range []mongo.IndexModel{
+		{Keys: bson.D{{Key: "source_id", Value: 1}, {Key: "at", Value: 1}}},
+		{Keys: bson.D{{Key: "task_id", Value: 1}, {Key: "at", Value: 1}}},
+		{Keys: bson.D{{Key: "asset_id", Value: 1}, {Key: "at", Value: 1}}},
+	} {
+		if _, err := h.events.Indexes().CreateOne(ctx, idx); err != nil {
+			klog.Fatalf("create material_events index failed with %v", err)
+		}
 	}
 }
 

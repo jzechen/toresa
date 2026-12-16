@@ -461,3 +461,52 @@ type ExportFileRsp struct {
 	ContentType string
 	FileName    string
 }
+
+// ListMaterialEventsReq 流程事件查询（spec material-lineage §5，票 #116）：
+// 谱系锚点 sourceID/taskID/assetID 至少一个（避免全集合扫描）；stage 可选过滤；
+// after 为 RFC3339 增量游标（返回 at > after 的事件）；offset/limit 分页，
+// limit ≤200，按 at 升序。
+type ListMaterialEventsReq struct {
+	SourceID string `form:"sourceID" binding:"omitempty,max=64"`
+	TaskID   string `form:"taskID" binding:"omitempty,max=64"`
+	AssetID  string `form:"assetID" binding:"omitempty,max=64"`
+	Stage    string `form:"stage" binding:"omitempty,oneof=collect archive caption refine screen review export"`
+	After    string `form:"after" binding:"omitempty,max=64"` // RFC3339，服务端解析
+	Offset   int64  `form:"offset" binding:"omitempty,min=0"`
+	Limit    int    `form:"limit" binding:"omitempty,min=1,max=200"`
+}
+
+// MaterialEventDetail 流程事件详情摘要（白名单字段，spec §5）：
+// 与 mdb.EventDetail 同构（写入侧已脱敏，读取端原样透出）。
+type MaterialEventDetail struct {
+	Keyword    string `json:"keyword,omitempty" example:"sunset"`
+	Pages      int32  `json:"pages,omitempty" example:"3"`
+	Page       int32  `json:"page,omitempty" example:"2"`
+	Found      int32  `json:"found,omitempty" example:"20"`
+	Saved      int32  `json:"saved,omitempty" example:"15"`
+	MediaType  string `json:"mediaType,omitempty" example:"image"`
+	Source     string `json:"source,omitempty" example:"openverse"`
+	Bytes      int64  `json:"bytes,omitempty" example:"1048576"`
+	DurationMs int64  `json:"durationMs,omitempty" example:"1250"`
+	Reason     string `json:"reason,omitempty" example:"duplicate"`
+	Error      string `json:"error,omitempty"`
+}
+
+// MaterialEventRsp 流程事件条目（业务端与管理端同形：detail 写入侧已脱敏）。
+type MaterialEventRsp struct {
+	ID       string              `json:"id" example:"665f1a2b3c4d5e6f70819293"`
+	SourceID string              `json:"sourceID,omitempty" example:"665f1a2b3c4d5e6f70819293"`
+	TaskID   string              `json:"taskID,omitempty" example:"665f1a2b3c4d5e6f70819444"`
+	AssetID  string              `json:"assetID,omitempty" example:"665f1a2b3c4d5e6f70819999"`
+	Attempt  int32               `json:"attempt,omitempty" example:"1"`
+	Stage    string              `json:"stage" example:"collect" enums:"collect,archive,caption,refine,screen,review,export"`
+	Event    string              `json:"event" example:"collect.task.started"`
+	Level    string              `json:"level" example:"info" enums:"info,warn,error"`
+	At       time.Time           `json:"at"`
+	Detail   MaterialEventDetail `json:"detail"`
+}
+
+// ListMaterialEventsRsp 流程事件列表（按 at 升序）。
+type ListMaterialEventsRsp struct {
+	Events []MaterialEventRsp `json:"events"`
+}
