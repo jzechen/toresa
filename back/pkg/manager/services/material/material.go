@@ -350,6 +350,7 @@ func (h *Handler) run(task mdb.CollectTask) {
 		klog.ErrorS(err, "mark collect task running failed", "taskID", task.Id_)
 		return
 	}
+	h.emitCollectTaskStarted(ctx, task)
 
 	if task.MediaType != mdb.MediaTypeImage {
 		// 音频（#63）与视频/3D（#73）采集把文件下载入 MinIO；桶在任务级确保一次
@@ -360,6 +361,7 @@ func (h *Handler) run(task mdb.CollectTask) {
 	}
 	found, saved := int32(0), int32(0)
 	for page := int32(1); page <= task.Pages; page++ {
+		prevFound, prevSaved := found, saved
 		var err error
 		switch task.Type {
 		case mdb.CollectTaskTypeNASA:
@@ -387,6 +389,8 @@ func (h *Handler) run(task mdb.CollectTask) {
 		if err := h.updateProgress(task.Id_, page, found, saved); err != nil {
 			klog.ErrorS(err, "update collect task progress failed", "taskID", task.Id_)
 		}
+		// 流程事件（#116）：页级命中/入库数（页内增量，非累计）
+		h.emitCollectPageDone(ctx, task.Id_, page, found-prevFound, saved-prevSaved)
 	}
 
 	if err := h.updateStatus(task.Id_, mdb.CollectTaskSucceeded, ""); err != nil {
@@ -443,11 +447,13 @@ func (h *Handler) saveSourceMaterial(ctx context.Context, task mdb.CollectTask, 
 	_, err := h.source.InsertOne(ctx, sm)
 	if isDuplicateKeyError(err) {
 		klog.V(4).InfoS("skip duplicated source material", "sourceURL", sm.SourceURL)
+		h.emitCollectItemSkipped(ctx, task.Id_, sm.Id_, "duplicate", "")
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	h.emitCollectItemSaved(ctx, task.Id_, sm.Id_)
 	return true, nil
 }
 
@@ -499,4 +505,6 @@ func (h *Handler) fail(taskID string, cause error) {
 	if err := h.updateStatus(taskID, mdb.CollectTaskFailed, cause.Error()); err != nil {
 		klog.ErrorS(err, "mark collect task failed failed", "taskID", taskID)
 	}
+	// 流程事件（#116）：任务失败落错误消息（emit 内截断，旁路不中断）
+	h.emitCollectTaskFailed(context.Background(), taskID, cause.Error())
 }

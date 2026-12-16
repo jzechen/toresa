@@ -96,6 +96,7 @@ func (h *Handler) savePolyHavenModel(ctx context.Context, task mdb.CollectTask, 
 	}
 	if exists {
 		klog.V(4).InfoS("skip duplicated polyhaven source material", "sourceID", id)
+		h.emitCollectItemSkipped(ctx, task.Id_, id, "duplicate", "")
 		return false, nil
 	}
 
@@ -106,6 +107,7 @@ func (h *Handler) savePolyHavenModel(ctx context.Context, task mdb.CollectTask, 
 	_, res := files.PickResolution()
 	if res == nil || res.GLTF.URL == "" {
 		klog.V(4).InfoS("skip polyhaven asset without gltf files", "assetID", asset.AssetID)
+		h.emitCollectItemSkipped(ctx, task.Id_, id, "no_file", "")
 		return false, nil
 	}
 	limit := h.conf.Sources.MaxDownloadBytes
@@ -117,6 +119,7 @@ func (h *Handler) savePolyHavenModel(ctx context.Context, task mdb.CollectTask, 
 	}
 	if total > limit {
 		klog.V(4).InfoS("skip polyhaven asset over bundle limit", "assetID", asset.AssetID, "total", total)
+		h.emitCollectItemSkipped(ctx, task.Id_, id, "oversize", "")
 		return false, nil
 	}
 

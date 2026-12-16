@@ -75,6 +75,47 @@ func (h *Handler) emitArchive(ctx context.Context, sourceID, event, level string
 	h.emit(ctx, &evt)
 }
 
+// emitCollectTaskStarted 采集任务开始（参数摘要：关键词/页数/类型/媒体类型）。
+func (h *Handler) emitCollectTaskStarted(ctx context.Context, task mdb.CollectTask) {
+	h.emitCollect(ctx, task.Id_, "", mdb.EventCollectTaskStarted, mdb.EventLevelInfo, &mdb.EventDetail{
+		Keyword:   task.Keyword,
+		Pages:     task.Pages,
+		MediaType: task.MediaType,
+		Source:    task.Type,
+	})
+}
+
+// emitCollectPageDone 一页采集完成（页内命中/入库数，非累计值）。
+func (h *Handler) emitCollectPageDone(ctx context.Context, taskID string, page, found, saved int32) {
+	h.emitCollect(ctx, taskID, "", mdb.EventCollectPageDone, mdb.EventLevelInfo, &mdb.EventDetail{
+		Page:  page,
+		Found: found,
+		Saved: saved,
+	})
+}
+
+// emitCollectItemSaved 单条源素材入库（source_id 落事件，详情页按源聚合可见）。
+func (h *Handler) emitCollectItemSaved(ctx context.Context, taskID, sourceID string) {
+	h.emitCollect(ctx, taskID, sourceID, mdb.EventCollectItemSaved, mdb.EventLevelInfo, nil)
+}
+
+// emitCollectItemSkipped 单条源素材未入库：reason 为短标识（duplicate/
+// license_excluded/no_file），失败降级时 errMsg 带错误消息、级别 warn。
+func (h *Handler) emitCollectItemSkipped(ctx context.Context, taskID, sourceID, reason, errMsg string) {
+	level := mdb.EventLevelInfo
+	detail := mdb.EventDetail{Reason: reason}
+	if errMsg != "" {
+		detail.Error = errMsg
+		level = mdb.EventLevelWarn
+	}
+	h.emitCollect(ctx, taskID, sourceID, mdb.EventCollectItemSkipped, level, &detail)
+}
+
+// emitCollectTaskFailed 采集任务失败（错误消息，emit 内截断）。
+func (h *Handler) emitCollectTaskFailed(ctx context.Context, taskID, errMsg string) {
+	h.emitCollect(ctx, taskID, "", mdb.EventCollectTaskFailed, mdb.EventLevelError, &mdb.EventDetail{Error: errMsg})
+}
+
 // ListMaterialEvents 流程事件查询（spec §5）：按谱系锚点（sourceID/taskID/
 // assetID，至少一个）过滤，stage 可选，after 为 RFC3339 增量游标（at > after），
 // 按 at 升序（同毫秒按 _id 即插入序）。limit 缺省 100、上限 200（绑定层与服务层双保险）。
