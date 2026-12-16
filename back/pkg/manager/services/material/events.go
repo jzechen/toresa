@@ -264,7 +264,7 @@ func (h *Handler) emitReviewDecision(ctx context.Context, asset *mdb.Asset, deci
 // source/task/asset 三个维度——任务级事件只带 task_id，条目级事件带
 // source_id——详情页按谱系聚合需一次取全）；taskID 可重复传（#117：采集
 // 任务与历次改造任务一并纳入）；stage/level/after 与锚点取值为 AND
-//（level 过滤对应验收「按阶段与级别筛选」，#117）。
+// （level 过滤对应验收「按阶段与级别筛选」，#117）。
 // after 为 RFC3339 增量游标（at > after），按 at 升序（同毫秒按 _id 即插入序）。
 // limit 缺省 100、上限 200（绑定层与服务层双保险）。
 // 已知边界：游标为毫秒精度，同毫秒内后写入的事件会被 $gt 排除——事件突发
