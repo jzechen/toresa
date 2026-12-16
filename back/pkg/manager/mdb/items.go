@@ -228,11 +228,41 @@ type CollectTask struct {
 	UpdatedAt  time.Time `bson:"updated_at"`
 }
 
-// Export 导出包：一次批量导出（勾选的已上架素材）的异步打包任务。
+// 导出选择项类别（票 #118，spec material-lineage §4.1）：谱系上的阶段产物。
+// log 类别随 #119（流程日志）加入。
+const (
+	ExportKindSource   = "source"   // 源素材原文件
+	ExportKindCaption  = "caption"  // 某次尝试的特征描述
+	ExportKindVariant  = "variant"  // 改造变体
+	ExportKindSnapshot = "snapshot" // 3D 变体快照
+)
+
+// ExportItem 导出选择项（票 #118，spec §4.1）：勾选的谱系阶段产物，
+// 归一化后落库于 exports.items。attempt 仅 caption 语义必需（第几次尝试的
+// 特征描述，缺省取最新）；variant/snapshot 的 id 为全局唯一 assetID，
+// attempt 随文档，请求值仅作提示不参与寻址。
+type ExportItem struct {
+	Kind    string `bson:"kind"`
+	ID      string `bson:"id"`
+	Attempt int32  `bson:"attempt,omitempty"`
+}
+
+// Export 导出包：一次批量导出（勾选的谱系阶段产物）的异步打包任务。
 // 素材文件与 zip 产物都在 MinIO，这里只存任务状态与产物指针（ADR-0004）。
 type Export struct {
-	Id_       string    `bson:"_id"`
-	AssetIDs  []string  `bson:"asset_ids"` // 本次导出的素材（已上架）
+	Id_ string `bson:"_id"`
+	// AssetIDs 兼容字段：本次导出的变体素材 id（去重保序）。items 契约（票 #118）
+	// 下由归一化的 variant 项回填，旧 assetIDs 请求原样保留，旧查询不破坏。
+	AssetIDs []string `bson:"asset_ids,omitempty"`
+	// Items 归一化后的选择项（票 #118，spec §4.1）：assetIDs 旧契约折算为
+	// variant 项后与显式 items 合并去重，打包只消费本字段
+	Items []ExportItem `bson:"items,omitempty"`
+	// includeUpstream/includeLogs 打包开关（spec §4.1，缺省均 true）：
+	// upstream 补全选中项的源文件与对应尝试 caption；logs 随 #119 落 JSONL
+	IncludeUpstream bool `bson:"include_upstream"`
+	IncludeLogs     bool `bson:"include_logs"`
+	// Warnings 打包警告（图片源归档失败等，票 #118）：非致命、同步进 manifest
+	Warnings  []string  `bson:"warnings,omitempty"`
 	Status    string    `bson:"status"`
 	ObjectKey string    `bson:"object_key,omitempty"` // zip 产物的 MinIO key（ready 后有效）
 	SizeBytes int64     `bson:"size_bytes"`           // zip 字节数（ready 后有效）

@@ -70,7 +70,11 @@ func newInternalTestStores(t *testing.T) *Handler {
 	require.NoError(t, err)
 	sourceColl, err := mgo.GetCollection(db, mdb.SourceMaterialCollection)
 	require.NoError(t, err)
-	return &Handler{store: store, asset: assetColl, expo: expoColl, source: sourceColl}
+	attemptColl, err := mgo.GetCollection(db, mdb.SourceAttemptCollection)
+	require.NoError(t, err)
+	refineColl, err := mgo.GetCollection(db, mdb.RefineTaskCollection)
+	require.NoError(t, err)
+	return &Handler{store: store, asset: assetColl, expo: expoColl, source: sourceColl, attempt: attemptColl, refine: refineColl}
 }
 
 // TestCreateExportRejectsOversizedVariantObjects 源图小、变体大仍被拒：
@@ -178,7 +182,24 @@ func TestRunExportMarksFailedWhenObjectMissing(t *testing.T) {
 	h := newInternalTestStores(t)
 
 	now := time.Now()
-	_, err := h.asset.InsertOne(context.Background(), mdb.Asset{
+	// 源素材已归档（本地对象在），排除按需归档的网络路径——本用例只钉
+	// 「打包期变体对象缺失」分支
+	err := h.store.Put(context.Background(), "sources/tiny.jpg", []byte("tiny jpg"), "image/jpeg")
+	require.NoError(t, err)
+	_, err = h.source.InsertOne(context.Background(), mdb.SourceMaterial{
+		Id_:         "src-tiny",
+		MediaType:   "image",
+		Keyword:     "dog",
+		Title:       "tiny source",
+		SourceURL:   "https://example.org/tiny.jpg",
+		StorageKey:  "sources/tiny.jpg",
+		License:     "by",
+		Status:      mdb.SourceMaterialCollected,
+		CollectedAt: now,
+		UpdatedAt:   now,
+	})
+	require.NoError(t, err)
+	_, err = h.asset.InsertOne(context.Background(), mdb.Asset{
 		Id_:        "asset-vanished",
 		MediaType:  "image",
 		SourceID:   "src-tiny",
