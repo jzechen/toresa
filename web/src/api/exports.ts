@@ -28,7 +28,9 @@ export interface CreateExportReq {
   assetIDs?: string[]
   /** 补全选中项的上游（源文件与对应尝试 caption），缺省 true */
   includeUpstream?: boolean
-  /** 随包附流程日志（JSONL 内容为 #119 范围），缺省 true */
+  /** 完整谱系（票 #119）：选中 source 时带入该源全部尝试的变体/快照/caption/日志，缺省 false */
+  includeDownstream?: boolean
+  /** 随包附流程日志（每源一份 JSONL），缺省 true */
   includeLogs?: boolean
 }
 
@@ -40,6 +42,8 @@ export interface ExportRsp {
   exportID: string
   status: ExportStatus
   downloadURL: string
+  /** 打包警告（图片源归档失败等，票 #119：与 manifest.warnings 同步），无警告缺省 */
+  warnings?: string[]
 }
 
 /** 单包选择项上限（与后端绑定校验一致） */
