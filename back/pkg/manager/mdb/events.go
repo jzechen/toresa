@@ -48,6 +48,10 @@ const (
 	EventScreenVariantResult = "screen.variant.result" // 变体初筛结果（#117）
 
 	EventReviewDecision = "review.decision" // 终审裁决（#117；审核人/理由随 #120）
+
+	EventExportCreated = "export.created" // 导出包创建（#118）
+	EventExportReady   = "export.ready"   // 导出包就绪可下载（#118）
+	EventExportFailed  = "export.failed"  // 导出打包失败（#118）
 )
 
 // 流程事件级别。

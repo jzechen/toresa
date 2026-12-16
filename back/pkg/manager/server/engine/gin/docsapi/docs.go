@@ -1240,7 +1240,7 @@ const docTemplate = `{
         },
         "/v1/collector/manager/material/exports": {
             "post": {
-                "description": "对勾选的已上架素材发起异步打包导出；单包上限 500 条且 1 GiB。返回导出包 ID，状态经轮询端点查询。",
+                "description": "按 items 勾选谱系阶段产物（source/caption/variant/snapshot）异步打包导出，旧 assetIDs 契约兼容；includeUpstream 缺省补全上游。任意状态可导出。单包上限 500 项且 1 GiB。返回导出包 ID，状态经轮询端点查询。",
                 "consumes": [
                     "application/json"
                 ],
@@ -1253,7 +1253,7 @@ const docTemplate = `{
                 "summary": "发起批量导出",
                 "parameters": [
                     {
-                        "description": "勾选的已上架素材 ID 列表（≤500）",
+                        "description": "导出选择项（items 或旧 assetIDs）",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -1282,13 +1282,13 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "参数校验失败（条数超限等）",
+                        "description": "参数校验失败（条数超限、kind 非法、体积超限等）",
                         "schema": {
                             "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
                         }
                     },
-                    "409": {
-                        "description": "与当前状态冲突",
+                    "404": {
+                        "description": "选择项引用的对象不存在",
                         "schema": {
                             "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
                         }
@@ -1363,7 +1363,7 @@ const docTemplate = `{
         },
         "/v1/collector/manager/material/exports/{exportID}/file": {
             "get": {
-                "description": "下载导出包 zip（素材文件 + metadata.json 清单），以附件形式返回。",
+                "description": "下载导出包 zip（按谱系组织的阶段产物 + manifest.json 清单），以附件形式返回。",
                 "produces": [
                     "application/zip"
                 ],
@@ -2630,14 +2630,11 @@ const docTemplate = `{
         },
         "github_com_jzechen_toresa_pkg_manager_dto.CreateExportReq": {
             "type": "object",
-            "required": [
-                "assetIDs"
-            ],
             "properties": {
                 "assetIDs": {
+                    "description": "旧契约（票 #36）：等价于一组 variant 项，与 items 合并后归一",
                     "type": "array",
                     "maxItems": 500,
-                    "minItems": 1,
                     "items": {
                         "type": "string"
                     },
@@ -2645,6 +2642,23 @@ const docTemplate = `{
                         "665f1a2b3c4d5e6f70819999",
                         "665f1a2b3c4d5e6f70819998"
                     ]
+                },
+                "includeLogs": {
+                    "description": "IncludeLogs 随包附流程日志（JSONL 内容为 #119 范围），缺省 true",
+                    "type": "boolean",
+                    "example": true
+                },
+                "includeUpstream": {
+                    "description": "IncludeUpstream 补全选中项的上游（源文件与对应尝试 caption），缺省 true",
+                    "type": "boolean",
+                    "example": true
+                },
+                "items": {
+                    "type": "array",
+                    "maxItems": 500,
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ExportItem"
+                    }
                 }
             }
         },
@@ -2676,6 +2690,34 @@ const docTemplate = `{
                         "reject"
                     ],
                     "example": "publish"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ExportItem": {
+            "type": "object",
+            "required": [
+                "id",
+                "kind"
+            ],
+            "properties": {
+                "attempt": {
+                    "type": "integer",
+                    "example": 2
+                },
+                "id": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "example": "665f1a2b3c4d5e6f70819999"
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "source",
+                        "caption",
+                        "variant",
+                        "snapshot"
+                    ],
+                    "example": "variant"
                 }
             }
         },

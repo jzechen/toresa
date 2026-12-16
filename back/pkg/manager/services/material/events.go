@@ -362,3 +362,26 @@ func materialEventToRsp(e *mdb.MaterialEvent) dto.MaterialEventRsp {
 		},
 	}
 }
+
+// emitExport 导出事件（spec §5 export 阶段，票 #118）：导出是跨源操作，按涉及
+// 的源素材各落一条（source_id 锚定，详情页时间线可见；一次导出涉及 N 个源即
+// N 条，事件量以导出条数上限为界）。失败以 error 级携带错误消息。
+func (h *Handler) emitExport(ctx context.Context, sourceID, event, level string, detail *mdb.EventDetail) {
+	evt := mdb.MaterialEvent{
+		SourceID: sourceID,
+		Stage:    mdb.EventStageExport,
+		Event:    event,
+		Level:    level,
+	}
+	if detail != nil {
+		evt.Detail = *detail
+	}
+	h.emit(ctx, &evt)
+}
+
+// emitExportPerSource 对导出涉及的每个源素材落一条导出事件。
+func (h *Handler) emitExportPerSource(ctx context.Context, sourceIDs []string, event, level string, detail *mdb.EventDetail) {
+	for _, sourceID := range sourceIDs {
+		h.emitExport(ctx, sourceID, event, level, detail)
+	}
+}

@@ -136,7 +136,7 @@ export default function PublishedGridPage() {
     setExportMsg(t('published.exportCreating'))
     setExportMsgIsError(false)
     try {
-      const { exportID } = await createExport([...checked])
+      const { exportID } = await createExport({ assetIDs: [...checked] })
       setExportMsg(t('published.exportPacking'))
       const done = await pollExportUntilDone(exportID)
       if (done.status === 'failed') {

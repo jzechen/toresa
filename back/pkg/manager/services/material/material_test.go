@@ -29,6 +29,7 @@ import (
 	"github.com/jzechen/toresa/pkg/manager/config"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	managergin "github.com/jzechen/toresa/pkg/manager/server/engine/gin"
+	"github.com/jzechen/toresa/pkg/manager/server/rate"
 	"github.com/jzechen/toresa/pkg/manager/services"
 	"github.com/jzechen/toresa/pkg/manager/storage"
 	"github.com/stretchr/testify/require"
@@ -323,8 +324,17 @@ func startMongo(t *testing.T) mdb.Interface {
 // newTestEngine 装配真实的 gin 引擎 + 素材域服务，供 HTTP API 序列驱动。
 func newTestEngine(t *testing.T, cfg *config.CollectorManager, mgo mdb.Interface) http.Handler {
 	t.Helper()
+	disableTestRateLimit()
 	svc := services.NewHandler(cfg, mgo)
 	return managergin.NewGinEngine(svc).CreateHandler()
+}
+
+// disableTestRateLimit 解除进程级限流共享桶：限流器为全进程单例（默认
+// 10/s 突发 100），HTTP 驱动的用例共享同一桶，高频轮询用例累计消耗后
+// 会在后续用例上偶发 429（TestRefinementValidation 等基线 flake 的成因，
+// #118 新增导出用例后触发更频繁）。测试引擎一律解除限流。
+func disableTestRateLimit() {
+	rate.InitRateLimiter(&config.ServerConfig{Limit: 100000, Burst: 1000000})
 }
 
 func newTestConfig(baseURL string) *config.CollectorManager {
@@ -793,6 +803,7 @@ func newRefineTestEngine(t *testing.T, fakeOV *fakeOpenverse, fakeGen *fakeGener
 		},
 	}
 	cfg.Storage = storageCfg
+	disableTestRateLimit()
 	svc := services.NewHandler(cfg, mgo)
 	return managergin.NewGinEngine(svc).CreateHandler(), mgo
 }

@@ -235,6 +235,16 @@
     "archiveErrorHint": "Source file not archived yet; previewing via external link: {{msg}}",
     "modelFallbackAlt": "3D preview unavailable, showing source thumbnail",
     "previewUnavailable": "Nothing to preview",
+    "exportSelectedCount": "{{count}} item(s) selected",
+    "exportSelected": "Export selected",
+    "exportIncludeUpstream": "Include upstream",
+    "exportIncludeLogs": "Include process log",
+    "exportSelectSource": "Export source",
+    "exportSelectCaption": "Export this caption",
+    "exportSelectVariant": "Export variant #{{no}}",
+    "exportConfirmTitle": "Confirm export of non-published items",
+    "exportConfirmNonPublic": "The selection includes {{count}} non-published item(s) (rejected or superseded). Their status will be recorded as-is in the manifest. Continue?",
+    "exportConfirmGo": "Continue export",
     "tab": {
       "overview": "Overview",
       "source": "Source",
@@ -344,6 +354,11 @@
         },
         "review": {
           "decision": "Review decision: {{decision}}"
+        },
+        "export": {
+          "created": "Export package created",
+          "ready": "Export package ready to download",
+          "failed": "Export packing failed: {{error}}"
         }
       }
     }

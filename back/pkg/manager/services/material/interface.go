@@ -59,10 +59,11 @@ type Interface interface {
 	// DownloadAsset 下载已上架素材文件，附许可证与署名元数据
 	DownloadAsset(ctx context.Context, req *dto.AssetURIReq) (*dto.DownloadAssetRsp, error)
 
-	// CreateExport 发起批量导出：创建导出包并异步打包（spec §7.4）
+	// CreateExport 发起批量导出：按谱系勾选阶段产物（items 契约，旧 assetIDs
+	// 兼容），创建导出包并异步打包（spec material-lineage §4，票 #118）
 	CreateExport(ctx context.Context, req *dto.CreateExportReq) (*dto.CreateExportRsp, error)
 	// GetExport 查询导出包打包状态（pending|packing|ready|failed）
 	GetExport(ctx context.Context, req *dto.GetExportReq) (*dto.ExportRsp, error)
-	// GetExportFile 读取导出包 zip（素材文件 + metadata.json 清单）
+	// GetExportFile 读取导出包 zip（阶段产物 + manifest.json 清单）
 	GetExportFile(ctx context.Context, req *dto.GetExportReq) (*dto.ExportFileRsp, error)
 }

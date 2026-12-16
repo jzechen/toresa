@@ -10,6 +10,9 @@
  * 尝试选择器（#115，缺省最新），特征描述页签按尝试展示历史 caption。
  * 「流程日志」页签为 #116 实现：事件时间线（at 升序）+ 阶段筛选；任务非终态
  * 时以 after 游标 3s 轮询增量（spec §5，不引入 SSE）。
+ * 导出操作条（票 #118，spec material-lineage §4）：源素材/特征描述/变体卡片
+ * 可勾选，底部操作条显示已选数量与「导出所选」，includeUpstream/includeLogs
+ * 可关；已淘汰/已取代项勾选后导出需二次确认。打包轮询与下载复用 #36 流程。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -29,6 +32,7 @@ import {
   listVariants,
   sourceThumbnailURL,
 } from '../../api/library'
+import { EXPORT_COUNT_LIMIT, ExportItem, createExport, pollExportUntilDone } from '../../api/exports'
 import { resolveAPIURL } from '../../api/client'
 import { MediaPreview } from '@/components/library/MediaPreview'
 import { SourceMediaPreview } from '@/components/media/SourceMediaPreview'
@@ -36,6 +40,9 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+
+/** 导出勾选框（先例：PublishedGridPage 的卡片勾选与列表勾选） */
+const CHECK_CLS = 'size-4 cursor-pointer accent-[var(--primary)]'
 
 /** 各状态 → 语言包键（status.* 组）；未知状态原样展示后端枚举 */
 const SOURCE_STATUS_KEYS: Record<string, string> = {
@@ -76,6 +83,13 @@ const ASSET_STATUS_KEYS: Record<string, string> = {
 const TRACE_TABS = ['overview', 'source', 'caption', 'variants', 'log'] as const
 type TraceTab = (typeof TRACE_TABS)[number]
 
+/** 导出选择项的稳定键（勾选状态判等用）：caption 带尝试号 */
+function exportItemKey(item: ExportItem): string {
+  return item.kind === 'caption' && item.attempt
+    ? `caption:${item.id}:${item.attempt}`
+    : `${item.kind}:${item.id}`
+}
+
 /** 流程事件阶段全集（spec §5；采集/归档本票已产生，其余随 #117/#118） */
 const EVENT_STAGES = ['collect', 'archive', 'caption', 'refine', 'screen', 'review', 'export'] as const
 
@@ -108,6 +122,15 @@ export default function SourceTracePage() {
   const [activeAttempt, setActiveAttempt] = useState<number | null>(null)
   /** 弹窗预览中的变体（全模态，含已淘汰） */
   const [preview, setPreview] = useState<AssetRsp | null>(null)
+  /** 导出操作条（票 #118）：勾选的阶段产物与打包开关（spec §4.1 缺省均开） */
+  const [selected, setSelected] = useState<ExportItem[]>([])
+  const [includeUpstream, setIncludeUpstream] = useState(true)
+  const [includeLogs, setIncludeLogs] = useState(true)
+  const [exporting, setExporting] = useState(false)
+  const [exportMsg, setExportMsg] = useState('')
+  const [exportMsgIsError, setExportMsgIsError] = useState(false)
+  /** 已淘汰/已取代项导出的二次确认弹窗（spec §4.1） */
+  const [confirmOpen, setConfirmOpen] = useState(false)
 
   const load = useCallback(async () => {
     if (!sourceID) return
@@ -154,6 +177,72 @@ export default function SourceTracePage() {
     void load()
   }, [load])
 
+  /* ---------------------------------------------------------------- */
+  /* 导出操作条（票 #118）                                              */
+  /* ---------------------------------------------------------------- */
+
+  const toggleExportItem = useCallback((item: ExportItem) => {
+    setSelected((prev) => {
+      const key = exportItemKey(item)
+      return prev.some((x) => exportItemKey(x) === key)
+        ? prev.filter((x) => exportItemKey(x) !== key)
+        : [...prev, item]
+    })
+  }, [])
+
+  /** 已勾选的未上架变体数（已淘汰/已取代）：导出前需二次确认（spec §4.1） */
+  const nonPublicCount = variants.filter(
+    (a) =>
+      (a.status === 'rejected' || a.status === 'superseded') &&
+      selected.some((it) => it.kind === 'variant' && it.id === a.assetID),
+  ).length
+
+  /** 发起导出 → 轮询打包状态 → 就绪后触发 zip 下载（复用 #36 流程） */
+  const startExport = async () => {
+    if (exporting || selected.length === 0) return
+    setExporting(true)
+    setExportMsg(t('published.exportCreating'))
+    setExportMsgIsError(false)
+    try {
+      const { exportID } = await createExport({ items: selected, includeUpstream, includeLogs })
+      setExportMsg(t('published.exportPacking'))
+      const done = await pollExportUntilDone(exportID)
+      if (done.status === 'failed') {
+        setExportMsgIsError(true)
+        setExportMsg(t('published.exportFailed'))
+        return
+      }
+      // 就绪：借助隐藏 <a> 触发浏览器下载 zip（同 PublishedGridPage）
+      const link = document.createElement('a')
+      link.href = resolveAPIURL(done.downloadURL)
+      link.download = `toresa-export-${exportID}.zip`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      setExportMsg(t('published.exportReady'))
+      setSelected([])
+    } catch (err) {
+      setExportMsgIsError(true)
+      setExportMsg(err instanceof Error ? err.message : t('published.exportError'))
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const onExportClick = () => {
+    if (exporting || selected.length === 0) return
+    if (nonPublicCount > 0) {
+      setConfirmOpen(true)
+      return
+    }
+    void startExport()
+  }
+
+  const clearExportSelection = () => {
+    setSelected([])
+    setExportMsg('')
+  }
+
   return (
     <div className="mx-auto w-full max-w-5xl">
       <div className="mb-2">
@@ -199,6 +288,22 @@ export default function SourceTracePage() {
             onPreview={setPreview}
             activeAttempt={activeAttempt}
             onAttemptChange={setActiveAttempt}
+            selected={selected}
+            onToggleExportItem={toggleExportItem}
+          />
+          {/* 导出操作条（票 #118）：已选数量 + 打包开关 + 导出所选 */}
+          <ExportBar
+            count={selected.length}
+            overLimit={selected.length > EXPORT_COUNT_LIMIT}
+            exporting={exporting}
+            message={exportMsg}
+            messageIsError={exportMsgIsError}
+            includeUpstream={includeUpstream}
+            includeLogs={includeLogs}
+            onToggleUpstream={setIncludeUpstream}
+            onToggleLogs={setIncludeLogs}
+            onExport={onExportClick}
+            onClear={clearExportSelection}
           />
         </>
       )}
@@ -221,6 +326,26 @@ export default function SourceTracePage() {
       <Dialog open={preview != null} onOpenChange={(o) => { if (!o) setPreview(null) }}>
         <DialogContent aria-describedby={undefined}>
           {preview && <VariantDetail asset={preview} />}
+        </DialogContent>
+      </Dialog>
+
+      {/* 未上架项导出二次确认（票 #118，spec §4.1：rejected/superseded 显式确认） */}
+      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <DialogContent aria-describedby={undefined} className="max-w-md">
+          <DialogTitle className="text-sm">{t('trace.exportConfirmTitle')}</DialogTitle>
+          <CardContent className="flex flex-col gap-3">
+            <p className="text-sm text-muted-foreground">
+              {t('trace.exportConfirmNonPublic', { count: nonPublicCount })}
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" size="sm" onClick={() => setConfirmOpen(false)}>
+                {t('common.cancel')}
+              </Button>
+              <Button size="sm" onClick={() => { setConfirmOpen(false); void startExport() }}>
+                {t('trace.exportConfirmGo')}
+              </Button>
+            </div>
+          </CardContent>
         </DialogContent>
       </Dialog>
     </div>
@@ -366,6 +491,8 @@ function TabContent({
   onPreview,
   activeAttempt,
   onAttemptChange,
+  selected,
+  onToggleExportItem,
 }: {
   trace: MaterialTraceRsp
   variants: AssetRsp[]
@@ -374,14 +501,17 @@ function TabContent({
   onPreview: (asset: AssetRsp) => void
   activeAttempt: number | null
   onAttemptChange: (attempt: number | null) => void
+  /** 导出操作条（票 #118）：勾选状态与切换回调 */
+  selected: ExportItem[]
+  onToggleExportItem: (item: ExportItem) => void
 }) {
   const { t } = useTranslation()
   const { collect, refinements } = trace
   switch (tab) {
     case 'source':
-      return <SourceMediaCard trace={trace} />
+      return <SourceMediaCard trace={trace} selected={selected} onToggle={onToggleExportItem} />
     case 'caption':
-      return <CaptionCard trace={trace} attempts={trace.attempts ?? []} />
+      return <CaptionCard trace={trace} attempts={trace.attempts ?? []} selected={selected} onToggle={onToggleExportItem} />
     case 'variants':
       return (
         <VariantsCard
@@ -391,6 +521,8 @@ function TabContent({
           onAttemptChange={onAttemptChange}
           refinements={refinements}
           onPreview={onPreview}
+          selected={selected}
+          onToggle={onToggleExportItem}
         />
       )
     case 'log':
@@ -408,6 +540,95 @@ function TabContent({
         </>
       )
   }
+}
+
+/* ---------------------------------------------------------------- */
+/* 导出操作条（票 #118，spec §4.1/§4.3）                              */
+/* ---------------------------------------------------------------- */
+
+/** 底部导出操作条：已选数量、「导出所选」按钮与打包开关（includeUpstream/
+ * includeLogs，spec §4.1 缺省均开）；超限提示（上限 500，后端同样校验）；
+ * 打包过程消息复用 #36 的 published.* 文案 */
+function ExportBar({
+  count,
+  overLimit,
+  exporting,
+  message,
+  messageIsError,
+  includeUpstream,
+  includeLogs,
+  onToggleUpstream,
+  onToggleLogs,
+  onExport,
+  onClear,
+}: {
+  count: number
+  overLimit: boolean
+  exporting: boolean
+  message: string
+  messageIsError: boolean
+  includeUpstream: boolean
+  includeLogs: boolean
+  onToggleUpstream: (v: boolean) => void
+  onToggleLogs: (v: boolean) => void
+  onExport: () => void
+  onClear: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="sticky bottom-2 z-10 mt-4" data-testid="trace-export-bar">
+      <Card>
+        <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
+          <span className="text-sm font-medium" data-testid="trace-export-count">
+            {t('trace.exportSelectedCount', { count })}
+          </span>
+          {overLimit && (
+            <span className="text-xs text-destructive">{t('published.overLimit', { limit: EXPORT_COUNT_LIMIT })}</span>
+          )}
+          <span className="flex-1" />
+          <label className="flex cursor-pointer items-center gap-1.5 text-sm text-muted-foreground">
+            <input
+              type="checkbox"
+              className={CHECK_CLS}
+              checked={includeUpstream}
+              onChange={(e) => onToggleUpstream(e.target.checked)}
+            />
+            {t('trace.exportIncludeUpstream')}
+          </label>
+          <label className="flex cursor-pointer items-center gap-1.5 text-sm text-muted-foreground">
+            <input
+              type="checkbox"
+              className={CHECK_CLS}
+              checked={includeLogs}
+              onChange={(e) => onToggleLogs(e.target.checked)}
+            />
+            {t('trace.exportIncludeLogs')}
+          </label>
+          <Button
+            size="sm"
+            disabled={exporting || count === 0 || overLimit}
+            onClick={onExport}
+            data-testid="trace-export-button"
+          >
+            {t('trace.exportSelected')}
+          </Button>
+          {count > 0 && (
+            <Button variant="ghost" size="sm" onClick={onClear}>
+              {t('published.clearSelection')}
+            </Button>
+          )}
+          {message && (
+            <span
+              className={`w-full text-xs ${messageIsError ? 'text-destructive' : 'text-muted-foreground'}`}
+              role="status"
+            >
+              {message}
+            </span>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  )
 }
 
 /* ---------------------------------------------------------------- */
@@ -892,16 +1113,37 @@ function RefinementsCard({ refinements }: { refinements: MaterialTraceRsp['refin
 /** 源素材页签（票 #113 页签骨架 + #114 全模态预览）：预览由 SourceMediaPreview
  * 提供——image/audio/video 走源文件端点直出（Range 可拖动），3D 源素材经
  * zip 条目端点加载 gltf，zip 缺失/损坏时回退来源缩略图；归档失败在预览下方
- * 提示「仅外链」。卡片保留署名义务与来源链接 */
-function SourceMediaCard({ trace }: { trace: MaterialTraceRsp }) {
+ * 提示「仅外链」。卡片保留署名义务与来源链接。票 #118 起可勾选导出源素材 */
+function SourceMediaCard({
+  trace,
+  selected,
+  onToggle,
+}: {
+  trace: MaterialTraceRsp
+  selected: ExportItem[]
+  onToggle: (item: ExportItem) => void
+}) {
   const { t } = useTranslation()
   const s = trace.source
+  const checked = selected.some((it) => exportItemKey(it) === `source:${s.sourceID}`)
   return (
     <Card className="mb-4" data-testid="trace-source-media">
       <CardContent className="flex flex-col gap-3">
         <div className="flex items-center gap-2">
           <h3 className="text-base font-semibold">{s.title || t('common.untitled')}</h3>
           <Badge variant="outline">{s.mediaType}</Badge>
+          <span className="flex-1" />
+          <label className="flex cursor-pointer items-center gap-1.5 text-sm text-muted-foreground">
+            <input
+              type="checkbox"
+              className={CHECK_CLS}
+              data-testid="trace-export-source"
+              aria-label={t('trace.exportSelectSource')}
+              checked={checked}
+              onChange={() => onToggle({ kind: 'source', id: s.sourceID })}
+            />
+            {t('trace.exportSelectSource')}
+          </label>
         </div>
         <SourceMediaPreview source={s} />
         <dl className="grid grid-cols-[72px_1fr] gap-x-3 gap-y-1 text-[13px]">
@@ -932,15 +1174,44 @@ function SourceMediaCard({ trace }: { trace: MaterialTraceRsp }) {
 
 /** 特征描述（Caption，ADR-0003）：语音源为转写文本。票 #115 起按尝试展示
  * 历史 caption（最新在前）；无尝试文档的存量源素材回退 source.caption */
-function CaptionCard({ trace, attempts }: { trace: MaterialTraceRsp; attempts: SourceAttemptRsp[] }) {
+function CaptionCard({
+  trace,
+  attempts,
+  selected,
+  onToggle,
+}: {
+  trace: MaterialTraceRsp
+  attempts: SourceAttemptRsp[]
+  selected: ExportItem[]
+  onToggle: (item: ExportItem) => void
+}) {
   const { t } = useTranslation()
   const s = trace.source
+  /** 该尝试 caption 是否已勾选（存量分支不带尝试号，后端按最新尝试解析） */
+  const captionChecked = (attempt?: number) =>
+    selected.some((it) => exportItemKey(it) === exportItemKey({ kind: 'caption', id: s.sourceID, attempt }))
   if (attempts.length === 0) {
     // 存量数据（无尝试文档）：沿用单 caption 展示
     return (
       <Card className="mb-4" data-testid="trace-caption">
         <CardContent className="flex flex-col gap-3">
-          <h3 className="text-base font-semibold">{t('trace.tab.caption')}</h3>
+          <div className="flex items-center gap-2">
+            <h3 className="text-base font-semibold">{t('trace.tab.caption')}</h3>
+            <span className="flex-1" />
+            {s.caption && (
+              <label className="flex cursor-pointer items-center gap-1.5 text-sm text-muted-foreground">
+                <input
+                  type="checkbox"
+                  className={CHECK_CLS}
+                  data-testid="trace-export-caption"
+                  aria-label={t('trace.exportSelectCaption')}
+                  checked={captionChecked(undefined)}
+                  onChange={() => onToggle({ kind: 'caption', id: s.sourceID })}
+                />
+                {t('trace.exportSelectCaption')}
+              </label>
+            )}
+          </div>
           {s.caption ? (
             <p className="text-sm break-words whitespace-pre-wrap">{s.caption}</p>
           ) : (
@@ -970,6 +1241,19 @@ function CaptionCard({ trace, attempts }: { trace: MaterialTraceRsp; attempts: S
                 <Badge variant="outline">{a.mode}</Badge>
                 <span className="flex-1" />
                 <span className="text-xs text-muted-foreground">{a.captionProfile || a.generateProfile}</span>
+                {a.caption && (
+                  <label className="flex cursor-pointer items-center gap-1.5 text-sm text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      className={CHECK_CLS}
+                      data-testid="trace-export-caption"
+                      aria-label={t('trace.exportSelectCaption')}
+                      checked={captionChecked(a.attempt)}
+                      onChange={() => onToggle({ kind: 'caption', id: s.sourceID, attempt: a.attempt })}
+                    />
+                    {t('trace.exportSelectCaption')}
+                  </label>
+                )}
               </div>
               {a.caption ? (
                 <p className="text-sm break-words whitespace-pre-wrap">{a.caption}</p>
@@ -1002,7 +1286,8 @@ function CaptionCard({ trace, attempts }: { trace: MaterialTraceRsp; attempts: S
 
 /** 当前尝试的变体（票 #115：尝试选择器缺省最新；含被拒与被取代，票 #113 起
  * 可见可预览）：按改造批次分组展示，每批标注该次改造的生成配置，便于比较
- * 同一批的多个再生成结果。历史尝试的变体状态如实标注（已被取代等） */
+ * 同一批的多个再生成结果。历史尝试的变体状态如实标注（已被取代等）。
+ * 票 #118 起变体卡片可勾选导出（勾选不触发预览） */
 function VariantsCard({
   variants,
   attempts,
@@ -1010,6 +1295,8 @@ function VariantsCard({
   onAttemptChange,
   refinements,
   onPreview,
+  selected,
+  onToggle,
 }: {
   variants: AssetRsp[]
   attempts: SourceAttemptRsp[]
@@ -1017,12 +1304,16 @@ function VariantsCard({
   onAttemptChange: (attempt: number | null) => void
   refinements: MaterialTraceRsp['refinements']
   onPreview: (asset: AssetRsp) => void
+  selected: ExportItem[]
+  onToggle: (item: ExportItem) => void
 }) {
   const { t } = useTranslation()
   const options = deriveAttemptOptions(attempts, variants)
   const current = activeAttempt ?? options[0]
   const shown = variants.filter((a) => assetAttempt(a) === current)
   const shownBatches = groupByBatch(shown)
+  const variantChecked = (assetID: string) =>
+    selected.some((it) => exportItemKey(it) === `variant:${assetID}`)
   return (
     <Card className="mb-4" data-testid="trace-assets">
       <CardContent>
@@ -1057,7 +1348,18 @@ function VariantsCard({
               </div>
               <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
                 {batch.assets.map((a) => (
-                  <AssetCard key={a.assetID} asset={a} onPreview={onPreview} />
+                  <div key={a.assetID} className="relative">
+                    {/* 勾选导出（票 #118）：覆盖在卡片左上角，点击不触发预览 */}
+                    <input
+                      type="checkbox"
+                      className={`absolute top-2 left-2 z-2 ${CHECK_CLS}`}
+                      data-testid="trace-export-variant"
+                      aria-label={t('trace.exportSelectVariant', { no: a.variantNo })}
+                      checked={variantChecked(a.assetID)}
+                      onChange={() => onToggle({ kind: 'variant', id: a.assetID })}
+                    />
+                    <AssetCard asset={a} onPreview={onPreview} />
+                  </div>
                 ))}
               </div>
             </div>

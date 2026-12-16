@@ -235,6 +235,16 @@
     "archiveErrorHint": "源站文件暂未归档，当前以外链形式预览：{{msg}}",
     "modelFallbackAlt": "3D 预览不可用，显示来源缩略图",
     "previewUnavailable": "暂无可预览的内容",
+    "exportSelectedCount": "已选 {{count}} 项",
+    "exportSelected": "导出所选",
+    "exportIncludeUpstream": "含上游产物",
+    "exportIncludeLogs": "含流程日志",
+    "exportSelectSource": "导出源素材",
+    "exportSelectCaption": "导出该特征描述",
+    "exportSelectVariant": "导出变体 #{{no}}",
+    "exportConfirmTitle": "确认导出未上架素材",
+    "exportConfirmNonPublic": "所选包含 {{count}} 个未上架项（已淘汰或已被取代），导出包清单将如实标注其状态。继续导出？",
+    "exportConfirmGo": "继续导出",
     "tab": {
       "overview": "概览",
       "source": "源素材",
@@ -344,6 +354,11 @@
         },
         "review": {
           "decision": "终审裁决：{{decision}}"
+        },
+        "export": {
+          "created": "导出包创建",
+          "ready": "导出包就绪，可下载",
+          "failed": "导出打包失败：{{error}}"
         }
       }
     }
