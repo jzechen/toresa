@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -335,13 +336,28 @@ func browseAssetIDs(browse map[string]interface{}) []string {
 // Authorization 头。encoding 为 json 或 form。返回 HTTP 状态码（不要求成功）。
 func postDecision(t *testing.T, h http.Handler, token, assetID, decision, encoding string) int {
 	t.Helper()
+	return postDecisionWithNote(t, h, token, assetID, decision, "", encoding)
+}
+
+// postDecisionWithNote 带 note 的终审裁决请求（票 #120，spec material-lineage §6：
+// 终审可填理由）：note 为空即旧调用形态。
+func postDecisionWithNote(t *testing.T, h http.Handler, token, assetID, decision, note, encoding string) int {
+	t.Helper()
 	path := "/v1/collector/manager/material/assets/" + assetID + "/decision"
 	var req *http.Request
 	if encoding == "form" {
-		req = httptest.NewRequest(http.MethodPost, path, strings.NewReader("decision="+decision))
+		form := "decision=" + decision
+		if note != "" {
+			form += "&note=" + url.QueryEscape(note)
+		}
+		req = httptest.NewRequest(http.MethodPost, path, strings.NewReader(form))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	} else {
-		raw, err := json.Marshal(map[string]interface{}{"decision": decision})
+		body := map[string]interface{}{"decision": decision}
+		if note != "" {
+			body["note"] = note
+		}
+		raw, err := json.Marshal(body)
 		require.NoError(t, err)
 		req = httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")

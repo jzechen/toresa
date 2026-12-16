@@ -181,6 +181,9 @@ func assetToRsp(a *mdb.Asset) dto.AssetRsp {
 		Seed:         a.Seed,
 		Score:        a.Score,
 		RejectReason: a.RejectReason,
+		ReviewedBy:   a.ReviewedBy,
+		ReviewedAt:   a.ReviewedAt,
+		ReviewNote:   a.ReviewNote,
 		CreatedAt:    a.CreatedAt,
 	}
 }

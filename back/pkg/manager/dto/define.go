@@ -304,23 +304,28 @@ type ListVariantsRsp struct {
 // 指向文件与 3D 快照端点，供全模态预览直引。attempt 为所属改造尝试
 // （票 #115，存量数据为 1），status 含已被取代（superseded）。
 type AssetRsp struct {
-	AssetID      string    `json:"assetID" example:"665f1a2b3c4d5e6f70819999"`
-	SourceID     string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
-	TaskID       string    `json:"taskID" example:"665f1a2b3c4d5e6f70819444"`
-	VariantNo    int32     `json:"variantNo" example:"1"`
-	Attempt      int32     `json:"attempt" example:"1"`
-	MediaType    string    `json:"mediaType,omitempty" example:"image" enums:"image,audio,video,model"`
-	Status       string    `json:"status" example:"generated" enums:"generated,pending_review,published,rejected,superseded"`
-	StorageKey   string    `json:"storageKey" example:"assets/665f/variant-1.png"`
-	Profile      string    `json:"profile" example:"gen-default"`
-	Model        string    `json:"model" example:"flux-schnell"`
-	Prompt       string    `json:"prompt" example:"watercolor painting of a sunset over the bay"`
-	Seed         int64     `json:"seed" example:"42"`
-	Score        float64   `json:"score" example:"8.1"`
-	RejectReason string    `json:"rejectReason,omitempty"`
-	FileURL      string    `json:"fileURL,omitempty" example:"/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/file"`
-	SnapshotURL  string    `json:"snapshotURL,omitempty" example:"/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/snapshot"`
-	CreatedAt    time.Time `json:"createdAt"`
+	AssetID      string  `json:"assetID" example:"665f1a2b3c4d5e6f70819999"`
+	SourceID     string  `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
+	TaskID       string  `json:"taskID" example:"665f1a2b3c4d5e6f70819444"`
+	VariantNo    int32   `json:"variantNo" example:"1"`
+	Attempt      int32   `json:"attempt" example:"1"`
+	MediaType    string  `json:"mediaType,omitempty" example:"image" enums:"image,audio,video,model"`
+	Status       string  `json:"status" example:"generated" enums:"generated,pending_review,published,rejected,superseded"`
+	StorageKey   string  `json:"storageKey" example:"assets/665f/variant-1.png"`
+	Profile      string  `json:"profile" example:"gen-default"`
+	Model        string  `json:"model" example:"flux-schnell"`
+	Prompt       string  `json:"prompt" example:"watercolor painting of a sunset over the bay"`
+	Seed         int64   `json:"seed" example:"42"`
+	Score        float64 `json:"score" example:"8.1"`
+	RejectReason string  `json:"rejectReason,omitempty"`
+	// 终审审计三件套（票 #120，spec material-lineage §6）：谱系详情/变体列表
+	// 透出；待审与存量无审计素材缺省
+	ReviewedBy  string    `json:"reviewedBy,omitempty" example:"admin"`
+	ReviewedAt  time.Time `json:"reviewedAt,omitempty"`
+	ReviewNote  string    `json:"reviewNote,omitempty" example:"构图完整，色彩符合主题"`
+	FileURL     string    `json:"fileURL,omitempty" example:"/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/file"`
+	SnapshotURL string    `json:"snapshotURL,omitempty" example:"/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/snapshot"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 // GetReviewQueueReq 审核队列查询：待审素材列表（审核页数据源）。
@@ -366,9 +371,14 @@ type AssetURIReq struct {
 
 // DecideAssetReq 终审裁决：publish（通过 → 上架）或 reject（淘汰）。
 // 同时接受 JSON 与表单编码（审核页按钮为表单 POST）；路径参数经 AssetURIReq 绑定。
+// Note 为可空裁决理由（票 #120，spec material-lineage §6）：不传 = 无理由，
+// 照常记录审核人与时间；Reviewer 由路由层从管理端 JWT username 注入，
+// 不接受客户端传入。
 type DecideAssetReq struct {
 	AssetID  string `uri:"assetID" binding:"required,max=64" example:"665f1a2b3c4d5e6f70819999"`
 	Decision string `json:"decision" form:"decision" binding:"required,oneof=publish reject" example:"publish" enums:"publish,reject"`
+	Note     string `json:"note,omitempty" form:"note,omitempty" binding:"omitempty,max=500" example:"构图完整，色彩符合主题"`
+	Reviewer string `json:"-"`
 }
 
 // BrowseAssetsReq 浏览已上架素材。
@@ -543,8 +553,12 @@ type MaterialEventDetail struct {
 	Rule         string  `json:"rule,omitempty" example:"min_duration"`
 	RejectReason string  `json:"rejectReason,omitempty" example:"score_below_threshold"`
 	Decision     string  `json:"decision,omitempty" example:"publish" enums:"publish,reject"`
-	Reason       string  `json:"reason,omitempty" example:"duplicate"`
-	Error        string  `json:"error,omitempty"`
+	// 终审审计摘要（票 #120，spec §6）：审核人与理由摘要随 review.decision
+	// 事件透出；空理由（旧调用）缺省
+	Reviewer string `json:"reviewer,omitempty" example:"admin"`
+	Note     string `json:"note,omitempty" example:"构图完整，色彩符合主题"`
+	Reason   string `json:"reason,omitempty" example:"duplicate"`
+	Error    string `json:"error,omitempty"`
 }
 
 // MaterialEventRsp 流程事件条目（业务端与管理端同形：detail 写入侧已脱敏）。

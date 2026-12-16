@@ -25,7 +25,7 @@ import (
 //	@Produce		json
 //	@Security		BearerAuth
 //	@Param			assetID	path		string					true	"素材 ID"
-//	@Param			body	body		dto.DecideAssetReq		true	"裁决结果（decision: publish | reject）"
+//	@Param			body	body		dto.DecideAssetReq		true	"裁决结果（decision: publish | reject；note 可选裁决理由）"
 //	@Success		200		{object}	response.Envelope{data=dto.NullRsp}	"裁决已生效"
 //	@Failure		400		{object}	response.Envelope				"参数校验失败"
 //	@Failure		401		{object}	response.Envelope				"缺失/无效/过期 JWT"
@@ -41,6 +41,8 @@ func (g *Engine) decideAsset(ctx *gin.Context) {
 	req := dto.DecideAssetReq{AssetID: uri.AssetID}
 	err = ctx.ShouldBind(&req)
 	response.CheckError(ctx, http.StatusBadRequest, "material/decideAsset", "validate", err)
+	// 审核人取管理端 JWT username（票 #120，spec §6；与上传人同源，#79）
+	req.Reviewer = ctx.GetString("adminUsername")
 
 	klog.V(4).InfoS("material/decideAsset", "req", req)
 	rsp, err := g.services.DecideAsset(ctx.Request.Context(), &req)
