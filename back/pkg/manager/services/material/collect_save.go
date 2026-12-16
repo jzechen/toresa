@@ -17,7 +17,10 @@ import (
 // 错误日志——慢链路或源站死链只应损失该条素材，不应中止整页任务导致
 // 颗粒无收（实测：首条音频下载超时即令整个任务 failed、零数据）。页内
 // 全部条目失败仍按失败返回，避免任务假成功、零数据且无错误可查。
-func saveEach[T any](items []T, what string, describe func(T) string, save func(T) (bool, error)) (found, saved int32, err error) {
+// onSkip 单条失败回调（#116 交接 / #117）：视频/3D 的下载/清单取数失败
+// 在此发 collect.item.skipped（save_failed），与入库漏斗的 saved/skipped
+// 埋点互补；音频 save 函数自带 download_failed 埋点，传 nil 防双发。
+func saveEach[T any](items []T, what string, describe func(T) string, save func(T) (bool, error), onSkip func(T, error)) (found, saved int32, err error) {
 	var firstErr error
 	failed := 0
 	for _, item := range items {
@@ -27,6 +30,9 @@ func saveEach[T any](items []T, what string, describe func(T) string, save func(
 				firstErr = saveErr
 			}
 			failed++
+			if onSkip != nil {
+				onSkip(item, saveErr)
+			}
 			klog.ErrorS(saveErr, "skip failed source material", "what", what, "item", describe(item))
 			continue
 		}

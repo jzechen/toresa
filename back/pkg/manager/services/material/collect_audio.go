@@ -50,6 +50,7 @@ func (h *Handler) collectAudioPage(ctx context.Context, task mdb.CollectTask, pa
 		func(i openverse.AudioResult) (bool, error) {
 			return h.saveAudioSourceMaterial(ctx, task, i)
 		},
+		nil, // 下载/入库失败在 saveAudioSourceMaterial 内已发 download_failed，防双发
 	)
 	found += f
 	saved += s

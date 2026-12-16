@@ -43,6 +43,9 @@ func (h *Handler) collectPolyHavenPage(ctx context.Context, task mdb.CollectTask
 	f, s, err := saveEach(matched[start:end], "polyhaven models",
 		func(i ccsources.PolyHavenAsset) string { return i.AssetID },
 		func(i ccsources.PolyHavenAsset) (bool, error) { return h.savePolyHavenModel(ctx, task, i) },
+		func(i ccsources.PolyHavenAsset, saveErr error) {
+			h.emitCollectItemSkipped(ctx, task.Id_, "polyhaven:"+i.AssetID, "save_failed", saveErr.Error())
+		},
 	)
 	found += f
 	saved += s

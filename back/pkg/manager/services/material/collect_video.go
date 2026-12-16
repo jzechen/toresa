@@ -44,6 +44,9 @@ func (h *Handler) collectNASAPage(ctx context.Context, task mdb.CollectTask, pag
 	f, s, err := saveEach(entries, "nasa videos",
 		func(e nasaEntry) string { return e.result.NASAID },
 		func(e nasaEntry) (bool, error) { return h.saveNASAVideo(ctx, task, e.result, e.thumb) },
+		func(e nasaEntry, saveErr error) {
+			h.emitCollectItemSkipped(ctx, task.Id_, "nasa:"+e.result.NASAID, "save_failed", saveErr.Error())
+		},
 	)
 	found += f
 	saved += s
@@ -131,6 +134,9 @@ func (h *Handler) collectArchivePage(ctx context.Context, task mdb.CollectTask, 
 	f, s, err := saveEach(items, "archive videos",
 		func(i ccsources.ArchiveSearchItem) string { return i.Identifier },
 		func(i ccsources.ArchiveSearchItem) (bool, error) { return h.saveArchiveVideo(ctx, task, i) },
+		func(i ccsources.ArchiveSearchItem, saveErr error) {
+			h.emitCollectItemSkipped(ctx, task.Id_, "archive:"+i.Identifier, "save_failed", saveErr.Error())
+		},
 	)
 	found += f
 	saved += s
@@ -224,6 +230,9 @@ func (h *Handler) collectCommonsPage(ctx context.Context, task mdb.CollectTask, 
 	f, s, err := saveEach(results, "commons videos",
 		func(i ccsources.CommonsResult) string { return i.Title },
 		func(i ccsources.CommonsResult) (bool, error) { return h.saveCommonsVideo(ctx, task, i) },
+		func(i ccsources.CommonsResult, saveErr error) {
+			h.emitCollectItemSkipped(ctx, task.Id_, fmt.Sprintf("commons:%d", i.PageID), "save_failed", saveErr.Error())
+		},
 	)
 	found += f
 	saved += s
