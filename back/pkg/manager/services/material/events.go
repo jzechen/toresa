@@ -27,6 +27,11 @@ const maxEventsLimit = 200
 // defaultEventsLimit limit 未传时的缺省值。
 const defaultEventsLimit = 100
 
+// eventWriteTimeout 单条事件写入超时：日志是旁路，Mongo 抖动（网络分区等
+// 未断开连接的场景会走 30s 默认 server selection）不得把采集/归档主流程
+// 拖住——写入口自带短超时，超时同写失败只记 klog。
+const eventWriteTimeout = 2 * time.Second
+
 // emit 流程事件唯一写入口（spec §5，票 #116）：所有事件经此落库——
 // detail 白名单在 mdb.EventDetail 类型上保证（写入侧脱敏），错误消息在此截断；
 // 日志是旁路，写失败只记 klog，绝不中断采集/归档主流程。
@@ -38,6 +43,8 @@ func (h *Handler) emit(ctx context.Context, evt *mdb.MaterialEvent) {
 		evt.Id_ = primitive.NewObjectID().Hex()
 	}
 	evt.Detail.Sanitize()
+	ctx, cancel := context.WithTimeout(ctx, eventWriteTimeout)
+	defer cancel()
 	if _, err := h.events.InsertOne(ctx, *evt); err != nil {
 		klog.ErrorS(err, "emit material event failed", "event", evt.Event, "sourceID", evt.SourceID, "taskID", evt.TaskID)
 	}
@@ -114,6 +121,21 @@ func (h *Handler) emitCollectItemSkipped(ctx context.Context, taskID, sourceID, 
 // emitCollectTaskFailed 采集任务失败（错误消息，emit 内截断）。
 func (h *Handler) emitCollectTaskFailed(ctx context.Context, taskID, errMsg string) {
 	h.emitCollect(ctx, taskID, "", mdb.EventCollectTaskFailed, mdb.EventLevelError, &mdb.EventDetail{Error: errMsg})
+}
+
+// emitArchiveSucceeded 源文件归档成功（体积与耗时，spec §5 白名单内的摘要）。
+func (h *Handler) emitArchiveSucceeded(ctx context.Context, sourceID string, bytes int64, took time.Duration) {
+	h.emitArchive(ctx, sourceID, mdb.EventArchiveSourceSucceeded, mdb.EventLevelInfo, &mdb.EventDetail{
+		Bytes:      bytes,
+		DurationMs: took.Milliseconds(),
+	})
+}
+
+// emitArchiveFailed 源文件归档失败（error 级，错误消息经 emit 截断）。
+func (h *Handler) emitArchiveFailed(ctx context.Context, sourceID string, cause error) {
+	h.emitArchive(ctx, sourceID, mdb.EventArchiveSourceFailed, mdb.EventLevelError, &mdb.EventDetail{
+		Error: cause.Error(),
+	})
 }
 
 // ListMaterialEvents 流程事件查询（spec §5）：按谱系锚点（sourceID/taskID/

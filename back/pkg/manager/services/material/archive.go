@@ -71,8 +71,15 @@ func (h *Handler) archiveSourceImage(ctx context.Context, sm *mdb.SourceMaterial
 		return fmt.Errorf("no remote url to archive")
 	}
 
+	// 流程事件（spec material-lineage §5，#116）：归档 started → succeeded/failed，
+	// 成功带体积与耗时；未配置存储/无远程 URL 属静态部署/数据问题，不发事件
+	//（每次预览都会重试，事件会被同一原因刷屏），仍由 klog 承载
+	startedAt := time.Now()
+	h.emitArchive(ctx, sm.Id_, mdb.EventArchiveSourceStarted, mdb.EventLevelInfo, nil)
+
 	data, contentType, err := downloadSourceFile(ctx, target)
 	if err != nil {
+		h.emitArchiveFailed(ctx, sm.Id_, err)
 		h.recordArchiveError(ctx, sm.Id_, err)
 		return err
 	}
@@ -80,6 +87,7 @@ func (h *Handler) archiveSourceImage(ctx context.Context, sm *mdb.SourceMaterial
 	key := "sources/" + sm.Id_ + "." + archiveImageExt(target, contentType)
 	if err := h.store.Put(ctx, key, data, contentType); err != nil {
 		err = fmt.Errorf("put archived source file %s: %w", key, err)
+		h.emitArchiveFailed(ctx, sm.Id_, err)
 		h.recordArchiveError(ctx, sm.Id_, err)
 		return err
 	}
@@ -95,8 +103,12 @@ func (h *Handler) archiveSourceImage(ctx context.Context, sm *mdb.SourceMaterial
 		}},
 	})
 	if err != nil {
-		return fmt.Errorf("mark source material %s archived failed with %w", sm.Id_, err)
+		err = fmt.Errorf("mark source material %s archived failed with %w", sm.Id_, err)
+		h.emitArchiveFailed(ctx, sm.Id_, err)
+		return err
 	}
+
+	h.emitArchiveSucceeded(ctx, sm.Id_, int64(len(data)), time.Since(startedAt))
 
 	// 就地回填：调用方随即按已归档路径取流，无需重读文档
 	sm.StorageKey = key

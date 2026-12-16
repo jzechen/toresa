@@ -8,6 +8,7 @@
 package material_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -230,4 +231,66 @@ func TestCollectTaskEventsFailureAndSkip(t *testing.T) {
 			require.NotContains(t, string(raw), "sk-")
 		}
 	}
+}
+
+// TestArchiveSourceEvents 源文件归档事件（#116 验收 2）：图片源首次预览触发
+// 按需归档，产生 archive.source.started → succeeded（含体积/耗时）；源站 404
+// 时落 archive.source.failed（error 级、带错误消息）。
+func TestArchiveSourceEvents(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	store, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	ctx := context.Background()
+	require.NoError(t, store.EnsureBucket(ctx))
+
+	img := testPNG(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(img)
+	}))
+	t.Cleanup(upstream.Close)
+	insertUnarchivedImageSource(t, mgo, "evt-archive-ok", upstream.URL+"/original.png", "")
+
+	// 首次预览：200 + 归档完成
+	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/sources/evt-archive-ok/file", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	events := listEvents(t, h, "sourceID=evt-archive-ok&limit=200")
+	require.Len(t, events, 2, "started/succeeded 各一条")
+	require.Equal(t, "archive.source.started", eventStr(events[0], "event"))
+	require.Equal(t, "archive", eventStr(events[0], "stage"))
+	require.Equal(t, "archive.source.succeeded", eventStr(events[1], "event"))
+	require.Equal(t, "info", eventStr(events[1], "level"))
+	detail := events[1]["detail"].(map[string]interface{})
+	require.Greater(t, detail["bytes"], float64(0), "成功事件应带归档字节数")
+	// 同一源第二次预览：已归档走对象流，不重复产生 started
+	req = httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/sources/evt-archive-ok/file", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Len(t, listEvents(t, h, "sourceID=evt-archive-ok&limit=200"), 2, "幂等复用不重复发事件")
+
+	// 源站 500 → 归档失败事件；预览回退缩略图代理仍 200（原文件抓取失败的
+	// 既有回退语义，TestSourceImageArchiveFailureFallsBack 同款夹具）
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "gone", http.StatusInternalServerError)
+	}))
+	t.Cleanup(bad.Close)
+	insertUnarchivedImageSource(t, mgo, "evt-archive-fail", bad.URL+"/original.png", upstream.URL+"/thumb.png")
+	req = httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/sources/evt-archive-fail/file", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, "归档失败应回退代理仍可预览")
+
+	failEvents := listEvents(t, h, "sourceID=evt-archive-fail&stage=archive&limit=200")
+	require.Len(t, failEvents, 2, "started/failed 各一条")
+	require.Equal(t, "archive.source.started", eventStr(failEvents[0], "event"))
+	lastEvt := failEvents[1]
+	require.Equal(t, "archive.source.failed", eventStr(lastEvt, "event"))
+	require.Equal(t, "error", eventStr(lastEvt, "level"))
+	failDetail := lastEvt["detail"].(map[string]interface{})
+	require.NotEmpty(t, failDetail["error"], "失败事件应带错误消息")
 }
