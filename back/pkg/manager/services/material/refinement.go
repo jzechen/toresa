@@ -233,13 +233,15 @@ func (h *Handler) TriggerRefinement(ctx context.Context, req *dto.TriggerRefinem
 		return nil, fmt.Errorf("insert refine task failed with %w", err)
 	}
 
-	// 逐条置为"改造中"：已采集可改造，改造失败的可重试；其余状态跳过。
+	// 逐条置为"改造中"：已采集可改造，改造失败的可重试，已待审的可再次改造
+	//（票 #115 尝试留史：每次改造是一次新尝试，旧待审变体届时标 superseded，
+	// 已上架/已淘汰保持原状态，spec §2.1）；其余状态跳过。
 	// 不用事务（本地部署常为单机 mongod），跳过/缺失的源素材保持原状态。
 	var missing []string
 	for _, id := range req.SourceIDs {
 		res, err := h.source.UpdateOne(ctx,
 			bson.D{{Key: "_id", Value: id}, {Key: "status", Value: bson.D{
-				{Key: "$in", Value: bson.A{mdb.SourceMaterialCollected, mdb.SourceMaterialRefining}},
+				{Key: "$in", Value: bson.A{mdb.SourceMaterialCollected, mdb.SourceMaterialRefining, mdb.SourceMaterialPendingReview}},
 			}}},
 			bson.D{{Key: "$set", Value: bson.D{
 				{Key: "status", Value: mdb.SourceMaterialRefining},
@@ -421,8 +423,9 @@ func (h *Handler) GetSourceMaterial(ctx context.Context, req *dto.GetSourceMater
 }
 
 // ListVariants 查询某源素材产出的全部变体（含完整生成参数，可追溯 ADR-0003）。
+// 票 #115 起覆盖全部尝试（含被取代），按 (attempt, variant_no) 升序。
 func (h *Handler) ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*dto.ListVariantsRsp, error) {
-	opts := options.Find().SetSort(bson.D{{Key: "variant_no", Value: 1}})
+	opts := options.Find().SetSort(bson.D{{Key: "attempt", Value: 1}, {Key: "variant_no", Value: 1}})
 	cur, err := h.asset.Find(ctx, bson.D{{Key: "source_id", Value: req.SourceID}}, opts)
 	if err != nil {
 		return nil, fmt.Errorf("find assets failed with %w", err)
@@ -621,18 +624,17 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 		"succeeded", succeeded, "failed", failed)
 }
 
-// refineOneSource 改造单条源素材：Caption（3D 任务无此腿，#75）→ N 个变体
-// → MinIO → 初筛 → 变体入库。生成端按任务媒体类型与改造方式分流：图像
-// GenerateImage；音频 GenerateAudio——regeneration 走 t2a 文生（#81）或语音
-// 克隆（#83：Caption 腿为转写、生成腿带参考音频路径），transform 走 a2a 变换
-// （#82：源音频为底 + Caption 驱动变换方向，时长取源音频保留结构）；视频
+// refineOneSource 改造单条源素材：分配改造尝试（spec §2.1，该源 max+1）→
+// 旧尝试待审变体标 superseded（留史不删除）→ Caption（3D 任务无此腿，#75）
+// → N 个变体 → MinIO → 初筛 → 变体入库。生成端按任务媒体类型与改造方式分流：
+// 图像 GenerateImage；音频 GenerateAudio——regeneration 走 t2a 文生（#81）或
+// 语音克隆（#83：Caption 腿为转写、生成腿带参考音频路径），transform 走 a2a
+// 变换（#82：源音频为底 + Caption 驱动变换方向，时长取源音频保留结构）；视频
 // （#74）TextToVideo/ImageToVideo——regeneration 走 t2v（Caption 驱动），
 // transform 走 i2v（源视频为底 + Caption 驱动，源视频上传后由 workflow 服务
-// 端抽帧）；3D 走 GenerateModel（#75：源图直驱，无 caption），变体 key
-// assets/{id}/v{n}.{ext}；初筛同样按媒体类型分流：图像 policy（美学评分 +
-// pHash）、音频 audioPolicy（#84 三件套）、视频 videoPolicy（#74 容器规则 +
-// vl 打分）、3D modelPolicy（规则 + 快照打分）。
-// 返回 error 时源素材停留"改造中"并已记录 refine_error。
+// 端抽帧）；3D 走 GenerateModel（#75：源图直驱，无 caption），变体 key 随
+// 尝试走（attempt 1 沿用 assets/{id}/v{n}.{ext}）；初筛同样按媒体类型分流。
+// 返回 error 时源素材停留"改造中"并已记录 refine_error，尝试记录 failed 留史。
 func (h *Handler) refineOneSource(
 	ctx context.Context,
 	task mdb.RefineTask,
@@ -645,12 +647,42 @@ func (h *Handler) refineOneSource(
 		return h.failSource(sourceID, fmt.Errorf("load source material: %w", err))
 	}
 
-	// 0. 清理上次运行遗留的待审变体（部分失败重试不向审核队列重复插入），
-	//    其 MinIO 对象一并删除，不遗留孤儿对象
-	if err := h.purgePendingVariants(ctx, sourceID); err != nil {
-		return h.failSource(sourceID, fmt.Errorf("purge stale pending variants: %w", err))
+	// 0. 分配改造尝试并落 source_attempt 文档（先持久化再执行，规则 5）；
+	//    caption/状态随执行在本文档上推进（票 #115）
+	attempt, err := h.beginAttempt(ctx, task, sourceID, legs.generateProfile.Model)
+	if err != nil {
+		return h.failSource(sourceID, fmt.Errorf("begin attempt: %w", err))
 	}
 
+	// 0.5 新尝试开始：此前尝试的待审变体统一标 superseded（留史不删除，
+	//     票 #115 取代旧 purgePendingVariants 的删除语义）
+	if err := h.supersedePendingVariants(ctx, sourceID, attempt); err != nil {
+		cause := fmt.Errorf("supersede stale pending variants: %w", err)
+		h.finishAttempt(ctx, sourceID, attempt, cause)
+		return h.failSource(sourceID, cause)
+	}
+
+	err = h.runAttempt(ctx, task, sourceID, attempt, legs, &sm)
+	// 尝试终态先行落库（succeeded/failed 留史），再走源素材的失败收尾
+	if err != nil {
+		h.finishAttempt(ctx, sourceID, attempt, err)
+		return h.failSource(sourceID, err)
+	}
+	h.finishAttempt(ctx, sourceID, attempt, nil)
+	return nil
+}
+
+// runAttempt 执行一次改造尝试的产物腿（attempt 分配与留史在 refineOneSource）：
+// Caption → N 个变体 → MinIO → 初筛 → 变体入库 → 源素材进入待审。
+// 返回 error 时由调用方 finishAttempt + failSource 收口。
+func (h *Handler) runAttempt(
+	ctx context.Context,
+	task mdb.RefineTask,
+	sourceID string,
+	attempt int32,
+	legs refineLegs,
+	sm *mdb.SourceMaterial,
+) error {
 	// 1. Caption：理解模型生成特征描述并持久化；请求形状随媒体类型走——
 	//    图像传源站 URL（image_url），音频/视频按 storage_key 从 MinIO 取流
 	//    后分别以 input_audio/video_url 下发（不依赖外部 URL 可达性，
@@ -661,30 +693,38 @@ func (h *Handler) refineOneSource(
 	var audioFormat string
 	var videoData []byte
 	var videoFormat string
-	caption := ""
+	var caption string
 	if task.MediaType != mdb.MediaTypeModel {
 		if sm.MediaType == mdb.MediaTypeAudio {
-			audioData, audioFormat, err = h.sourceAudio(ctx, &sm)
+			var err error
+			audioData, audioFormat, err = h.sourceAudio(ctx, sm)
 			if err != nil {
-				return h.failSource(sourceID, fmt.Errorf("build caption request: %w", err))
+				return fmt.Errorf("build caption request: %w", err)
 			}
 		}
 		if sm.MediaType == mdb.MediaTypeVideo {
-			videoData, videoFormat, err = h.sourceVideo(ctx, &sm)
+			var err error
+			videoData, videoFormat, err = h.sourceVideo(ctx, sm)
 			if err != nil {
-				return h.failSource(sourceID, fmt.Errorf("build caption request: %w", err))
+				return fmt.Errorf("build caption request: %w", err)
 			}
 		}
-		captionReq, err := h.captionRequest(&sm, audioData, audioFormat, videoData, videoFormat, legs.generateProfile.Adapter)
+		captionReq, err := h.captionRequest(sm, audioData, audioFormat, videoData, videoFormat, legs.generateProfile.Adapter)
 		if err != nil {
-			return h.failSource(sourceID, fmt.Errorf("build caption request: %w", err))
+			return fmt.Errorf("build caption request: %w", err)
 		}
-		caption, err = legs.captionClient.Caption(ctx, captionReq)
-		if err != nil {
-			return h.failSource(sourceID, fmt.Errorf("caption: %w", err))
+		var captionErr error
+		caption, captionErr = legs.captionClient.Caption(ctx, captionReq)
+		if captionErr != nil {
+			return fmt.Errorf("caption: %w", captionErr)
 		}
+		// 特征描述两处留存：source_material.caption 最新值（列表/再次改造复用）
+		// 与 source_attempt.caption 本次尝试的历史值（票 #115）
 		if err := h.setCaption(sourceID, caption); err != nil {
-			return h.failSource(sourceID, err)
+			return err
+		}
+		if err := h.setAttemptCaption(ctx, sourceID, attempt, caption); err != nil {
+			return err
 		}
 	}
 
@@ -693,9 +733,10 @@ func (h *Handler) refineOneSource(
 	// 文件名拼出（重试覆盖同一文件，评审规则 5）；t2a/a2a 链路无此步骤
 	refAudioPath := ""
 	if task.MediaType == mdb.MediaTypeAudio && legs.generateProfile.Adapter == generation.AdapterNameGPTSoVITS {
-		refAudioPath, err = h.exportRefAudio(legs.generateProfile, &sm, audioData)
+		var err error
+		refAudioPath, err = h.exportRefAudio(legs.generateProfile, sm, audioData)
 		if err != nil {
-			return h.failSource(sourceID, fmt.Errorf("export ref audio: %w", err))
+			return fmt.Errorf("export ref audio: %w", err)
 		}
 	}
 
@@ -742,22 +783,22 @@ func (h *Handler) refineOneSource(
 			}
 			audio, err := legs.audioGenerator.GenerateAudio(ctx, audioReq)
 			if err != nil {
-				return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
+				return fmt.Errorf("generate variant %d: %w", i, err)
 			}
-			key = fmt.Sprintf("assets/%s/v%d.%s", sourceID, i, audio.Format)
+			key = variantObjectKey(sourceID, attempt, i, audio.Format)
 			contentType = mediaContentType(audio.Format)
 			imageData = audio.Data
 			variantFormat = audio.Format
 		case mdb.MediaTypeModel:
 			if legs.modelGenerator == nil {
 				// 触发侧/运行侧能力断言已兜底；防御分支保持语义完整
-				return h.failSource(sourceID, fmt.Errorf("generate profile %q does not support model generation", task.GenerateProfile))
+				return fmt.Errorf("generate profile %q does not support model generation", task.GenerateProfile)
 			}
 			// 图生 3D（#75）：源图是唯一驱动输入（无 caption）。image 源素材
 			// 无 MinIO 对象（实时代理），从 SourceURL 现取后随请求上传
-			sourceImage, err := h.sourceImage(ctx, &sm)
+			sourceImage, err := h.sourceImage(ctx, sm)
 			if err != nil {
-				return h.failSource(sourceID, fmt.Errorf("load source image: %w", err))
+				return fmt.Errorf("load source image: %w", err)
 			}
 			model, err := legs.modelGenerator.GenerateModel(ctx, &generation.GenerateModelRequest{
 				SourceImage: sourceImage,
@@ -765,20 +806,20 @@ func (h *Handler) refineOneSource(
 				SourceID:    sourceID, // 上传腿确定性文件名（重试覆盖，规则 5）
 			})
 			if err != nil {
-				return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
+				return fmt.Errorf("generate variant %d: %w", i, err)
 			}
 			variantFormat = model.Format
 			if variantFormat == "" {
 				variantFormat = "glb"
 			}
-			key = fmt.Sprintf("assets/%s/v%d.%s", sourceID, i, variantFormat)
+			key = variantObjectKey(sourceID, attempt, i, variantFormat)
 			contentType = fileContentType(key)
 			imageData = model.Data
 			snapshot = model.Snapshot
 		case mdb.MediaTypeVideo:
 			if legs.videoGenerator == nil {
 				// 触发侧/运行侧能力断言已兜底；防御分支保持语义完整
-				return h.failSource(sourceID, fmt.Errorf("generate profile %q does not support video generation", task.GenerateProfile))
+				return fmt.Errorf("generate profile %q does not support video generation", task.GenerateProfile)
 			}
 			videoReq := &generation.GenerateVideoRequest{
 				Prompt:   caption,
@@ -786,21 +827,22 @@ func (h *Handler) refineOneSource(
 				SourceID: sourceID, // i2v 上传腿确定性文件名（重试覆盖，规则 5）
 			}
 			var video *generation.GeneratedVideo
+			var videoErr error
 			if task.Mode == mdb.ModeTransform {
 				vt, ok := legs.videoGenerator.(generation.VideoTransformer)
 				if !ok {
-					return h.failSource(sourceID, fmt.Errorf("generate profile %q does not support video transform", task.GenerateProfile))
+					return fmt.Errorf("generate profile %q does not support video transform", task.GenerateProfile)
 				}
 				videoReq.SourceVideo = videoData
 				videoReq.SourceVideoFormat = videoFormat
-				video, err = vt.ImageToVideo(ctx, videoReq)
+				video, videoErr = vt.ImageToVideo(ctx, videoReq)
 			} else {
-				video, err = legs.videoGenerator.TextToVideo(ctx, videoReq)
+				video, videoErr = legs.videoGenerator.TextToVideo(ctx, videoReq)
 			}
-			if err != nil {
-				return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
+			if videoErr != nil {
+				return fmt.Errorf("generate variant %d: %w", i, videoErr)
 			}
-			key = fmt.Sprintf("assets/%s/v%d.%s", sourceID, i, video.Format)
+			key = variantObjectKey(sourceID, attempt, i, video.Format)
 			contentType = mediaContentType(video.Format)
 			imageData = video.Data
 			variantFormat = video.Format
@@ -810,17 +852,18 @@ func (h *Handler) refineOneSource(
 				Seed:   seed,
 			})
 			if err != nil {
-				return h.failSource(sourceID, fmt.Errorf("generate variant %d: %w", i, err))
+				return fmt.Errorf("generate variant %d: %w", i, err)
 			}
-			key = fmt.Sprintf("assets/%s/v%d.png", sourceID, i)
+			key = variantObjectKey(sourceID, attempt, i, "png")
 			contentType = "image/png"
 			imageData = img.Data
 		}
 
-		// 3. 变体文件入 MinIO；key 只由 source_id + variant_no 决定（与任务无关），
-		//    重试覆盖同一对象，不产生孤儿对象（ADR-0004）
+		// 3. 变体文件入 MinIO；key 只由 (source_id, attempt, variant_no) 决定
+		//    （与任务无关，ADR-0013 §2）：attempt 1 沿用历史布局，重试覆盖同一
+		//    对象；attempt ≥2 另起新键，旧尝试对象保留（留史不删除）
 		if err := h.store.Put(ctx, key, imageData, contentType); err != nil {
-			return h.failSource(sourceID, fmt.Errorf("store variant %d: %w", i, err))
+			return fmt.Errorf("store variant %d: %w", i, err)
 		}
 
 		// 3.1 3D 快照入 MinIO（#75）：仅作初筛 vl 打分输入与备查（#71：UI 不
@@ -828,9 +871,9 @@ func (h *Handler) refineOneSource(
 		//     跳过（打分层按「无快照可打分」处置）
 		snapshotKey := ""
 		if len(snapshot) > 0 {
-			snapshotKey = fmt.Sprintf("assets/%s/v%d.snapshot.png", sourceID, i)
+			snapshotKey = snapshotObjectKey(sourceID, attempt, i)
 			if err := h.store.Put(ctx, snapshotKey, snapshot, "image/png"); err != nil {
-				return h.failSource(sourceID, fmt.Errorf("store variant %d snapshot: %w", i, err))
+				return fmt.Errorf("store variant %d snapshot: %w", i, err)
 			}
 		}
 
@@ -849,37 +892,38 @@ func (h *Handler) refineOneSource(
 			var screenErr error
 			status, score, afp, rejectReason, screenErr = h.screenAudioVariant(ctx, legs.audioPolicy, imageData, variantFormat, sourceFP)
 			if screenErr != nil {
-				return h.failSource(sourceID, fmt.Errorf("screen variant %d: %w", i, screenErr))
+				return fmt.Errorf("screen variant %d: %w", i, screenErr)
 			}
 		case legs.modelPolicy != nil:
 			var screenErr error
 			status, score, rejectReason, screenErr = h.screenModelVariant(ctx, legs.modelPolicy, imageData, snapshot)
 			if screenErr != nil {
-				return h.failSource(sourceID, fmt.Errorf("screen variant %d: %w", i, screenErr))
+				return fmt.Errorf("screen variant %d: %w", i, screenErr)
 			}
 		case legs.videoPolicy != nil:
 			var screenErr error
 			status, score, vfp, rejectReason, screenErr = h.screenVideoVariant(ctx, legs.videoPolicy, imageData, variantFormat)
 			if screenErr != nil {
-				return h.failSource(sourceID, fmt.Errorf("screen variant %d: %w", i, screenErr))
+				return fmt.Errorf("screen variant %d: %w", i, screenErr)
 			}
 		case legs.policy != nil:
 			var screenErr error
 			status, score, phash, rejectReason, screenErr = h.screenVariant(ctx, legs.policy, imageData)
 			if screenErr != nil {
-				return h.failSource(sourceID, fmt.Errorf("screen variant %d: %w", i, screenErr))
+				return fmt.Errorf("screen variant %d: %w", i, screenErr)
 			}
 		}
 
-		// 5. 变体入库：按 (source_id, variant_no) 幂等覆盖旧记录（重试不产生
-		//    重复变体，唯一索引兜底并发触发）；低分/雷同变体保留记录
-		//    （含分数与淘汰原因）但不出现在待审队列
+		// 5. 变体入库：按 (source_id, attempt, variant_no) 幂等（重试不产生重复
+		//    记录，唯一索引兜底并发触发）；低分/雷同变体保留记录（含分数与
+		//    淘汰原因）但不出现在待审队列
 		asset := mdb.Asset{
 			Id_:          primitive.NewObjectID().Hex(),
 			MediaType:    task.MediaType, // 音频/视频任务（#61/#74 起有值）产出对应变体；历史缺省 image 由创建端归一
 			SourceID:     sourceID,
 			TaskID:       task.Id_,
 			VariantNo:    i,
+			Attempt:      attempt, // 所属改造尝试（票 #115，spec §2.1）
 			Status:       status,
 			StorageKey:   key,
 			SnapshotKey:  snapshotKey, // 3D 变体的快照（#75，仅打分用与备查）
@@ -895,21 +939,20 @@ func (h *Handler) refineOneSource(
 			CreatedAt:    time.Now(),
 		}
 		if err := h.upsertVariant(ctx, asset); err != nil {
-			return h.failSource(sourceID, fmt.Errorf("insert asset %d: %w", i, err))
+			return fmt.Errorf("insert asset %d: %w", i, err)
 		}
 	}
 
 	// 6. 全部变体产出：源素材进入待审
 	now := time.Now()
-	_, err = h.source.UpdateByID(ctx, sourceID, bson.D{
+	if _, err := h.source.UpdateByID(ctx, sourceID, bson.D{
 		{Key: "$set", Value: bson.D{
 			{Key: "status", Value: mdb.SourceMaterialPendingReview},
 			{Key: "refine_error", Value: ""},
 			{Key: "updated_at", Value: now},
 		}},
-	})
-	if err != nil {
-		return h.failSource(sourceID, err)
+	}); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1046,45 +1089,14 @@ func sourceContainerFormat(sm *mdb.SourceMaterial) string {
 	return strings.TrimPrefix(strings.ToLower(path.Ext(sm.StorageKey)), ".")
 }
 
-// purgePendingVariants 删除某源素材全部待审变体记录及其 MinIO 对象。
-// 改造失败的源素材停留"改造中"可重试，但上次运行已部分产出的待审变体
-// 不能残留——否则重试会向审核队列重复插入同源素材的变体。
-// MinIO 删除失败不阻断改造（key 确定性生成，重试会覆盖同一对象），只记日志。
-func (h *Handler) purgePendingVariants(ctx context.Context, sourceID string) error {
-	filter := bson.D{
-		{Key: "source_id", Value: sourceID},
-		{Key: "status", Value: mdb.AssetPendingReview},
-	}
-	cur, err := h.asset.Find(ctx, filter)
-	if err != nil {
-		return fmt.Errorf("find stale pending variants failed with %w", err)
-	}
-	var stale []mdb.Asset
-	if err := cur.All(ctx, &stale); err != nil {
-		return fmt.Errorf("decode stale pending variants failed with %w", err)
-	}
-	if h.store != nil {
-		for _, a := range stale {
-			if a.StorageKey == "" {
-				continue
-			}
-			if err := h.store.Delete(ctx, a.StorageKey); err != nil {
-				klog.ErrorS(err, "delete stale variant object failed", "sourceID", sourceID, "key", a.StorageKey)
-			}
-		}
-	}
-	if _, err := h.asset.DeleteMany(ctx, filter); err != nil {
-		return fmt.Errorf("delete stale pending variants failed with %w", err)
-	}
-	return nil
-}
-
-// upsertVariant 按 (source_id, variant_no) 幂等写入变体记录：
-// 已有记录（重试前遗留的淘汰记录等）原位覆盖，复用其 _id（_id 不可变更）；
-// 不存在时插入。(source_id, variant_no) 唯一索引兜底并发触发不产生重复。
+// upsertVariant 按 (source_id, attempt, variant_no) 幂等写入变体记录：
+// 同一尝试内已有记录原位覆盖，复用其 _id（_id 不可变更）；不存在时插入。
+// (source_id, attempt, variant_no) 唯一索引兜底并发触发不产生重复（票 #115：
+// 不同尝试各自一条记录，重试不再覆盖上一尝试的记录）。
 func (h *Handler) upsertVariant(ctx context.Context, asset mdb.Asset) error {
 	filter := bson.D{
 		{Key: "source_id", Value: asset.SourceID},
+		{Key: "attempt", Value: asset.Attempt},
 		{Key: "variant_no", Value: asset.VariantNo},
 	}
 	var prev mdb.Asset

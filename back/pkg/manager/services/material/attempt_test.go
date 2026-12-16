@@ -12,10 +12,15 @@ package material_test
 // source_attempt 文档形状（存储契约）与写路径/读取路径行为（端到端）。
 
 import (
+	"context"
+	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/jzechen/toresa/pkg/manager/mdb"
+	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 // TestSourceAttemptDocumentShape source_attempt 文档字段（spec §2.2 的存储契约，
@@ -73,4 +78,171 @@ func keys(m bson.M) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// ---------------------------------------------------------------------------
+// 写路径（端到端，spec §2.1 / 验收 §7.3）
+
+// triggerRefinementFor 触发一次图像改造并等待终态，返回任务终态数据。
+func triggerRefinementFor(t *testing.T, h http.Handler, sourceIDs []string, count int) map[string]interface{} {
+	t.Helper()
+	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
+		"sourceIDs":       sourceIDs,
+		"captionProfile":  "vlm-caption",
+		"generateProfile": "image-gen",
+		"variantCount":    count,
+	})
+	taskID, _ := data["taskID"].(string)
+	require.NotEmpty(t, taskID)
+	return waitRefinementTerminal(t, h, taskID)
+}
+
+// TestRefineAttemptsKeptOnRetry 验收 §7.3：同一源素材连续改造两次，两批变体
+// 与 caption 均保留；旧尝试的待审变体变 superseded（不进待审），已上架/已淘汰
+// 保持原状态；对象键按 attempt 区分且确定性；source_material.caption 保持最新值。
+func TestRefineAttemptsKeptOnRetry(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	store, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	ctx := context.Background()
+
+	sourceIDs := collectSomeSources(t, h, mgo, "attempt-history", 1)
+	require.Len(t, sourceIDs, 2)
+	sourceID := sourceIDs[0]
+
+	// 第一次改造：成功（4 变体，caption v1）
+	terminal := triggerRefinementFor(t, h, sourceIDs, 4)
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "task: %v", terminal)
+	firstTaskID, _ := terminal["taskID"].(string)
+	const captionV1 = "A watercolor painting of a golden retriever running in a sunny meadow."
+
+	// 第二次改造（同参数重发）：caption 换文案，attempt 2
+	fakeGen.setCaptionText("A second-attempt watercolor of a golden retriever in the park.")
+	terminal = triggerRefinementFor(t, h, sourceIDs, 4)
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "retry: %v", terminal)
+	secondTaskID, _ := terminal["taskID"].(string)
+	const captionV2 = "A second-attempt watercolor of a golden retriever in the park."
+
+	// 尝试文档：两条（1/2），caption 按尝试留存，参数与归属完整
+	attemptColl, err := mgo.GetCollection("toresa_test", mdb.SourceAttemptCollection)
+	require.NoError(t, err)
+	cur, err := attemptColl.Find(ctx, bson.D{{Key: "source_id", Value: sourceID}},
+		options.Find().SetSort(bson.D{{Key: "attempt", Value: 1}}))
+	require.NoError(t, err)
+	var attempts []mdb.SourceAttempt
+	require.NoError(t, cur.All(ctx, &attempts))
+	require.Len(t, attempts, 2, "each refinement of the source is its own attempt")
+
+	a1, a2 := attempts[0], attempts[1]
+	require.Equal(t, int32(1), a1.Attempt)
+	require.Equal(t, firstTaskID, a1.TaskID)
+	require.Equal(t, mdb.AttemptSucceeded, a1.Status)
+	require.Equal(t, captionV1, a1.Caption, "caption preserved per attempt")
+	require.Equal(t, int32(2), a2.Attempt)
+	require.Equal(t, secondTaskID, a2.TaskID)
+	require.Equal(t, mdb.AttemptSucceeded, a2.Status)
+	require.Equal(t, captionV2, a2.Caption)
+	require.False(t, a1.StartedAt.IsZero())
+	require.False(t, a1.FinishedAt.IsZero())
+	require.False(t, a2.FinishedAt.Before(a2.StartedAt))
+	require.Equal(t, mdb.MediaTypeImage, a2.MediaType)
+	require.Equal(t, mdb.ModeRegeneration, a2.Mode)
+	require.Equal(t, "vlm-caption", a2.CaptionProfile)
+	require.Equal(t, "image-gen", a2.GenerateProfile)
+	require.Equal(t, "wanx-v1", a2.Model, "model resolved from the generate profile snapshot")
+
+	// source_material.caption 保持最新值（列表与再次改造复用）
+	var sm mdb.SourceMaterial
+	sourceColl, err := mgo.GetCollection("toresa_test", mdb.SourceMaterialCollection)
+	require.NoError(t, err)
+	require.NoError(t, sourceColl.FindOne(ctx, bson.D{{Key: "_id", Value: sourceID}}).Decode(&sm))
+	require.Equal(t, captionV2, sm.Caption)
+
+	// 变体留史：两批各 4 条；旧尝试待审变体 superseded，新尝试 pending_review
+	assetColl, err := mgo.GetCollection("toresa_test", mdb.AssetCollection)
+	require.NoError(t, err)
+	cur, err = assetColl.Find(ctx, bson.D{{Key: "source_id", Value: sourceID}},
+		options.Find().SetSort(bson.D{{Key: "attempt", Value: 1}, {Key: "variant_no", Value: 1}}))
+	require.NoError(t, err)
+	var assets []mdb.Asset
+	require.NoError(t, cur.All(ctx, &assets))
+	require.Len(t, assets, 8, "both batches are retained")
+	for i, a := range assets {
+		wantAttempt := int32(1 + i/4)
+		require.Equal(t, wantAttempt, a.Attempt, "asset %d attempt", i)
+		require.Equal(t, int32(i%4+1), a.VariantNo, "asset %d variant_no", i)
+		if a.Attempt == 1 {
+			// 旧尝试：待审变体被新尝试取代，记录与对象都保留（留史不删除）
+			require.Equal(t, firstTaskID, a.TaskID, "asset %d belongs to the first attempt", i)
+			require.Equal(t, mdb.AssetSuperseded, a.Status, "stale pending variants are superseded, asset %d", i)
+			require.Equal(t, fmt.Sprintf("assets/%s/v%d.png", sourceID, i+1), a.StorageKey, "attempt 1 keeps the legacy object layout")
+			require.Equal(t, captionV1, a.Prompt, "attempt 1 variants keep their own caption as prompt")
+		} else {
+			require.Equal(t, secondTaskID, a.TaskID, "asset %d belongs to the retry attempt", i)
+			require.Equal(t, mdb.AssetPendingReview, a.Status, "asset %d", i)
+			require.Equal(t, fmt.Sprintf("assets/%s/a2/v%d.png", sourceID, i%4+1), a.StorageKey, "attempt 2 object keys are attempt-scoped")
+			require.Equal(t, captionV2, a.Prompt, "attempt 2 variants carry their own caption")
+		}
+	}
+
+	// 两个尝试的 MinIO 对象全部真实存在（历史对象不删除，无孤儿）
+	for _, a := range assets {
+		stored, err := store.Get(ctx, a.StorageKey)
+		require.NoError(t, err, "object %s should exist", a.StorageKey)
+		require.NotEmpty(t, stored)
+	}
+
+	// 待审队列不收旧尝试：仅新尝试的 4 条待审变体
+	pending, err := assetColl.CountDocuments(ctx, bson.D{
+		{Key: "source_id", Value: sourceID}, {Key: "status", Value: mdb.AssetPendingReview}})
+	require.NoError(t, err)
+	require.Equal(t, int64(4), pending, "only the latest attempt sits in the review queue")
+	superseded, err := assetColl.CountDocuments(ctx, bson.D{
+		{Key: "source_id", Value: sourceID}, {Key: "status", Value: mdb.AssetSuperseded}})
+	require.NoError(t, err)
+	require.Equal(t, int64(4), superseded, "previous attempt's pending variants are superseded")
+}
+
+// TestRefineAttemptFailedRecorded 失败尝试如实记录：caption 成功后生成失败，
+// 尝试停留 failed 并带错误与终态时间；caption 已按尝试留存（状态随执行推进）。
+func TestRefineAttemptFailedRecorded(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	fakeGen.setFailures(0, http.StatusInternalServerError) // 生成腿故障
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	ctx := context.Background()
+
+	sourceIDs := collectSomeSources(t, h, mgo, "attempt-failed", 1)
+	require.NotEmpty(t, sourceIDs)
+
+	terminal := triggerRefinementFor(t, h, sourceIDs, 4)
+	require.Equal(t, mdb.RefineTaskFailed, terminal["status"], "task: %v", terminal)
+
+	attemptColl, err := mgo.GetCollection("toresa_test", mdb.SourceAttemptCollection)
+	require.NoError(t, err)
+	var a1 mdb.SourceAttempt
+	require.NoError(t, attemptColl.FindOne(ctx, bson.D{
+		{Key: "source_id", Value: sourceIDs[0]}, {Key: "attempt", Value: 1},
+	}).Decode(&a1))
+	require.Equal(t, mdb.AttemptFailed, a1.Status)
+	require.Contains(t, a1.Error, "generate variant 1", "failure reason recorded on the attempt")
+	require.Equal(t, "A watercolor painting of a golden retriever running in a sunny meadow.", a1.Caption,
+		"caption succeeded before the generation leg and stays on the attempt")
+	require.False(t, a1.FinishedAt.IsZero())
+
+	// 故障恢复后重试：新尝试 succeeded，旧尝试保持 failed 留史
+	fakeGen.setFailures(0, 0)
+	terminal = triggerRefinementFor(t, h, sourceIDs, 4)
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "retry: %v", terminal)
+
+	cur, err := attemptColl.Find(ctx, bson.D{{Key: "source_id", Value: sourceIDs[0]}},
+		options.Find().SetSort(bson.D{{Key: "attempt", Value: 1}}))
+	require.NoError(t, err)
+	var attempts []mdb.SourceAttempt
+	require.NoError(t, cur.All(ctx, &attempts))
+	require.Len(t, attempts, 2)
+	require.Equal(t, mdb.AttemptFailed, attempts[0].Status, "failed attempt keeps its state")
+	require.Equal(t, mdb.AttemptSucceeded, attempts[1].Status)
 }

@@ -9,11 +9,16 @@ package material
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
+	"github.com/jzechen/toresa/pkg/manager/mdb"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
+	"k8s.io/klog/v2"
 )
 
 // 改造尝试留史（票 #115，spec material-lineage §2.1/§2.2 / ADR-0013 §2）：
@@ -169,4 +174,108 @@ func snapshotObjectKey(sourceID string, attempt, variantNo int32) string {
 		return fmt.Sprintf("assets/%s/v%d.snapshot.png", sourceID, variantNo)
 	}
 	return fmt.Sprintf("assets/%s/a%d/v%d.snapshot.png", sourceID, attempt, variantNo)
+}
+
+// beginAttempt 分配该源素材的下一个改造尝试号并持久化尝试文档（spec §2.1：
+// 每个源开始改造时分配 attempt = 该源 max+1）。先落文档再执行（CODING_STANDARDS
+// 规则 5：任务状态变更前先持久化记录）；(source_id, attempt) 唯一索引兜底并发
+// 触发——撞号时换号有界重试，仍失败返回错误（源素材停留"改造中"可重试）。
+// model 字段取生成端 profile 快照的模型名（热更新下同一任务的快照贯穿整批，
+// 与变体入库的 Model 同源）。
+func (h *Handler) beginAttempt(ctx context.Context, task mdb.RefineTask, sourceID, model string) (int32, error) {
+	for range 3 {
+		maxAttempt := int32(0)
+		var prev mdb.SourceAttempt
+		err := h.attempt.FindOne(ctx, bson.D{{Key: "source_id", Value: sourceID}},
+			options.FindOne().SetSort(bson.D{{Key: "attempt", Value: -1}})).Decode(&prev)
+		if err == nil {
+			maxAttempt = prev.Attempt
+		} else if !errors.Is(err, mongo.ErrNoDocuments) {
+			return 0, fmt.Errorf("find latest attempt failed with %w", err)
+		}
+
+		doc := mdb.SourceAttempt{
+			Id_:             primitive.NewObjectID().Hex(),
+			SourceID:        sourceID,
+			Attempt:         maxAttempt + 1,
+			TaskID:          task.Id_,
+			MediaType:       task.MediaType,
+			Mode:            task.Mode,
+			CaptionProfile:  task.CaptionProfile,
+			GenerateProfile: task.GenerateProfile,
+			Model:           model,
+			Status:          mdb.AttemptRunning,
+			StartedAt:       time.Now(),
+		}
+		if _, err := h.attempt.InsertOne(ctx, doc); err != nil {
+			if mongo.IsDuplicateKeyError(err) {
+				continue // 并发触发抢到同一号：取新号重试
+			}
+			return 0, fmt.Errorf("insert source attempt failed with %w", err)
+		}
+		return doc.Attempt, nil
+	}
+	return 0, fmt.Errorf("allocate source attempt for %s failed after retries", sourceID)
+}
+
+// finishAttempt 尝试终态：成功 succeeded，失败 failed 并记录原因（留史，
+// 不回滚不删除）；终态时间落 finished_at。
+func (h *Handler) finishAttempt(ctx context.Context, sourceID string, attempt int32, cause error) {
+	status := mdb.AttemptSucceeded
+	errMsg := ""
+	if cause != nil {
+		status = mdb.AttemptFailed
+		errMsg = cause.Error()
+	}
+	filter := bson.D{
+		{Key: "source_id", Value: sourceID},
+		{Key: "attempt", Value: attempt},
+	}
+	_, err := h.attempt.UpdateOne(ctx, filter, bson.D{{Key: "$set", Value: bson.D{
+		{Key: "status", Value: status},
+		{Key: "error", Value: errMsg},
+		{Key: "finished_at", Value: time.Now()},
+	}}})
+	if err != nil {
+		klog.ErrorS(err, "finish source attempt failed", "sourceID", sourceID, "attempt", attempt)
+	}
+}
+
+// supersedePendingVariants 新尝试开始：把该源此前尝试的待审变体标为 superseded
+// （spec §2.1「创建新尝试时统一标记」；票 #115 起不再删除——记录与 MinIO 对象
+// 作为历史保留，ADR-0013 §2）。published/rejected 保持原状态。已取代变体不进
+// 待审队列与浏览（各自端点按状态过滤），可预览（GetAssetFile 放行 superseded）。
+func (h *Handler) supersedePendingVariants(ctx context.Context, sourceID string, attempt int32) error {
+	filter := bson.D{
+		{Key: "source_id", Value: sourceID},
+		{Key: "status", Value: mdb.AssetPendingReview},
+		{Key: "attempt", Value: bson.D{{Key: "$lt", Value: attempt}}},
+	}
+	res, err := h.asset.UpdateMany(ctx, filter, bson.D{{Key: "$set", Value: bson.D{
+		{Key: "status", Value: mdb.AssetSuperseded},
+	}}})
+	if err != nil {
+		return fmt.Errorf("supersede stale pending variants failed with %w", err)
+	}
+	if res.ModifiedCount > 0 {
+		klog.V(2).InfoS("superseded stale pending variants",
+			"sourceID", sourceID, "attempt", attempt, "count", res.ModifiedCount)
+	}
+	return nil
+}
+
+// setAttemptCaption 特征描述按尝试留存（spec §2.1）：caption 腿成功后写入本次
+// 尝试的文档；source_material.caption 的最新值由 setCaption 另行维护。
+func (h *Handler) setAttemptCaption(ctx context.Context, sourceID string, attempt int32, caption string) error {
+	filter := bson.D{
+		{Key: "source_id", Value: sourceID},
+		{Key: "attempt", Value: attempt},
+	}
+	_, err := h.attempt.UpdateOne(ctx, filter, bson.D{{Key: "$set", Value: bson.D{
+		{Key: "caption", Value: caption},
+	}}})
+	if err != nil {
+		return fmt.Errorf("save attempt caption failed with %w", err)
+	}
+	return nil
 }
