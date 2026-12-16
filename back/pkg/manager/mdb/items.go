@@ -326,6 +326,12 @@ type AgentConfirm struct {
 	CallID    string             `bson:"call_id"`    // 暂停处 tool_call 的协议 ID
 	Messages  []AgentChatMessage `bson:"messages"`   // 暂停时完整对话（含系统提示词）
 	ToolNames []string           `bson:"tool_names"` // 暂停时工具集名（续跑需同一声明）
+	// ADK 续跑锚点（票 #107）：确认续跑复用挂起轮的 ADK 会话（工具确认
+	// 事件流完整保留其中，续跑以原生确认应答回灌触发框架重派）；
+	// window_len 记录快照中对话窗口的长度（前缀注入据此切片）。
+	AdkSessionID     string `bson:"adk_session_id,omitempty"`
+	AdkConfirmCallID string `bson:"adk_confirm_call_id,omitempty"`
+	WindowLen        int    `bson:"window_len,omitempty"`
 	// 护栏计数（本轮已确认发起的采集任务数 / 改造批数）
 	CollectsUsed int       `bson:"collects_used"`
 	RefinesUsed  int       `bson:"refines_used"`
