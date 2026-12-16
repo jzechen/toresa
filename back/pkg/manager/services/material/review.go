@@ -389,47 +389,16 @@ func (h *Handler) getAsset(ctx context.Context, assetID string) (*mdb.Asset, err
 	return &asset, nil
 }
 
-// readAssetFile 从对象存储读素材文件；rangeHeader 非空时解析单段 Range，
-// 命中合法范围则先 Stat 取总长、再按偏移/长度 GetRange（不读整个大对象），
-// 非法或不可满足的范围回退整文件 200。
+// readAssetFile 从对象存储读素材文件；Range 解析与按段读取（命中合法范围先
+// Stat 取总长、再按偏移/长度 GetRange，非法或不可满足的范围回退整文件 200）
+// 由 readStoredObject 共用实现，Content-Type 按对象 key 扩展名推导。
 func (h *Handler) readAssetFile(ctx context.Context, asset *mdb.Asset, rangeHeader string) (*dto.AssetFileRsp, error) {
-	if h.store == nil {
-		return nil, errcode.ServerErr
-	}
 	contentType := fileContentType(asset.StorageKey)
-	if rangeHeader != "" {
-		size, err := h.store.Stat(ctx, asset.StorageKey)
-		if err != nil {
-			if storage.IsNoSuchKey(err) {
-				return nil, errcode.NotFound // 对象缺失按 404 处理，而非服务器错误
-			}
-			return nil, fmt.Errorf("stat object %s failed with %w", asset.StorageKey, err)
-		}
-		if br, ok := storage.ParseRange(rangeHeader, size); ok {
-			data, err := h.store.GetRange(ctx, asset.StorageKey, br.Start, br.Length)
-			if err != nil {
-				if storage.IsNoSuchKey(err) {
-					return nil, errcode.NotFound
-				}
-				return nil, fmt.Errorf("get object %s range %d-%d failed with %w", asset.StorageKey, br.Start, br.End(), err)
-			}
-			return &dto.AssetFileRsp{
-				Data:        data,
-				ContentType: contentType,
-				TotalSize:   size,
-				Start:       br.Start,
-				Partial:     true,
-			}, nil
-		}
-	}
-	data, err := h.store.Get(ctx, asset.StorageKey)
+	data, totalSize, start, partial, err := h.readStoredObject(ctx, asset.StorageKey, rangeHeader)
 	if err != nil {
-		if storage.IsNoSuchKey(err) {
-			return nil, errcode.NotFound // 对象缺失按 404 处理，而非服务器错误
-		}
-		return nil, fmt.Errorf("get object %s failed with %w", asset.StorageKey, err)
+		return nil, err
 	}
-	return &dto.AssetFileRsp{Data: data, ContentType: contentType, TotalSize: int64(len(data))}, nil
+	return &dto.AssetFileRsp{Data: data, ContentType: contentType, TotalSize: totalSize, Start: start, Partial: partial}, nil
 }
 
 // fileContentType 按对象 key 扩展名给出 Content-Type。音频扩展名（#81）：

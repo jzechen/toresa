@@ -15,7 +15,6 @@ import (
 
 	"github.com/jzechen/toresa/pkg/manager/dto"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
-	"github.com/jzechen/toresa/pkg/manager/storage"
 	"github.com/jzechen/toresa/pkg/manager/utils/errcode"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -175,49 +174,17 @@ func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceM
 // getStoredSourceFile 读取已落本地对象存储的源素材文件：音频/视频采集素材
 // （#63/#74，按 filetype 容器格式推导 Content-Type）与自有素材（#79，
 // file_type 已落库）。对象缺失按 404 处理（存储被清理属于数据缺失，非服务端故障）。
-// rangeHeader 非空时解析单段 Range，命中合法范围先 Stat 取总长再按偏移/长度
-// GetRange（不读整个大对象），非法或不可满足的范围回退整文件 200（#114，音频/视频可拖动）。
+// Range 解析与按段读取（#114，音频/视频可拖动）由 readStoredObject 共用实现。
 func (h *Handler) getStoredSourceFile(ctx context.Context, sm *mdb.SourceMaterial, rangeHeader string) (*dto.SourceFileRsp, error) {
-	if h.store == nil {
-		return nil, errcode.ServerErr // 未配置对象存储属服务端故障（评审规则 2）
-	}
 	// 自有素材（#79）直接落 file_type；采集音频（#63）/视频（#74）按 filetype
 	// 容器推导
 	contentType := sm.FileType
 	if contentType == "" {
 		contentType = mediaContentType(sm.Filetype)
 	}
-	if rangeHeader != "" {
-		size, err := h.store.Stat(ctx, sm.StorageKey)
-		if err != nil {
-			if storage.IsNoSuchKey(err) {
-				return nil, errcode.NotFound
-			}
-			return nil, fmt.Errorf("stat stored source file %s failed with %w", sm.StorageKey, err)
-		}
-		if br, ok := storage.ParseRange(rangeHeader, size); ok {
-			data, err := h.store.GetRange(ctx, sm.StorageKey, br.Start, br.Length)
-			if err != nil {
-				if storage.IsNoSuchKey(err) {
-					return nil, errcode.NotFound
-				}
-				return nil, fmt.Errorf("get stored source file %s range %d-%d failed with %w", sm.StorageKey, br.Start, br.End(), err)
-			}
-			return &dto.SourceFileRsp{
-				Data:        data,
-				ContentType: contentType,
-				TotalSize:   size,
-				Start:       br.Start,
-				Partial:     true,
-			}, nil
-		}
-	}
-	data, err := h.store.Get(ctx, sm.StorageKey)
+	data, totalSize, start, partial, err := h.readStoredObject(ctx, sm.StorageKey, rangeHeader)
 	if err != nil {
-		if storage.IsNoSuchKey(err) {
-			return nil, errcode.NotFound // 对象缺失属数据缺失，非服务端故障
-		}
-		return nil, fmt.Errorf("read stored source file failed with %w", err)
+		return nil, err
 	}
-	return &dto.SourceFileRsp{Data: data, ContentType: contentType, TotalSize: int64(len(data))}, nil
+	return &dto.SourceFileRsp{Data: data, ContentType: contentType, TotalSize: totalSize, Start: start, Partial: partial}, nil
 }

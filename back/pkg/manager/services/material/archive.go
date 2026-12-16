@@ -53,7 +53,8 @@ var imageExtByContentType = map[string]string{
 // 入 MinIO sources/{sourceID}.{ext} 并回写 storage_key/file_type/archived_at；
 // 抓取失败记录 archive_error 后由调用方回退现有代理行为。key 由 source_id 与
 // 稳定推导的扩展名决定（重试复写同一对象，不产生孤儿对象，CODING_STANDARDS
-// 规则 5）；#118 导出触发归档复用本函数。
+// 规则 5）——扩展名首次派生后持久化进 source_material.archive_ext，重试不换
+// key；#118 导出触发归档复用本函数。
 func (h *Handler) archiveSourceImage(ctx context.Context, sm *mdb.SourceMaterial) error {
 	if sm.StorageKey != "" {
 		return nil // 已归档（幂等：调用方直接取对象流）
@@ -75,7 +76,7 @@ func (h *Handler) archiveSourceImage(ctx context.Context, sm *mdb.SourceMaterial
 	// 成功带体积与耗时；未配置存储/无远程 URL 属静态部署/数据问题，不发事件
 	//（每次预览都会重试，事件会被同一原因刷屏），仍由 klog 承载
 	startedAt := time.Now()
-	h.emitArchive(ctx, sm.Id_, mdb.EventArchiveSourceStarted, mdb.EventLevelInfo, nil)
+	h.emitLineage(ctx, mdb.EventStageArchive, "", sm.Id_, "", 0, mdb.EventArchiveSourceStarted, mdb.EventLevelInfo, nil)
 
 	data, contentType, err := downloadSourceFile(ctx, target)
 	if err != nil {
@@ -84,7 +85,28 @@ func (h *Handler) archiveSourceImage(ctx context.Context, sm *mdb.SourceMaterial
 		return err
 	}
 
-	key := "sources/" + sm.Id_ + "." + archiveImageExt(target, contentType)
+	// 归档扩展名只派生一次并先于 Put 持久化（CODING_STANDARDS 规则 5：key 必须
+	// 确定性生成，重试复写同一对象）：URL 扩展名不可信时回退响应 Content-Type
+	// 派生，重试时响应类型变化会换 key 留孤儿——首次派生结果落 archive_ext，
+	// 此后（含「对象已写入、归档状态未落库」的中间态重试）直接复用持久化值
+	ext := sm.ArchiveExt
+	if ext == "" {
+		ext = archiveImageExt(target, contentType)
+		if _, err := h.source.UpdateOne(ctx, bson.D{{Key: "_id", Value: sm.Id_}}, bson.D{
+			{Key: "$set", Value: bson.D{
+				{Key: "archive_ext", Value: ext},
+				{Key: "updated_at", Value: time.Now()},
+			}},
+		}); err != nil {
+			err = fmt.Errorf("persist archive ext %s for source %s: %w", ext, sm.Id_, err)
+			h.emitArchiveFailed(ctx, sm.Id_, err)
+			h.recordArchiveError(ctx, sm.Id_, err)
+			return err // 扩展名未落库不写对象，不留孤儿
+		}
+		sm.ArchiveExt = ext
+	}
+
+	key := "sources/" + sm.Id_ + "." + ext
 	if err := h.store.Put(ctx, key, data, contentType); err != nil {
 		err = fmt.Errorf("put archived source file %s: %w", key, err)
 		h.emitArchiveFailed(ctx, sm.Id_, err)

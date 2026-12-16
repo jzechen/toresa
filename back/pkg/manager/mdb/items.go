@@ -134,9 +134,14 @@ type SourceMaterial struct {
 	RefineError       string    `bson:"refine_error"`            // 最近一次改造失败的错误，成功后清空
 	ArchivedAt        time.Time `bson:"archived_at,omitempty"`   // 图片源按需归档完成时间（#114）；未归档为零值
 	ArchiveError      string    `bson:"archive_error,omitempty"` // 最近一次按需归档失败原因（#114）；成功后清空
-	Status            string    `bson:"status"`
-	CollectedAt       time.Time `bson:"collected_at"`
-	UpdatedAt         time.Time `bson:"updated_at"`
+	// ArchiveExt 归档对象扩展名（#114）：首次派生（URL 扩展名白名单 → 响应
+	// Content-Type 回退）后即持久化，重试复用同一扩展名复写同一对象——派生
+	// 依赖响应 Content-Type，不持久化则重试时类型变化会换对象 key 留孤儿
+	// （CODING_STANDARDS 规则 5）
+	ArchiveExt  string    `bson:"archive_ext,omitempty"`
+	Status      string    `bson:"status"`
+	CollectedAt time.Time `bson:"collected_at"`
+	UpdatedAt   time.Time `bson:"updated_at"`
 }
 
 // RefineTask 改造任务：对一批源素材执行 Caption → 再生成 的配置与进度。
@@ -274,13 +279,29 @@ type Export struct {
 	// rejected，状态如实标注）
 	IncludeDownstream bool `bson:"include_downstream"`
 	// Warnings 打包警告（图片源归档失败等，票 #118）：非致命、同步进 manifest
-	Warnings  []string  `bson:"warnings,omitempty"`
-	Status    string    `bson:"status"`
-	ObjectKey string    `bson:"object_key,omitempty"` // zip 产物的 MinIO key（ready 后有效）
-	SizeBytes int64     `bson:"size_bytes"`           // zip 字节数（ready 后有效）
-	Error     string    `bson:"error,omitempty"`      // 失败原因（failed 时有效）
-	CreatedAt time.Time `bson:"created_at"`
-	UpdatedAt time.Time `bson:"updated_at"`
+	Warnings []string `bson:"warnings,omitempty"`
+	// Summary 展开后的清单摘要（spec §2.2，票 #119）：打包完成时按 manifest
+	// 实际打包条目按 kind 计数（includeUpstream/includeDownstream 补全后的
+	// 全量，非请求侧 items），供状态查询回读；完整清单以包内 manifest.json 为准
+	Summary   *ExportSummary `bson:"summary,omitempty"`
+	Status    string         `bson:"status"`
+	ObjectKey string         `bson:"object_key,omitempty"` // zip 产物的 MinIO key（ready 后有效）
+	SizeBytes int64          `bson:"size_bytes"`           // zip 字节数（ready 后有效）
+	Error     string         `bson:"error,omitempty"`      // 失败原因（failed 时有效）
+	CreatedAt time.Time      `bson:"created_at"`
+	UpdatedAt time.Time      `bson:"updated_at"`
+}
+
+// ExportSummary 导出包展开后的清单摘要（票 #118/#119，spec §2.2「存储展开后
+// 的清单摘要与 warnings，供状态查询回读」）：打包完成时按 manifest 实际打包
+// 条目按 kind 计数；warnings 与 zip 字节数在 Export 顶层（warnings/size_bytes），
+// 完整清单以包内 manifest.json 为准，这里只留轻量计数。
+type ExportSummary struct {
+	SourceCount   int32 `bson:"source_count"`
+	CaptionCount  int32 `bson:"caption_count"`
+	VariantCount  int32 `bson:"variant_count"`
+	SnapshotCount int32 `bson:"snapshot_count"`
+	LogCount      int32 `bson:"log_count"`
 }
 
 // AdminAccount 管理端管理员账号（ADR-0006）：settings 集合中 `_id` 固定为

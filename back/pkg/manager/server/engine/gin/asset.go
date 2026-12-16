@@ -76,7 +76,7 @@ func (g *Engine) getAssetFile(ctx *gin.Context) {
 		ctx.Error(err)
 		return
 	}
-	writeFileResponse(ctx, rsp.ContentType, rsp.Data, rsp.TotalSize, rsp.Start, rsp.Partial)
+	writeFileResponse(ctx, newAssetFilePayload(rsp))
 }
 
 // getAssetSnapshot 返回 3D 变体快照（model-viewer 加载失败时的回退预览帧）。
@@ -102,7 +102,7 @@ func (g *Engine) getAssetSnapshot(ctx *gin.Context) {
 		ctx.Error(err)
 		return
 	}
-	writeFileResponse(ctx, rsp.ContentType, rsp.Data, rsp.TotalSize, rsp.Start, rsp.Partial)
+	writeFileResponse(ctx, newAssetFilePayload(rsp))
 }
 
 // downloadAsset 下载已上架素材：文件本体 + 许可证/署名元数据写入响应头。

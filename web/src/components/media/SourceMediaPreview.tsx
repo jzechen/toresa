@@ -5,29 +5,29 @@
  * 或损坏时回退来源缩略图，不视为错误页。归档失败（archiveError）在图片
  * 预览下方提示「仅外链」状态。
  */
-import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import '@google/model-viewer'
-import { SourceMaterialRsp, sourceThumbnailURL, sourceZipEntryURL } from '../../api/library'
+import { SourceMaterialRsp, sourceFileURL, sourceZipEntryURL } from '../../api/library'
+import { useModelViewerErrorFallback } from '../../hooks/useModelViewerErrorFallback'
 
 export function SourceMediaPreview({ source }: { source: SourceMaterialRsp }) {
   const { t } = useTranslation()
   return (
     <div className="flex flex-col gap-1">
       {source.mediaType === 'audio' ? (
-        <audio className="h-12 w-full" controls src={sourceThumbnailURL(source.sourceID)} />
+        <audio className="h-12 w-full" controls src={sourceFileURL(source.sourceID)} />
       ) : source.mediaType === 'video' ? (
         <video
           className="max-h-[360px] w-full rounded bg-muted object-contain"
           controls
-          src={sourceThumbnailURL(source.sourceID)}
+          src={sourceFileURL(source.sourceID)}
         />
       ) : source.mediaType === 'model' ? (
         <ModelPreview source={source} />
       ) : (
         <img
           className="max-h-[360px] w-full rounded bg-muted object-contain"
-          src={sourceThumbnailURL(source.sourceID)}
+          src={sourceFileURL(source.sourceID)}
           alt={source.title}
         />
       )}
@@ -41,21 +41,12 @@ export function SourceMediaPreview({ source }: { source: SourceMaterialRsp }) {
 }
 
 /** 3D 源预览：model-viewer 加载 zip 条目端点的 gltf；加载失败（zip 缺失/
- * 损坏/无 gltf）回退来源缩略图，无缩略图时给占位块。React 18 不为自定义
- * 元素接事件属性，error 事件经 ref 挂监听。 */
+ * 损坏/无 gltf）回退来源缩略图，无缩略图时给占位块。error 监听与回退状态
+ * 走共享 hook（useModelViewerErrorFallback，与变体预览同款）。 */
 function ModelPreview({ source }: { source: SourceMaterialRsp }) {
   const { t } = useTranslation()
-  const [failed, setFailed] = useState(false)
-  const viewerRef = useRef<HTMLElement>(null)
-
-  useEffect(() => {
-    setFailed(false)
-    const el = viewerRef.current
-    if (!el) return
-    const onError = () => setFailed(true)
-    el.addEventListener('error', onError)
-    return () => el.removeEventListener('error', onError)
-  }, [source.sourceID])
+  const src = sourceZipEntryURL(source.sourceID)
+  const { viewerRef, failed } = useModelViewerErrorFallback(src)
 
   if (failed) {
     return <SourceFallbackImage source={source} alt={t('trace.modelFallbackAlt')} />
@@ -64,7 +55,7 @@ function ModelPreview({ source }: { source: SourceMaterialRsp }) {
     <model-viewer
       ref={viewerRef}
       className="h-[360px] w-full rounded bg-muted"
-      src={sourceZipEntryURL(source.sourceID)}
+      src={src}
       alt={source.title}
       camera-controls
       auto-rotate

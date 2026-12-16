@@ -509,6 +509,19 @@ type ExportRsp struct {
 	Status      string   `json:"status" example:"ready" enums:"packing,ready,failed"`
 	DownloadURL string   `json:"downloadURL" example:"/v1/collector/manager/material/exports/665f1a2b3c4d5e6f70819777/file"`
 	Warnings    []string `json:"warnings,omitempty"`
+	// Summary 展开后的清单摘要（spec §2.2，票 #119）：打包完成后按 manifest
+	// 实际打包条目按 kind 计数回读（含 upstream/downstream 补全项）
+	Summary *ExportSummaryRsp `json:"summary,omitempty"`
+}
+
+// ExportSummaryRsp 导出包展开后的清单摘要（打包完成 ready 后回读；spec §2.2）：
+// 按 manifest 实际打包条目按 kind 计数，warnings 与 zip 字节数在响应顶层。
+type ExportSummaryRsp struct {
+	SourceCount   int32 `json:"sourceCount" example:"1"`
+	CaptionCount  int32 `json:"captionCount" example:"2"`
+	VariantCount  int32 `json:"variantCount" example:"8"`
+	SnapshotCount int32 `json:"snapshotCount" example:"1"`
+	LogCount      int32 `json:"logCount" example:"1"`
 }
 
 // ExportFileRsp 导出包 zip 内容（HTTP 层直接写响应体）。
