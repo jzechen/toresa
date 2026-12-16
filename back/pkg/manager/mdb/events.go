@@ -21,8 +21,8 @@ const (
 	EventStageExport  = "export"  // 导出（#118）
 )
 
-// 流程事件码（spec §5 稳定标识，文案由语言包渲染；本票 #116 只落
-// collect/archive 两组，其余随 #117/#118 补齐）。
+// 流程事件码（spec §5 稳定标识，文案由语言包渲染；#116 落 collect/archive
+// 两组，#117 落 caption/refine/screen/review 四组，export 随 #118 补齐）。
 const (
 	EventCollectTaskStarted = "collect.task.started" // 采集任务开始
 	EventCollectPageDone    = "collect.page.done"    // 采集翻页完成
@@ -33,6 +33,21 @@ const (
 	EventArchiveSourceStarted   = "archive.source.started"   // 源文件归档开始
 	EventArchiveSourceSucceeded = "archive.source.succeeded" // 源文件归档成功
 	EventArchiveSourceFailed    = "archive.source.failed"    // 源文件归档失败
+
+	EventCaptionStarted   = "caption.started"   // 特征描述开始（#117）
+	EventCaptionSucceeded = "caption.succeeded" // 特征描述完成（#117）
+	EventCaptionFailed    = "caption.failed"    // 特征描述失败（#117）
+
+	EventRefineTaskStarted    = "refine.task.started"    // 改造任务开始（#117）
+	EventRefineAttemptStarted = "refine.attempt.started" // 改造尝试开始（#117）
+	EventRefineVariantFailed  = "refine.variant.failed"  // 变体生成失败（#117）
+	EventRefineVariantGenerated = "refine.variant.generated" // 变体生成入库（#117）
+	EventRefineAttemptFailed  = "refine.attempt.failed"  // 改造尝试失败（#117）
+	EventRefineTaskFinished   = "refine.task.finished"   // 改造任务结束（成功/失败同码，级别区分）（#117）
+
+	EventScreenVariantResult = "screen.variant.result" // 变体初筛结果（#117）
+
+	EventReviewDecision = "review.decision" // 终审裁决（#117；审核人/理由随 #120）
 )
 
 // 流程事件级别。
@@ -61,6 +76,17 @@ type EventDetail struct {
 	DurationMs int64 `bson:"duration_ms,omitempty"`
 	// 跳过/淘汰原因（短标识，如 duplicate）；失败降级时 Error 带消息
 	Reason string `bson:"reason,omitempty"`
+	// 改造/初筛/终审参数与结果摘要（#117，spec §5 白名单：模型、profile、
+	// 参数摘要、分数、规则命中、淘汰原因）
+	Mode         string  `bson:"mode,omitempty"`          // 改造方式（regeneration|transform）
+	Profile      string  `bson:"profile,omitempty"`       // caption/generate/score profile 名
+	Model        string  `bson:"model,omitempty"`         // 生成/评分模型名
+	VariantNo    int32   `bson:"variant_no,omitempty"`    // 变体序号（1 起）
+	Seed         int64   `bson:"seed,omitempty"`          // 变体随机种子
+	Score        float64 `bson:"score,omitempty"`         // 初筛分数（规则层淘汰为 0）
+	Rule         string  `bson:"rule,omitempty"`          // 初筛本地规则命中（短标识，如 min_duration）
+	RejectReason string  `bson:"reject_reason,omitempty"` // 初筛淘汰原因（AssetReject* 枚举）
+	Decision     string  `bson:"decision,omitempty"`      // 终审决策（publish|reject；审核人/理由随 #120）
 	// 错误消息（emit 时截断，禁止原始堆栈）
 	Error string `bson:"error,omitempty"`
 }

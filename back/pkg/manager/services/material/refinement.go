@@ -456,6 +456,8 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 		klog.ErrorS(err, "mark refine task running failed", "taskID", task.Id_)
 		return
 	}
+	// 流程事件（#117）：任务开始（成功/失败同码的 task.finished 在终态发出）
+	h.emitRefineTaskStarted(ctx, task)
 	if err := h.store.EnsureBucket(ctx); err != nil {
 		h.failRefinement(task, fmt.Errorf("ensure bucket: %w", err))
 		return
@@ -602,6 +604,8 @@ func (h *Handler) runRefinement(task mdb.RefineTask) {
 	if err := h.updateRefineStatus(task.Id_, status, errMsg); err != nil {
 		klog.ErrorS(err, "mark refine task terminal failed", "taskID", task.Id_)
 	}
+	// 流程事件（#117）：任务结束（failed 时 error 级并带错误消息）
+	h.emitRefineTaskFinished(ctx, task.Id_, errMsg)
 	klog.V(2).InfoS("refine task finished", "taskID", task.Id_,
 		"succeeded", succeeded, "failed", failed)
 }
@@ -635,12 +639,15 @@ func (h *Handler) refineOneSource(
 	if err != nil {
 		return h.failSource(sourceID, fmt.Errorf("begin attempt: %w", err))
 	}
+	// 流程事件（#117）：尝试开始
+	h.emitRefineAttemptStarted(ctx, task, sourceID, attempt, legs.generateProfile.Model)
 
 	// 0.5 新尝试开始：此前尝试的待审变体统一标 superseded（留史不删除，
 	//     票 #115 取代旧 purgePendingVariants 的删除语义）
 	if err := h.supersedePendingVariants(ctx, sourceID, attempt); err != nil {
 		cause := fmt.Errorf("supersede stale pending variants: %w", err)
 		h.finishAttempt(ctx, sourceID, attempt, cause)
+		h.emitRefineAttemptFailed(ctx, task.Id_, sourceID, attempt, cause)
 		return h.failSource(sourceID, cause)
 	}
 
@@ -648,6 +655,7 @@ func (h *Handler) refineOneSource(
 	// 尝试终态先行落库（succeeded/failed 留史），再走源素材的失败收尾
 	if err != nil {
 		h.finishAttempt(ctx, sourceID, attempt, err)
+		h.emitRefineAttemptFailed(ctx, task.Id_, sourceID, attempt, err)
 		return h.failSource(sourceID, err)
 	}
 	h.finishAttempt(ctx, sourceID, attempt, nil)
@@ -691,6 +699,8 @@ func (h *Handler) runAttempt(
 				return fmt.Errorf("build caption request: %w", err)
 			}
 		}
+		// 流程事件（#117）：特征描述开始（取流失败在 caption 之前，归尝试失败）
+		h.emitCaptionStarted(ctx, task, sourceID, attempt)
 		captionReq, err := h.captionRequest(sm, audioData, audioFormat, videoData, videoFormat, legs.generateProfile.Adapter)
 		if err != nil {
 			return fmt.Errorf("build caption request: %w", err)
@@ -698,6 +708,7 @@ func (h *Handler) runAttempt(
 		var captionErr error
 		caption, captionErr = legs.captionClient.Caption(ctx, captionReq)
 		if captionErr != nil {
+			h.emitCaptionFailed(ctx, task, sourceID, attempt, fmt.Errorf("caption: %w", captionErr))
 			return fmt.Errorf("caption: %w", captionErr)
 		}
 		// 特征描述两处留存：source_material.caption 最新值（列表/再次改造复用）
@@ -708,6 +719,8 @@ func (h *Handler) runAttempt(
 		if err := h.setAttemptCaption(ctx, sourceID, attempt, caption); err != nil {
 			return err
 		}
+		// 流程事件（#117）：特征描述完成（caption 已持久化后发出）
+		h.emitCaptionSucceeded(ctx, task, sourceID, attempt)
 	}
 
 	// 语音克隆（#83 GPT-SoVITS）：把源音频字节导出到与 GPT-SoVITS 侧 bind
@@ -765,7 +778,9 @@ func (h *Handler) runAttempt(
 			}
 			audio, err := legs.audioGenerator.GenerateAudio(ctx, audioReq)
 			if err != nil {
-				return fmt.Errorf("generate variant %d: %w", i, err)
+				err = fmt.Errorf("generate variant %d: %w", i, err)
+				h.emitRefineVariantFailed(ctx, task.Id_, sourceID, attempt, i, err)
+				return err
 			}
 			key = variantObjectKey(sourceID, attempt, i, audio.Format)
 			contentType = mediaContentType(audio.Format)
@@ -788,7 +803,9 @@ func (h *Handler) runAttempt(
 				SourceID:    sourceID, // 上传腿确定性文件名（重试覆盖，规则 5）
 			})
 			if err != nil {
-				return fmt.Errorf("generate variant %d: %w", i, err)
+				err = fmt.Errorf("generate variant %d: %w", i, err)
+				h.emitRefineVariantFailed(ctx, task.Id_, sourceID, attempt, i, err)
+				return err
 			}
 			variantFormat = model.Format
 			if variantFormat == "" {
@@ -822,7 +839,9 @@ func (h *Handler) runAttempt(
 				video, videoErr = legs.videoGenerator.TextToVideo(ctx, videoReq)
 			}
 			if videoErr != nil {
-				return fmt.Errorf("generate variant %d: %w", i, videoErr)
+				err := fmt.Errorf("generate variant %d: %w", i, videoErr)
+				h.emitRefineVariantFailed(ctx, task.Id_, sourceID, attempt, i, err)
+				return err
 			}
 			key = variantObjectKey(sourceID, attempt, i, video.Format)
 			contentType = mediaContentType(video.Format)
@@ -834,7 +853,9 @@ func (h *Handler) runAttempt(
 				Seed:   seed,
 			})
 			if err != nil {
-				return fmt.Errorf("generate variant %d: %w", i, err)
+				err = fmt.Errorf("generate variant %d: %w", i, err)
+				h.emitRefineVariantFailed(ctx, task.Id_, sourceID, attempt, i, err)
+				return err
 			}
 			key = variantObjectKey(sourceID, attempt, i, "png")
 			contentType = "image/png"
@@ -923,6 +944,10 @@ func (h *Handler) runAttempt(
 		if err := h.upsertVariant(ctx, asset); err != nil {
 			return fmt.Errorf("insert asset %d: %w", i, err)
 		}
+
+		// 流程事件（#117）：变体生成入库（upsert 后发，asset_id 与落库记录一致
+		//——同尝试重试会复用旧 _id，事件锚点因此稳定）
+		h.emitRefineVariantGenerated(ctx, task, sourceID, asset.Id_, attempt, i, seed, legs.generateProfile.Model)
 	}
 
 	// 6. 全部变体产出：源素材进入待审
@@ -1156,9 +1181,12 @@ func (h *Handler) failTaskBeforeRun(task mdb.RefineTask, cause error) {
 }
 
 // failRefinement 整个改造任务失败（如存储不可用）：置为 failed 并记录错误。
+// 流程事件（#117）在此收口 error 级 task.finished——调用路径都在任务开始事件
+// 之后（runRefinement 先置 running 再执行），时间线完整。
 func (h *Handler) failRefinement(task mdb.RefineTask, cause error) {
 	klog.ErrorS(cause, "refine task failed", "taskID", task.Id_)
 	if err := h.updateRefineStatus(task.Id_, mdb.RefineTaskFailed, cause.Error()); err != nil {
 		klog.ErrorS(err, "mark refine task failed failed", "taskID", task.Id_)
 	}
+	h.emitRefineTaskFinished(context.Background(), task.Id_, cause.Error())
 }

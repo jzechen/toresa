@@ -512,8 +512,18 @@ type MaterialEventDetail struct {
 	Source     string `json:"source,omitempty" example:"openverse"`
 	Bytes      int64  `json:"bytes,omitempty" example:"1048576"`
 	DurationMs int64  `json:"durationMs,omitempty" example:"1250"`
-	Reason     string `json:"reason,omitempty" example:"duplicate"`
-	Error      string `json:"error,omitempty"`
+	// 改造/初筛/终审摘要（#117，与 mdb.EventDetail 同步扩展）
+	Mode         string  `json:"mode,omitempty" example:"regeneration"`
+	Profile      string  `json:"profile,omitempty" example:"image-gen"`
+	Model        string  `json:"model,omitempty" example:"wanx-v1"`
+	VariantNo    int32   `json:"variantNo,omitempty" example:"1"`
+	Seed         int64   `json:"seed,omitempty" example:"123456789"`
+	Score        float64 `json:"score,omitempty" example:"7.2"`
+	Rule         string  `json:"rule,omitempty" example:"min_duration"`
+	RejectReason string  `json:"rejectReason,omitempty" example:"score_below_threshold"`
+	Decision     string  `json:"decision,omitempty" example:"publish" enums:"publish,reject"`
+	Reason       string  `json:"reason,omitempty" example:"duplicate"`
+	Error        string  `json:"error,omitempty"`
 }
 
 // MaterialEventRsp 流程事件条目（业务端与管理端同形：detail 写入侧已脱敏）。

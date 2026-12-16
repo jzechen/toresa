@@ -138,6 +138,104 @@ func (h *Handler) emitArchiveFailed(ctx context.Context, sourceID string, cause 
 	})
 }
 
+// emitLineage 谱系事件通用入口（#117 改造/初筛/终审阶段共用）：四级锚点
+//（task/source/asset/attempt）按需携带——任务级事件只带 task_id，条目级事件
+// 带 source_id(+attempt)，变体级事件再带 asset_id。
+func (h *Handler) emitLineage(ctx context.Context, stage, taskID, sourceID, assetID string, attempt int32, event, level string, detail *mdb.EventDetail) {
+	evt := mdb.MaterialEvent{
+		TaskID:  taskID,
+		Attempt: attempt,
+		Stage:   stage,
+		Event:   event,
+		Level:   level,
+	}
+	if sourceID != "" {
+		evt.SourceID = sourceID
+	}
+	if assetID != "" {
+		evt.AssetID = assetID
+	}
+	if detail != nil {
+		evt.Detail = *detail
+	}
+	h.emit(ctx, &evt)
+}
+
+// emitRefineTaskStarted 改造任务开始（参数摘要：媒体类型/方式/生成 profile）。
+func (h *Handler) emitRefineTaskStarted(ctx context.Context, task mdb.RefineTask) {
+	h.emitLineage(ctx, mdb.EventStageRefine, task.Id_, "", "", 0, mdb.EventRefineTaskStarted, mdb.EventLevelInfo, &mdb.EventDetail{
+		MediaType: task.MediaType,
+		Mode:      task.Mode,
+		Profile:   task.GenerateProfile,
+	})
+}
+
+// emitRefineTaskFinished 改造任务结束：成功 info，失败 error 带错误消息
+//（成功/失败同一事件码，级别与错误消息区分，spec §5）。
+func (h *Handler) emitRefineTaskFinished(ctx context.Context, taskID, errMsg string) {
+	level := mdb.EventLevelInfo
+	detail := mdb.EventDetail{}
+	if errMsg != "" {
+		detail.Error = errMsg
+		level = mdb.EventLevelError
+	}
+	h.emitLineage(ctx, mdb.EventStageRefine, taskID, "", "", 0, mdb.EventRefineTaskFinished, level, &detail)
+}
+
+// emitCaptionStarted 特征描述开始（caption profile 名随 detail，供对照）。
+func (h *Handler) emitCaptionStarted(ctx context.Context, task mdb.RefineTask, sourceID string, attempt int32) {
+	h.emitLineage(ctx, mdb.EventStageCaption, task.Id_, sourceID, "", attempt, mdb.EventCaptionStarted, mdb.EventLevelInfo, &mdb.EventDetail{
+		MediaType: task.MediaType,
+		Profile:   task.CaptionProfile,
+	})
+}
+
+// emitCaptionSucceeded 特征描述完成。
+func (h *Handler) emitCaptionSucceeded(ctx context.Context, task mdb.RefineTask, sourceID string, attempt int32) {
+	h.emitLineage(ctx, mdb.EventStageCaption, task.Id_, sourceID, "", attempt, mdb.EventCaptionSucceeded, mdb.EventLevelInfo, nil)
+}
+
+// emitCaptionFailed 特征描述失败（error 级，错误消息经 emit 截断）。
+func (h *Handler) emitCaptionFailed(ctx context.Context, task mdb.RefineTask, sourceID string, attempt int32, cause error) {
+	h.emitLineage(ctx, mdb.EventStageCaption, task.Id_, sourceID, "", attempt, mdb.EventCaptionFailed, mdb.EventLevelError, &mdb.EventDetail{
+		Error: cause.Error(),
+	})
+}
+
+// emitRefineAttemptStarted 改造尝试开始（model 为生成端模型名，参数摘要）。
+func (h *Handler) emitRefineAttemptStarted(ctx context.Context, task mdb.RefineTask, sourceID string, attempt int32, model string) {
+	h.emitLineage(ctx, mdb.EventStageRefine, task.Id_, sourceID, "", attempt, mdb.EventRefineAttemptStarted, mdb.EventLevelInfo, &mdb.EventDetail{
+		Profile: task.GenerateProfile,
+		Model:   model,
+	})
+}
+
+// emitRefineAttemptFailed 改造尝试失败（error 级；错误消息经 emit 截断）。
+func (h *Handler) emitRefineAttemptFailed(ctx context.Context, taskID, sourceID string, attempt int32, cause error) {
+	h.emitLineage(ctx, mdb.EventStageRefine, taskID, sourceID, "", attempt, mdb.EventRefineAttemptFailed, mdb.EventLevelError, &mdb.EventDetail{
+		Error: cause.Error(),
+	})
+}
+
+// emitRefineVariantGenerated 变体生成并入库（asset_id 锚点 + seed/variantNo/
+// model 摘要，ADR-0003 参数可追溯）。
+func (h *Handler) emitRefineVariantGenerated(ctx context.Context, task mdb.RefineTask, sourceID, assetID string, attempt, variantNo int32, seed int64, model string) {
+	h.emitLineage(ctx, mdb.EventStageRefine, task.Id_, sourceID, assetID, attempt, mdb.EventRefineVariantGenerated, mdb.EventLevelInfo, &mdb.EventDetail{
+		VariantNo: variantNo,
+		Seed:      seed,
+		Model:     model,
+		Profile:   task.GenerateProfile,
+	})
+}
+
+// emitRefineVariantFailed 变体生成失败（error 级，变体未入库故无 asset_id）。
+func (h *Handler) emitRefineVariantFailed(ctx context.Context, taskID, sourceID string, attempt, variantNo int32, cause error) {
+	h.emitLineage(ctx, mdb.EventStageRefine, taskID, sourceID, "", attempt, mdb.EventRefineVariantFailed, mdb.EventLevelError, &mdb.EventDetail{
+		VariantNo: variantNo,
+		Error:     cause.Error(),
+	})
+}
+
 // ListMaterialEvents 流程事件查询（spec §5）：按谱系锚点（sourceID/taskID/
 // assetID，至少一个）过滤，多锚点之间为 OR（同一素材的谱系事件分散在
 // source/task/asset 三个维度——任务级事件只带 task_id，条目级事件带
@@ -215,17 +313,26 @@ func materialEventToRsp(e *mdb.MaterialEvent) dto.MaterialEventRsp {
 		Level:    e.Level,
 		At:       e.At,
 		Detail: dto.MaterialEventDetail{
-			Keyword:    e.Detail.Keyword,
-			Pages:      e.Detail.Pages,
-			Page:       e.Detail.Page,
-			Found:      e.Detail.Found,
-			Saved:      e.Detail.Saved,
-			MediaType:  e.Detail.MediaType,
-			Source:     e.Detail.Source,
-			Bytes:      e.Detail.Bytes,
-			DurationMs: e.Detail.DurationMs,
-			Reason:     e.Detail.Reason,
-			Error:      e.Detail.Error,
+			Keyword:      e.Detail.Keyword,
+			Pages:        e.Detail.Pages,
+			Page:         e.Detail.Page,
+			Found:        e.Detail.Found,
+			Saved:        e.Detail.Saved,
+			MediaType:    e.Detail.MediaType,
+			Source:       e.Detail.Source,
+			Bytes:        e.Detail.Bytes,
+			DurationMs:   e.Detail.DurationMs,
+			Mode:         e.Detail.Mode,
+			Profile:      e.Detail.Profile,
+			Model:        e.Detail.Model,
+			VariantNo:    e.Detail.VariantNo,
+			Seed:         e.Detail.Seed,
+			Score:        e.Detail.Score,
+			Rule:         e.Detail.Rule,
+			RejectReason: e.Detail.RejectReason,
+			Decision:     e.Detail.Decision,
+			Reason:       e.Detail.Reason,
+			Error:        e.Detail.Error,
 		},
 	}
 }
