@@ -271,6 +271,7 @@
     },
     "log": {
       "filter": "Filter by stage",
+      "levelFilter": "Filter by level",
       "filterAll": "All",
       "empty": "No events yet.",
       "loadFailed": "Failed to load process log",

@@ -26,6 +26,7 @@ import (
 //	@Param			taskID		query		[]string						false	"按任务 ID 过滤（可重复传，多值之间 OR）"	collectionFormat(multi)
 //	@Param			assetID		query		string							false	"按变体素材 ID 过滤"
 //	@Param			stage		query		string							false	"按阶段过滤：collect/archive/caption/refine/screen/review/export"
+//	@Param			level		query		string							false	"按级别过滤：info/warn/error" enums(info,warn,error)
 //	@Param			after		query		string							false	"增量游标（RFC3339，返回 at > after 的事件）"
 //	@Param			offset		query		integer							false	"跳过条数"	default(0)
 //	@Param			limit		query		integer							false	"单次上限（1~200，缺省 100）"	default(100)

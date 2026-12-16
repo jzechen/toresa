@@ -515,6 +515,7 @@ type ListMaterialEventsReq struct {
 	TaskIDs  []string `form:"taskID" binding:"omitempty,max=16,dive,max=64"`
 	AssetID  string   `form:"assetID" binding:"omitempty,max=64"`
 	Stage    string   `form:"stage" binding:"omitempty,oneof=collect archive caption refine screen review export"`
+	Level    string   `form:"level" binding:"omitempty,oneof=info warn error"`
 	After    string   `form:"after" binding:"omitempty,max=64"` // RFC3339，服务端解析
 	Offset   int64    `form:"offset" binding:"omitempty,min=0"`
 	Limit    int      `form:"limit" binding:"omitempty,min=1,max=200"`

@@ -267,6 +267,8 @@ export interface ListMaterialEventsReq {
   assetID?: string
   /** 按阶段过滤，缺省全部 */
   stage?: string
+  /** 按级别过滤（info/warn/error），缺省全部（#117） */
+  level?: string
   /** 增量游标（RFC3339）：只返回 at > after 的事件 */
   after?: string
   offset?: number
@@ -285,6 +287,7 @@ export function listMaterialEvents(req: ListMaterialEventsReq): Promise<ListMate
   for (const id of req.taskIDs ?? []) q.append('taskID', id)
   if (req.assetID) q.set('assetID', req.assetID)
   if (req.stage) q.set('stage', req.stage)
+  if (req.level) q.set('level', req.level)
   if (req.after) q.set('after', req.after)
   if (req.offset) q.set('offset', String(req.offset))
   if (req.limit) q.set('limit', String(req.limit))

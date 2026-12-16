@@ -172,6 +172,14 @@ func TestRefineFailureEvents(t *testing.T) {
 	}
 	require.True(t, variantFailed, "应发 refine.variant.failed")
 
+	// 级别筛选（验收：日志页签可按阶段与级别筛选）：level=error 只返回
+	// error 级事件，与 stage 过滤同为 AND
+	errorOnly := listEvents(t, h, "taskID="+taskID+"&stage=refine&level=error&limit=200")
+	require.NotEmpty(t, errorOnly)
+	for _, evt := range errorOnly {
+		require.Equal(t, "error", eventStr(evt, "level"), "level=error 只应返回错误级: %v", evt)
+	}
+
 	// 脱敏（spec §5 / 验收 4）：错误消息入库，原始堆栈不入库
 	for _, evt := range append(listEvents(t, h, "taskID="+taskID+"&limit=200"), listEvents(t, h, "taskID="+taskID2+"&limit=200")...) {
 		raw, err := json.Marshal(evt)

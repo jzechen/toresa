@@ -93,6 +93,9 @@ function exportItemKey(item: ExportItem): string {
 /** 流程事件阶段全集（spec §5；采集/归档本票已产生，其余随 #117/#118） */
 const EVENT_STAGES = ['collect', 'archive', 'caption', 'refine', 'screen', 'review', 'export'] as const
 
+/** 事件级别全集（#117 验收：级别筛选；缺省全部，再次点击同项取消） */
+const EVENT_LEVELS = ['info', 'warn', 'error'] as const
+
 function fmtTime(iso: string): string {
   const t = Date.parse(iso)
   return Number.isNaN(t) ? '-' : new Date(t).toLocaleString()
@@ -735,6 +738,7 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
   const { t } = useTranslation()
   const [events, setEvents] = useState<MaterialEventRsp[]>([])
   const [stage, setStage] = useState('')
+  const [level, setLevel] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(false)
 
@@ -772,6 +776,7 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
             sourceID,
             taskIDs,
             stage: stage || undefined,
+            level: level || undefined,
             offset,
             limit: EVENTS_PAGE_LIMIT,
           })
@@ -789,7 +794,7 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
     return () => {
       cancelled = true
     }
-  }, [sourceID, taskIDs, stage])
+  }, [sourceID, taskIDs, stage, level])
 
   // 任务非终态：3s 轮询增量（after=最后一条事件时间）
   useEffect(() => {
@@ -801,6 +806,7 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
             sourceID,
             taskIDs,
             stage: stage || undefined,
+            level: level || undefined,
             after: cursorRef.current || undefined,
             limit: EVENTS_PAGE_LIMIT,
           })
@@ -811,7 +817,7 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
       })()
     }, LOG_POLL_MS)
     return () => clearInterval(timer)
-  }, [taskActive, sourceID, taskIDs, stage])
+  }, [taskActive, sourceID, taskIDs, stage, level])
 
   return (
     <Card className="mb-4" data-testid="trace-log">
@@ -820,6 +826,19 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
           <StageChip stage="all" active={stage === ''} onClick={() => setStage('')} label={t('trace.log.filterAll')} />
           {EVENT_STAGES.map((s) => (
             <StageChip key={s} stage={s} active={stage === s} onClick={() => setStage(s)} label={t(`trace.stage.${s}`)} />
+          ))}
+        </div>
+        {/* 级别筛选（#117 验收：按阶段与级别筛选）：复用同一 chip 行样式，
+            服务端 level 参数过滤（与阶段 AND） */}
+        <div className="mb-3 flex flex-wrap items-center gap-1.5" role="group" aria-label={t('trace.log.levelFilter')}>
+          {EVENT_LEVELS.map((l) => (
+            <StageChip
+              key={l}
+              stage={`level-${l}`}
+              active={level === l}
+              onClick={() => setLevel(level === l ? '' : l)}
+              label={t(`trace.log.level.${l}`)}
+            />
           ))}
         </div>
         {loading && <div className="py-6 text-center text-sm text-muted-foreground">{t('common.loading')}</div>}

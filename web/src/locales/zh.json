@@ -271,6 +271,7 @@
     },
     "log": {
       "filter": "按阶段筛选",
+      "levelFilter": "按级别筛选",
       "filterAll": "全部",
       "empty": "暂无事件。",
       "loadFailed": "加载流程日志失败",

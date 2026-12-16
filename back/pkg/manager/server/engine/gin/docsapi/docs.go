@@ -1184,6 +1184,17 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
+                        "enum": [
+                            "info",
+                            "warn",
+                            "error"
+                        ],
+                        "type": "string",
+                        "description": "按级别过滤：info/warn/error",
+                        "name": "level",
+                        "in": "query"
+                    },
+                    {
                         "type": "string",
                         "description": "增量游标（RFC3339，返回 at \u003e after 的事件）",
                         "name": "after",
