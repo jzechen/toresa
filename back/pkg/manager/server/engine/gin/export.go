@@ -16,10 +16,11 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// createExport 发起批量导出（业务端匿名端点，票 #36；票 #118 扩展为按谱系选择）。
+// createExport 发起批量导出（业务端匿名端点，票 #36；票 #118 扩展为按谱系选择；
+// 票 #119 增加 log 类别与 includeDownstream 完整谱系）。
 //
 //	@Summary		发起批量导出
-//	@Description	按 items 勾选谱系阶段产物（source/caption/variant/snapshot）异步打包导出，旧 assetIDs 契约兼容；includeUpstream 缺省补全上游。任意状态可导出。单包上限 500 项且 1 GiB。返回导出包 ID，状态经轮询端点查询。
+//	@Description	按 items 勾选谱系阶段产物（source/caption/variant/snapshot/log）异步打包导出，旧 assetIDs 契约兼容；includeUpstream 缺省补全上游；includeDownstream 对选中 source 带入该源全部尝试（变体/快照/caption/日志，展开后条目计入上限）；includeLogs 缺省随包每源一份 JSONL 谱系日志。任意状态可导出。单包上限 500 项且 1 GiB。返回导出包 ID，状态经轮询端点查询。
 //	@Tags			material
 //	@Accept			json
 //	@Produce		json
@@ -42,7 +43,7 @@ func (g *Engine) createExport(ctx *gin.Context) {
 // getExport 查询导出包打包状态；downloadURL 由路由层补全，保持服务层与 URL 布局解耦。
 //
 //	@Summary		查询导出包状态
-//	@Description	轮询导出包打包状态（异步打包，直到 ready/failed）；ready 后 downloadURL 指向 zip 流端点。
+//	@Description	轮询导出包打包状态（异步打包，直到 ready/failed）；ready 后 downloadURL 指向 zip 流端点。warnings 为打包警告（图片源归档失败等，票 #119：与 manifest.warnings 同步，其余项照常打包）。
 //	@Tags			material
 //	@Produce		json
 //	@Param			exportID	path		string							true	"导出包 ID"
