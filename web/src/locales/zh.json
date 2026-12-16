@@ -228,6 +228,9 @@
     "score": "美学分 {{score}}",
     "rejectReason": "淘汰原因：{{reason}}",
     "taskTime": "任务 {{id}} · {{time}}",
+    "audit": "终审记录",
+    "reviewedBy": "审核人 {{reviewer}} · {{time}}",
+    "reviewNote": "理由：{{note}}",
     "attempt": "尝试 {{n}}",
     "attemptSelector": "改造尝试",
     "attemptHistoryHint": "正在查看历史尝试，其产物仅供预览与对比。",
@@ -311,6 +314,8 @@
         "publish": "上架",
         "reject": "淘汰"
       },
+      "reviewer": "审核人 {{reviewer}}",
+      "note": "理由：{{note}}",
       "event": {
         "collect": {
           "task": {
@@ -383,7 +388,9 @@
     "sourceAlt": "源素材",
     "sourceLanding": "来源落地页",
     "processing": "处理中…",
-    "approve": "通过（上架）"
+    "approve": "通过（上架）",
+    "noteLabel": "裁决理由",
+    "notePlaceholder": "裁决理由（可空，随裁决记录）"
   },
   "settings": {
     "title": "密钥设置",

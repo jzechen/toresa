@@ -90,7 +90,11 @@ type EventDetail struct {
 	Score        float64 `bson:"score,omitempty"`         // 初筛分数（规则层淘汰为 0）
 	Rule         string  `bson:"rule,omitempty"`          // 初筛本地规则命中（短标识，如 min_duration）
 	RejectReason string  `bson:"reject_reason,omitempty"` // 初筛淘汰原因（AssetReject* 枚举）
-	Decision     string  `bson:"decision,omitempty"`      // 终审决策（publish|reject；审核人/理由随 #120）
+	Decision     string  `bson:"decision,omitempty"`      // 终审决策（publish|reject）
+	// 终审审计摘要（票 #120，spec §6：事件含决策、审核人、note 摘要）；
+	// Reviewer 为管理端 JWT username，Note 入库前截断（Sanitize）
+	Reviewer string `bson:"reviewer,omitempty"`
+	Note     string `bson:"note,omitempty"`
 	// 错误消息（emit 时截断，禁止原始堆栈）
 	Error string `bson:"error,omitempty"`
 }
@@ -99,17 +103,24 @@ type EventDetail struct {
 // （spec §5）；err.Error() 链路可能很长，截断保底，保证 detail 保持小对象。
 const maxDetailErrorRunes = 512
 
-// Sanitize 就地强制 detail 的入库约束：截断超长错误消息（按 rune 计，
-// 避免切出半字符）。事件写入方（emitter）在落库前调用。
+// maxDetailNoteRunes 终审理由入库摘要上限（票 #120，spec §6：事件带 note 摘要）：
+// 理由全量落在 asset.review_note（≤500），事件里只留摘要，超长截断。
+const maxDetailNoteRunes = 200
+
+// Sanitize 就地强制 detail 的入库约束：截断超长错误消息与终审理由（按 rune
+// 计，避免切出半字符）。事件写入方（emitter）在落库前调用。
 func (d *EventDetail) Sanitize() {
-	if len(d.Error) <= maxDetailErrorRunes {
-		return
+	d.Error = truncateRunes(d.Error, maxDetailErrorRunes)
+	d.Note = truncateRunes(d.Note, maxDetailNoteRunes)
+}
+
+// truncateRunes 按 rune 截断到上限（避免切出半字符）。
+func truncateRunes(s string, limit int) string {
+	r := []rune(s)
+	if len(r) <= limit {
+		return s
 	}
-	r := []rune(d.Error)
-	if len(r) > maxDetailErrorRunes {
-		r = r[:maxDetailErrorRunes]
-	}
-	d.Error = string(r)
+	return string(r[:limit])
 }
 
 // MaterialEvent 流程事件（spec material-lineage §2.2/§5，票 #116）：素材谱系

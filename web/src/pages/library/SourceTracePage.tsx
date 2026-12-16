@@ -981,6 +981,13 @@ function EventRow({ evt }: { evt: MaterialEventRsp }) {
       parts.push(t(`trace.log.reason.${evt.detail.rejectReason}`, { defaultValue: evt.detail.rejectReason }))
     }
     summary = parts.join(' · ')
+  } else if (evt.detail.reviewer || evt.detail.note) {
+    // 终审审计摘要（票 #120，spec §6：事件带审核人与 note 摘要）；决策值已
+    // 在事件文案中转译
+    const parts: string[] = []
+    if (evt.detail.reviewer) parts.push(t('trace.log.reviewer', { reviewer: evt.detail.reviewer }))
+    if (evt.detail.note) parts.push(t('trace.log.note', { note: evt.detail.note }))
+    summary = parts.join(' · ')
   } else if (!known) {
     // 未知事件码（后续票新增）：detail 原样 k=v 兜底，保证日志不缺信息
     summary = Object.entries(evt.detail)
@@ -1485,6 +1492,15 @@ function AssetCard({ asset, onPreview }: { asset: AssetRsp; onPreview: (asset: A
       {asset.rejectReason && (
         <div className="text-xs text-destructive">{t('trace.rejectReason', { reason: asset.rejectReason })}</div>
       )}
+      {asset.reviewedBy && (
+        <div className="text-xs text-muted-foreground">
+          {t('trace.reviewedBy', {
+            reviewer: asset.reviewedBy,
+            time: asset.reviewedAt ? fmtTime(asset.reviewedAt) : '',
+          })}
+          {asset.reviewNote && <div className="truncate">{t('trace.reviewNote', { note: asset.reviewNote })}</div>}
+        </div>
+      )}
       <div className="truncate text-xs text-muted-foreground">
         {asset.profile} · {asset.model} · seed {asset.seed}
       </div>
@@ -1612,6 +1628,22 @@ function VariantDetail({ asset }: { asset: AssetRsp }) {
         </dd>
         <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('published.publishedAt')}</dt>
         <dd className="m-0">{t('trace.taskTime', { id: asset.taskID, time: fmtTime(asset.createdAt) })}</dd>
+        {asset.reviewedBy && (
+          <>
+            <dt className="mt-2 mb-0.5 text-xs text-muted-foreground">{t('trace.audit')}</dt>
+            <dd className="m-0">
+              {t('trace.reviewedBy', {
+                reviewer: asset.reviewedBy,
+                time: asset.reviewedAt ? fmtTime(asset.reviewedAt) : '',
+              })}
+              {asset.reviewNote && (
+                <span className="block break-words text-muted-foreground">
+                  {t('trace.reviewNote', { note: asset.reviewNote })}
+                </span>
+              )}
+            </dd>
+          </>
+        )}
       </dl>
     </CardContent>
   )

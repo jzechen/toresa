@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jzechen/toresa/pkg/manager/dto"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
@@ -84,6 +85,9 @@ func (h *Handler) ListReviewQueue(ctx context.Context, req *dto.GetReviewQueueRe
 
 // DecideAsset 终审裁决：仅"待审"素材可裁决，通过 → 上架，淘汰 → 淘汰
 // （保留记录，不对外可见）。重复裁决或对已裁决素材再裁决报冲突。
+// 审计三件套随决策写入（票 #120，spec material-lineage §6）：审核人（管理端
+// JWT username，路由层注入）、裁决时间、可空理由——note 不传 = 无理由，
+// 审核人与时间照常记录（空理由兼容旧调用）。
 func (h *Handler) DecideAsset(ctx context.Context, req *dto.DecideAssetReq) (*dto.NullRsp, error) {
 	status := ""
 	switch req.Decision {
@@ -95,10 +99,16 @@ func (h *Handler) DecideAsset(ctx context.Context, req *dto.DecideAssetReq) (*dt
 		return nil, errcode.InvalidArgument
 	}
 
-	// 条件更新保证状态机：只有待审素材会流转
+	// 条件更新保证状态机：只有待审素材会流转（审计字段与状态同笔原子写入）
+	note := strings.TrimSpace(req.Note)
 	res, err := h.asset.UpdateOne(ctx,
 		bson.D{{Key: "_id", Value: req.AssetID}, {Key: "status", Value: mdb.AssetPendingReview}},
-		bson.D{{Key: "$set", Value: bson.D{{Key: "status", Value: status}}}})
+		bson.D{{Key: "$set", Value: bson.D{
+			{Key: "status", Value: status},
+			{Key: "reviewed_by", Value: req.Reviewer},
+			{Key: "reviewed_at", Value: time.Now().UTC()},
+			{Key: "review_note", Value: note},
+		}}})
 	if err != nil {
 		return nil, fmt.Errorf("decide asset failed with %w", err)
 	}
@@ -114,14 +124,14 @@ func (h *Handler) DecideAsset(ctx context.Context, req *dto.DecideAssetReq) (*dt
 		}
 		return nil, errcode.Conflict
 	}
-	// 流程事件（#117，spec §6 决议：写入 review.decision；审核人/理由随
-	// #120）：读回变体补全谱系锚点（source/task/attempt），读失败降级为仅
-	// asset_id 锚点——裁决已生效，日志是旁路，不回滚
+	// 流程事件（#117，spec §5/§6：决策值；审核人/理由随 #120）：读回变体补全
+	// 谱系锚点（source/task/attempt），读失败降级为仅 asset_id 锚点——裁决已
+	// 生效，日志是旁路，不回滚
 	var asset mdb.Asset
 	if err := h.asset.FindOne(ctx, bson.D{{Key: "_id", Value: req.AssetID}}).Decode(&asset); err == nil {
-		h.emitReviewDecision(ctx, &asset, req.Decision)
+		h.emitReviewDecision(ctx, &asset, req.Decision, req.Reviewer, note)
 	} else {
-		h.emitLineage(ctx, mdb.EventStageReview, "", "", req.AssetID, 0, mdb.EventReviewDecision, mdb.EventLevelInfo, &mdb.EventDetail{Decision: req.Decision})
+		h.emitLineage(ctx, mdb.EventStageReview, "", "", req.AssetID, 0, mdb.EventReviewDecision, mdb.EventLevelInfo, &mdb.EventDetail{Decision: req.Decision, Reviewer: req.Reviewer, Note: note})
 	}
 	return &dto.NullRsp{}, nil
 }

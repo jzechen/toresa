@@ -228,6 +228,9 @@
     "score": "Aesthetic score {{score}}",
     "rejectReason": "Reject reason: {{reason}}",
     "taskTime": "Task {{id}} · {{time}}",
+    "audit": "Review audit",
+    "reviewedBy": "Reviewer {{reviewer}} · {{time}}",
+    "reviewNote": "Reason: {{note}}",
     "attempt": "Attempt {{n}}",
     "attemptSelector": "Attempt",
     "attemptHistoryHint": "Viewing a historical attempt; its artifacts are for preview and comparison.",
@@ -311,6 +314,8 @@
         "publish": "Published",
         "reject": "Rejected"
       },
+      "reviewer": "Reviewer {{reviewer}}",
+      "note": "Reason: {{note}}",
       "event": {
         "collect": {
           "task": {
@@ -383,7 +388,9 @@
     "sourceAlt": "Source material",
     "sourceLanding": "Source landing page",
     "processing": "Processing…",
-    "approve": "Approve (publish)"
+    "approve": "Approve (publish)",
+    "noteLabel": "Decision reason",
+    "notePlaceholder": "Reason (optional, recorded with the decision)"
   },
   "settings": {
     "title": "Keys & Profiles",

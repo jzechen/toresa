@@ -763,7 +763,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "裁决结果（decision: publish | reject）",
+                        "description": "裁决结果（decision: publish | reject；note 可选裁决理由）",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -2369,6 +2369,18 @@ const docTemplate = `{
                 "rejectReason": {
                     "type": "string"
                 },
+                "reviewNote": {
+                    "type": "string",
+                    "example": "构图完整，色彩符合主题"
+                },
+                "reviewedAt": {
+                    "type": "string"
+                },
+                "reviewedBy": {
+                    "description": "终审审计三件套（票 #120，spec material-lineage §6）：谱系详情/变体列表\n透出；待审与存量无审计素材缺省",
+                    "type": "string",
+                    "example": "admin"
+                },
                 "score": {
                     "type": "number",
                     "example": 8.1
@@ -2706,6 +2718,11 @@ const docTemplate = `{
                         "reject"
                     ],
                     "example": "publish"
+                },
+                "note": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "example": "构图完整，色彩符合主题"
                 }
             }
         },
@@ -2914,6 +2931,10 @@ const docTemplate = `{
                     "type": "string",
                     "example": "wanx-v1"
                 },
+                "note": {
+                    "type": "string",
+                    "example": "构图完整，色彩符合主题"
+                },
                 "page": {
                     "type": "integer",
                     "example": 2
@@ -2933,6 +2954,11 @@ const docTemplate = `{
                 "rejectReason": {
                     "type": "string",
                     "example": "score_below_threshold"
+                },
+                "reviewer": {
+                    "description": "终审审计摘要（票 #120，spec §6）：审核人与理由摘要随 review.decision\n事件透出；空理由（旧调用）缺省",
+                    "type": "string",
+                    "example": "admin"
                 },
                 "rule": {
                     "type": "string",
