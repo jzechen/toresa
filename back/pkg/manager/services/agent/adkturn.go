@@ -14,9 +14,9 @@ package agent
 //   - 模型层：adk.Failover 包装两个 adk 内置 OpenAI 兼容模型（主备端点，
 //     仅未产出任何响应前切换，语义照搬原 loop.go）；
 //   - 上下文组装：ADK 原生会话构建只覆盖「本轮 session 事件」，而对外契约
-//     锁定会话历史取自 agent_chats 旧存储（滚动窗口切片、系统提示词、勾选块，
+//     锁定会话历史取自 agent_chats 权威历史（滚动窗口切片、系统提示词、勾选块，
 //     契约测试逐字断言请求消息序列），故经 BeforeModelCallback 把窗口前缀
-//     注入每次模型请求（原生构建未被覆盖，切片不退役——#108 contract 票再议）；
+//     注入每次模型请求（裁决见票 #108：原生构建未覆盖窗口切片，切片保留不退役）；
 //   - 工具：领域工具面（ToolDefs + turnState 护栏计数）原样保留，包装为 ADK
 //     tool；读工具直执行回灌；写工具经 ADK 原生 toolconfirmation 挂起（不进
 //     确认流程的执行路径，确认卡续跑仍走领域层 ResolveConfirm——#107 接手
@@ -287,8 +287,9 @@ func (h *Handler) adkSessionService() *adk.MongoSessionService {
 	return adk.NewMongoSessionService(h.adkSess)
 }
 
-// cleanupSession 单轮临时会话用完即清（对话历史由 agent_chats 承载；
-// 存储切换到持久 ADK 会话在 #107/#108 落地）。失败只记日志。
+// cleanupSession 单轮临时会话用完即清（裁决见票 #108：对话权威历史长期由
+// agent_chats 承载，agent_adk_sessions 只是单轮事件流运行时层，不做全量
+// 存储切换——对外契约锁定优先于存储形态）。失败只记日志。
 func (h *Handler) cleanupSession(sessionID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

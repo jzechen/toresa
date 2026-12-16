@@ -55,11 +55,6 @@ const (
 	// 滚动窗口省 token，库内保留全量）
 	AgentContextWindow = 100
 
-	// AgentStreamDelta 流式形态开关：true = 向上游请求流式响应、逐段转发
-	// delta 帧；false = 整轮完成后一次性发单 delta 帧（降级形态）。
-	// tools+stream 实测留 T11 定夺（票 #37：本机无真实凭据），两种形态均实现。
-	AgentStreamDelta = true
-
 	// AgentSummaryRunes 会话列表摘要的最大字符数（取首条用户消息截断）
 	AgentSummaryRunes = 50
 

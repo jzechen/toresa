@@ -328,7 +328,7 @@ var _ = bson.D{}
 // ---- A2：SSE 帧序列与消息持久化 ----
 
 func TestSendMessageSSEFrameSequence(t *testing.T) {
-	// 流式形态（默认 contants.AgentStreamDelta=true）：假 LLM 分三段回复
+	// 流式形态（ADK StreamingModeSSE，帧契约锁定）：假 LLM 分三段回复
 	llm := newFakeChatLLM(t, "", []string{"第一段", "第二段", "第三段"})
 	mgo := startMongo(t)
 	h := newAgentEngine(t, mgo, llm)
@@ -385,7 +385,7 @@ func TestSendMessageSSEFrameSequence(t *testing.T) {
 	require.Contains(t, sent[1][1], "一只猫")
 	require.Equal(t, [2]string{"user", "介绍一下你自己"}, sent[2])
 
-	// 上游 stream:true（AgentStreamDelta=true）
+	// 上游 stream:true（ADK 流式形态，帧契约锁定）
 	require.True(t, llm.lastRequestStream())
 }
 
