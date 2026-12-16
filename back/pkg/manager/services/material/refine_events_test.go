@@ -19,11 +19,11 @@ import (
 	"testing"
 
 	"github.com/jzechen/toresa/pkg/manager/config"
-	"go.mongodb.org/mongo-driver/bson"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	managergin "github.com/jzechen/toresa/pkg/manager/server/engine/gin"
 	"github.com/jzechen/toresa/pkg/manager/services"
 	"github.com/stretchr/testify/require"
+	"go.mongodb.org/mongo-driver/bson"
 )
 
 // triggerImageRefinement 对一批图像源素材触发再生成并等待任务终态。
@@ -98,7 +98,7 @@ func TestRefineTaskEvents(t *testing.T) {
 
 // TestRefineFailureEvents 失败路径事件（#117 验收 3：失败事件含错误消息、
 // 不泄露堆栈）：caption 故障 → caption.failed + attempt.failed + task.finished
-//（error 级收尾）；生成故障 → variant.failed（带变体序号与错误消息），
+// （error 级收尾）；生成故障 → variant.failed（带变体序号与错误消息），
 // 两个失败链路都不出现 variant.generated。
 func TestRefineFailureEvents(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)

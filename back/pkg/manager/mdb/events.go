@@ -38,12 +38,12 @@ const (
 	EventCaptionSucceeded = "caption.succeeded" // 特征描述完成（#117）
 	EventCaptionFailed    = "caption.failed"    // 特征描述失败（#117）
 
-	EventRefineTaskStarted    = "refine.task.started"    // 改造任务开始（#117）
-	EventRefineAttemptStarted = "refine.attempt.started" // 改造尝试开始（#117）
-	EventRefineVariantFailed  = "refine.variant.failed"  // 变体生成失败（#117）
+	EventRefineTaskStarted      = "refine.task.started"      // 改造任务开始（#117）
+	EventRefineAttemptStarted   = "refine.attempt.started"   // 改造尝试开始（#117）
+	EventRefineVariantFailed    = "refine.variant.failed"    // 变体生成失败（#117）
 	EventRefineVariantGenerated = "refine.variant.generated" // 变体生成入库（#117）
-	EventRefineAttemptFailed  = "refine.attempt.failed"  // 改造尝试失败（#117）
-	EventRefineTaskFinished   = "refine.task.finished"   // 改造任务结束（成功/失败同码，级别区分）（#117）
+	EventRefineAttemptFailed    = "refine.attempt.failed"    // 改造尝试失败（#117）
+	EventRefineTaskFinished     = "refine.task.finished"     // 改造任务结束（成功/失败同码，级别区分）（#117）
 
 	EventScreenVariantResult = "screen.variant.result" // 变体初筛结果（#117）
 

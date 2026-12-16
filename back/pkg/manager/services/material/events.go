@@ -139,7 +139,7 @@ func (h *Handler) emitArchiveFailed(ctx context.Context, sourceID string, cause 
 }
 
 // emitLineage 谱系事件通用入口（#117 改造/初筛/终审阶段共用）：四级锚点
-//（task/source/asset/attempt）按需携带——任务级事件只带 task_id，条目级事件
+// （task/source/asset/attempt）按需携带——任务级事件只带 task_id，条目级事件
 // 带 source_id(+attempt)，变体级事件再带 asset_id。
 func (h *Handler) emitLineage(ctx context.Context, stage, taskID, sourceID, assetID string, attempt int32, event, level string, detail *mdb.EventDetail) {
 	evt := mdb.MaterialEvent{
@@ -171,7 +171,7 @@ func (h *Handler) emitRefineTaskStarted(ctx context.Context, task mdb.RefineTask
 }
 
 // emitRefineTaskFinished 改造任务结束：成功 info，失败 error 带错误消息
-//（成功/失败同一事件码，级别与错误消息区分，spec §5）。
+// （成功/失败同一事件码，级别与错误消息区分，spec §5）。
 func (h *Handler) emitRefineTaskFinished(ctx context.Context, taskID, errMsg string) {
 	level := mdb.EventLevelInfo
 	detail := mdb.EventDetail{}
