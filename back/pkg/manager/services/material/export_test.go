@@ -226,6 +226,56 @@ func TestExportFlowReadyAndZip(t *testing.T) {
 	}
 }
 
+// TestExportSummaryExpandedCounts 展开后的清单摘要（spec §2.2「存储展开后的
+// 清单摘要与 warnings，供状态查询回读」，code-review P-a1）：打包完成时按
+// manifest 实际打包条目按 kind 计数落库并随状态响应回读——计数面向展开后的
+// 全量（includeDownstream 补全项计入），非请求侧 items。
+func TestExportSummaryExpandedCounts(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	sourceID, _ := refineOneSource(t, h, mgo, "dog")
+
+	// 图片源未归档：原文件指向本地图片服务器（导出触发按需归档，源文件计入）
+	upstream := newImageUpstream(t, testPNG(t))
+	repointSourceURL(t, mgo, sourceID, upstream.URL+"/original-dog.png")
+
+	// 请求侧只勾 1 条 source，includeDownstream 展开该源全部产物
+	code, data := postExportItems(t, h, map[string]interface{}{
+		"items":             []map[string]interface{}{{"kind": "source", "id": sourceID}},
+		"includeDownstream": true,
+	})
+	require.Equal(t, http.StatusOK, code, "data: %v", data)
+	exportID, _ := data["exportID"].(string)
+	require.NotEmpty(t, exportID)
+
+	terminal, _ := waitExportTerminal(t, h, exportID)
+	require.Equal(t, mdb.ExportReady, terminal["status"])
+
+	// 状态响应透出展开后的摘要：1 源文件 + 1 caption + 4 变体 + 0 快照 + 1 日志
+	summary, ok := terminal["summary"].(map[string]interface{})
+	require.True(t, ok, "ready 状态响应应透出 summary，got: %v", terminal)
+	require.Equal(t, float64(1), summary["sourceCount"])
+	require.Equal(t, float64(1), summary["captionCount"])
+	require.Equal(t, float64(4), summary["variantCount"])
+	require.Equal(t, float64(0), summary["snapshotCount"])
+	require.Equal(t, float64(1), summary["logCount"])
+
+	// 落库摘要与响应一致；请求侧 items 保持不展开（摘要才是展开后口径）
+	exp := getExportDoc(t, mgo, exportID)
+	require.NotNil(t, exp.Summary)
+	require.Equal(t, mdb.ExportSummary{
+		SourceCount:   1,
+		CaptionCount:  1,
+		VariantCount:  4,
+		SnapshotCount: 0,
+		LogCount:      1,
+	}, *exp.Summary)
+	require.Len(t, exp.Items, 1, "请求侧 items 不展开")
+}
+
 // TestExportSizeIndependentOfSourceDims 体积校验只看素材对象的真实大小
 // （请求期逐对象 Head），与源素材宽高元数据无关——源图小、变体大的组合
 // 不再因源图尺寸被误判，也不得以源图尺寸放行真正超限的包（见

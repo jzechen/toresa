@@ -615,37 +615,47 @@ func (h *Handler) runExport(exp mdb.Export) {
 	}
 
 	buf := &bytes.Buffer{}
-	sourceIDs, warnings, err := h.packExportZip(ctx, exp, buf)
+	res, err := h.packExportZip(ctx, exp, buf)
 	if err != nil {
-		h.failExport(exp.Id_, sourceIDs, err)
+		h.failExport(exp.Id_, res.sourceIDs, err)
 		return
 	}
 
 	// 产物入 MinIO；key 确定性生成（exports/<exportID>.zip）
 	key := fmt.Sprintf("exports/%s.zip", exp.Id_)
 	if err := h.store.Put(ctx, key, buf.Bytes(), "application/zip"); err != nil {
-		h.failExport(exp.Id_, sourceIDs, fmt.Errorf("put export object: %w", err))
+		h.failExport(exp.Id_, res.sourceIDs, fmt.Errorf("put export object: %w", err))
 		return
 	}
 
-	if err := h.completeExport(exp.Id_, key, int64(buf.Len()), warnings); err != nil {
+	if err := h.completeExport(exp.Id_, key, int64(buf.Len()), res.warnings, res.summary); err != nil {
 		klog.ErrorS(err, "mark export ready failed", "exportID", exp.Id_)
 		return
 	}
 	// 流程事件（spec §5，票 #118）：打包就绪，按涉及源各落一条
-	h.emitExportPerSource(ctx, sourceIDs, mdb.EventExportReady, mdb.EventLevelInfo, nil)
-	klog.V(2).InfoS("export ready", "exportID", exp.Id_, "items", len(exp.Items), "bytes", buf.Len(), "warnings", len(warnings))
+	h.emitExportPerSource(ctx, res.sourceIDs, mdb.EventExportReady, mdb.EventLevelInfo, nil)
+	klog.V(2).InfoS("export ready", "exportID", exp.Id_, "items", len(exp.Items), "bytes", buf.Len(), "warnings", len(res.warnings))
+}
+
+// packResult 打包产物摘要：涉及源素材 id（export 事件锚定）、打包警告与
+// 展开后的清单摘要（spec §2.2，落库供状态查询回读）。
+type packResult struct {
+	sourceIDs []string
+	warnings  []string
+	summary   *mdb.ExportSummary
 }
 
 // packExportZip 把解析后的全部阶段产物与 manifest.json 清单打包进 zip（按
-// 计划顺序）。返回计划涉及的源素材 id（事件锚定用）与打包警告（图片源归档
-// 失败等）；内容字节累计超过 exportSizeLimit 报错（不静默截断，整包置 failed）。
-func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.Buffer) ([]string, []string, error) {
+// 计划顺序）。返回涉及源 id、打包警告（图片源归档失败等）与按 manifest 实际
+// 打包条目计数的展开摘要；内容字节累计超过 exportSizeLimit 报错（不静默截断，
+// 整包置 failed）。解析失败返回零值摘要（此时无从计数），解析成功后的失败
+// 仍返回涉及源供事件锚定。
+func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.Buffer) (packResult, error) {
 	// 打包期重新解析：创建后数据可能变化（素材被删等），以最新文档为准；
 	// 解析失败（如素材被删）按缺对象失败处理（此时无从锚定源，事件为空）
 	plan, err := h.resolveExportPlan(ctx, exp.Items, exp.IncludeUpstream, exp.IncludeDownstream)
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve export items: %w", err)
+		return packResult{}, fmt.Errorf("resolve export items: %w", err)
 	}
 	// 解析成功后的失败也返回涉及源：export.failed 事件按源锚定
 	sourceIDs := plan.sourceIDs()
@@ -680,11 +690,11 @@ func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.
 		}
 		data, err := h.store.Get(ctx, sm.StorageKey)
 		if err != nil {
-			return sourceIDs, nil, fmt.Errorf("get source %s object %s: %w", sm.Id_, sm.StorageKey, err)
+			return packResult{sourceIDs: sourceIDs}, fmt.Errorf("get source %s object %s: %w", sm.Id_, sm.StorageKey, err)
 		}
 		name := "sources/" + sm.Id_ + "/original" + fileExtension(sm.StorageKey)
 		if err := add(name, data); err != nil {
-			return sourceIDs, nil, err
+			return packResult{sourceIDs: sourceIDs}, err
 		}
 		manifestItems = append(manifestItems, manifestSourceItem(&sm, name))
 	}
@@ -693,7 +703,7 @@ func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.
 	for _, key := range plan.captionKeys {
 		name := fmt.Sprintf("captions/%s/a%d.txt", key.sourceID, key.attempt)
 		if err := add(name, []byte(plan.captions[key])); err != nil {
-			return sourceIDs, nil, err
+			return packResult{sourceIDs: sourceIDs}, err
 		}
 		sm := plan.lookupSource(key.sourceID)
 		manifestItems = append(manifestItems, manifestCaptionItem(key, plan, &sm, name))
@@ -704,11 +714,11 @@ func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.
 		a := plan.variants[i]
 		data, err := h.store.Get(ctx, a.StorageKey)
 		if err != nil {
-			return sourceIDs, nil, fmt.Errorf("get asset %s object %s: %w", a.Id_, a.StorageKey, err)
+			return packResult{sourceIDs: sourceIDs}, fmt.Errorf("get asset %s object %s: %w", a.Id_, a.StorageKey, err)
 		}
 		name := fmt.Sprintf("variants/%s/a%d/v%d%s", a.SourceID, normExportAttempt(a.Attempt), a.VariantNo, fileExtension(a.StorageKey))
 		if err := add(name, data); err != nil {
-			return sourceIDs, nil, err
+			return packResult{sourceIDs: sourceIDs}, err
 		}
 		sm := plan.lookupSource(a.SourceID)
 		manifestItems = append(manifestItems, manifestVariantItem(&a, plan, &sm, name))
@@ -719,11 +729,11 @@ func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.
 		a := plan.snapshots[i]
 		data, err := h.store.Get(ctx, a.SnapshotKey)
 		if err != nil {
-			return sourceIDs, nil, fmt.Errorf("get asset %s snapshot %s: %w", a.Id_, a.SnapshotKey, err)
+			return packResult{sourceIDs: sourceIDs}, fmt.Errorf("get asset %s snapshot %s: %w", a.Id_, a.SnapshotKey, err)
 		}
 		name := fmt.Sprintf("snapshots/%s/a%d/v%d.png", a.SourceID, normExportAttempt(a.Attempt), a.VariantNo)
 		if err := add(name, data); err != nil {
-			return sourceIDs, nil, err
+			return packResult{sourceIDs: sourceIDs}, err
 		}
 		sm := plan.lookupSource(a.SourceID)
 		manifestItems = append(manifestItems, manifestSnapshotItem(&a, plan, &sm, name))
@@ -737,15 +747,15 @@ func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.
 	for _, sm := range logTargets {
 		events, err := h.sourceLogEvents(ctx, sm)
 		if err != nil {
-			return sourceIDs, nil, err
+			return packResult{sourceIDs: sourceIDs}, err
 		}
 		data, err := marshalEventJSONL(events)
 		if err != nil {
-			return sourceIDs, nil, err
+			return packResult{sourceIDs: sourceIDs}, err
 		}
 		name := "logs/" + sm.Id_ + ".jsonl"
 		if err := add(name, data); err != nil {
-			return sourceIDs, nil, err
+			return packResult{sourceIDs: sourceIDs}, err
 		}
 		manifestLogs = append(manifestLogs, exportManifestLog{File: name, SourceID: sm.Id_})
 	}
@@ -767,15 +777,36 @@ func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.
 	}
 	meta, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
-		return sourceIDs, nil, fmt.Errorf("marshal export manifest: %w", err)
+		return packResult{sourceIDs: sourceIDs}, fmt.Errorf("marshal export manifest: %w", err)
 	}
 	if err := add("manifest.json", meta); err != nil {
-		return nil, nil, err
+		return packResult{}, err
 	}
 	if err := zw.Close(); err != nil {
-		return sourceIDs, nil, fmt.Errorf("close zip: %w", err)
+		return packResult{sourceIDs: sourceIDs}, fmt.Errorf("close zip: %w", err)
 	}
-	return sourceIDs, warnings, nil
+	return packResult{sourceIDs: sourceIDs, warnings: warnings, summary: exportSummaryOf(manifestItems, manifestLogs)}, nil
+}
+
+// exportSummaryOf 展开后的清单摘要（spec §2.2，票 #119）：按 manifest 实际
+// 打包条目按 kind 计数（源文件未取得的缺席条目不计——与包内 manifest 同口径），
+// 日志节单独计。轻量记录，完整清单以包内 manifest.json 为准。
+func exportSummaryOf(items []exportManifestItem, logs []exportManifestLog) *mdb.ExportSummary {
+	s := &mdb.ExportSummary{}
+	for _, it := range items {
+		switch it.Kind {
+		case mdb.ExportKindSource:
+			s.SourceCount++
+		case mdb.ExportKindCaption:
+			s.CaptionCount++
+		case mdb.ExportKindVariant:
+			s.VariantCount++
+		case mdb.ExportKindSnapshot:
+			s.SnapshotCount++
+		}
+	}
+	s.LogCount = int32(len(logs))
+	return s
 }
 
 // lookupSource 计划内的源素材（不存在返回零值——上游解析保证在场，防御缺省）。
@@ -1062,13 +1093,29 @@ func variantManifestFields(a *mdb.Asset, plan *exportPlan, sm *mdb.SourceMateria
 }
 
 // GetExport 查询导出包状态（pending|packing|ready|failed）。Warnings 为打包
-// 警告（图片源归档失败等，票 #119：与 manifest.warnings 同步，其余项照常打包）。
+// 警告（图片源归档失败等，票 #119：与 manifest.warnings 同步，其余项照常打包）；
+// Summary 为展开后的清单摘要（spec §2.2，ready 后按 manifest 实际打包条目
+// 按 kind 计数回读）。
 func (h *Handler) GetExport(ctx context.Context, req *dto.GetExportReq) (*dto.ExportRsp, error) {
 	exp, err := h.getExport(ctx, req.ExportID)
 	if err != nil {
 		return nil, err
 	}
-	return &dto.ExportRsp{ExportID: exp.Id_, Status: exp.Status, Warnings: exp.Warnings}, nil
+	return &dto.ExportRsp{ExportID: exp.Id_, Status: exp.Status, Warnings: exp.Warnings, Summary: exportSummaryToRsp(exp.Summary)}, nil
+}
+
+// exportSummaryToRsp 落库摘要 → 响应 DTO（未打包完成时为 nil，响应字段缺省）。
+func exportSummaryToRsp(s *mdb.ExportSummary) *dto.ExportSummaryRsp {
+	if s == nil {
+		return nil
+	}
+	return &dto.ExportSummaryRsp{
+		SourceCount:   s.SourceCount,
+		CaptionCount:  s.CaptionCount,
+		VariantCount:  s.VariantCount,
+		SnapshotCount: s.SnapshotCount,
+		LogCount:      s.LogCount,
+	}
 }
 
 // getExport 按 ID 取导出包，不存在返回 NotFound。
@@ -1123,8 +1170,9 @@ func (h *Handler) updateExportStatus(exportID, status, errMsg string) error {
 	return err
 }
 
-// completeExport 打包完成：记录产物 key、字节数与警告，置为 ready。
-func (h *Handler) completeExport(exportID, objectKey string, size int64, warnings []string) error {
+// completeExport 打包完成：记录产物 key、字节数、警告与展开后的清单摘要
+// （spec §2.2，供状态查询回读），置为 ready。
+func (h *Handler) completeExport(exportID, objectKey string, size int64, warnings []string, summary *mdb.ExportSummary) error {
 	set := bson.D{
 		{Key: "status", Value: mdb.ExportReady},
 		{Key: "object_key", Value: objectKey},
@@ -1134,6 +1182,9 @@ func (h *Handler) completeExport(exportID, objectKey string, size int64, warning
 	}
 	if len(warnings) > 0 {
 		set = append(set, bson.E{Key: "warnings", Value: warnings})
+	}
+	if summary != nil {
+		set = append(set, bson.E{Key: "summary", Value: summary})
 	}
 	_, err := h.expo.UpdateByID(context.Background(), exportID, bson.D{{Key: "$set", Value: set}})
 	return err

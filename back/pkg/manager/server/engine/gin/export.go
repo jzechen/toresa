@@ -43,7 +43,7 @@ func (g *Engine) createExport(ctx *gin.Context) {
 // getExport 查询导出包打包状态；downloadURL 由路由层补全，保持服务层与 URL 布局解耦。
 //
 //	@Summary		查询导出包状态
-//	@Description	轮询导出包打包状态（异步打包，直到 ready/failed）；ready 后 downloadURL 指向 zip 流端点。warnings 为打包警告（图片源归档失败等，票 #119：与 manifest.warnings 同步，其余项照常打包）。
+//	@Description	轮询导出包打包状态（异步打包，直到 ready/failed）；ready 后 downloadURL 指向 zip 流端点。warnings 为打包警告（图片源归档失败等，票 #119：与 manifest.warnings 同步，其余项照常打包）；summary 为展开后的清单摘要（spec §2.2，ready 后按 manifest 实际打包条目按 kind 计数回读）。
 //	@Tags			material
 //	@Produce		json
 //	@Param			exportID	path		string							true	"导出包 ID"
