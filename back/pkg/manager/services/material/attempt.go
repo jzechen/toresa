@@ -26,20 +26,14 @@ import (
 // 存储落地——索引迁移与回填、尝试文档读写、变体对象键——写路径编排
 // （refineOneSource）与读取（trace）仍各居其位。
 
-// assetAttemptVariantIndex 变体新唯一索引名：(source_id, attempt, variant_no)。
-// 唯一约束保证重试/并发触发不产生重复变体（CODING_STANDARDS 规则 5）。
-const assetAttemptVariantIndex = "source_id_1_attempt_1_variant_no_1"
-
-// sourceAttemptUniqueIndex 尝试唯一索引名：(source_id, attempt)。
-// 并发触发同源改造时后到者插入失败，不产生重复尝试文档。
-const sourceAttemptUniqueIndex = "source_id_1_attempt_1"
-
 // migrateAssetAttempts 变体集合的尝试维度迁移（spec §2.2，每次启动幂等执行）：
 //  1. 存量回填：无 attempt 字段的历史文档视为 attempt 1（ADR-0013「既有数据
 //     全部视为 attempt = 1」），历史对象键 assets/{src}/v{n}.… 因此保持有效；
 //  2. 删除旧唯一索引 (source_id, variant_no)——它会把新尝试的同序号变体
 //     拒之门外，与「重试不覆盖」的语义相反；
-//  3. 建新唯一索引 (source_id, attempt, variant_no)；
+//  3. 建新唯一索引 (source_id, attempt, variant_no)（默认名
+//     source_id_1_attempt_1_variant_no_1，唯一约束兜底重试/并发不产生重复
+//     变体，CODING_STANDARDS 规则 5）；
 //  4. source_attempt 集合索引：(source_id, attempt) 唯一 + (task_id) 反查
 //     （#117 事件按任务关联尝试）。
 //
