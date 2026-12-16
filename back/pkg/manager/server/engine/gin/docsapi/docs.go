@@ -1144,6 +1144,96 @@ const docTemplate = `{
                 }
             }
         },
+        "/v1/collector/manager/material/events": {
+            "get": {
+                "description": "按谱系锚点（sourceID/taskID/assetID，至少一个）查询素材流程事件，多锚点之间为 OR（同一素材的谱系事件分散在三个维度，详情页按谱系聚合一次取全）；stage 可选过滤，after 为 RFC3339 增量游标（返回 at \u003e after 的事件，供任务进行中 3s 轮询增量），按 at 升序，limit ≤200。detail 为写入侧脱敏后的小对象（不含密钥/请求头/原始堆栈），业务端与管理端同形。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "流程日志查询",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "按源素材 ID 过滤",
+                        "name": "sourceID",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按采集/改造任务 ID 过滤",
+                        "name": "taskID",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按变体素材 ID 过滤",
+                        "name": "assetID",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按阶段过滤：collect/archive/caption/refine/screen/review/export",
+                        "name": "stage",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "增量游标（RFC3339，返回 at \u003e after 的事件）",
+                        "name": "after",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "default": 0,
+                        "description": "跳过条数",
+                        "name": "offset",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "default": 100,
+                        "description": "单次上限（1~200，缺省 100）",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "流程事件列表（at 升序）",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ListMaterialEventsRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败（缺锚点 / limit 超限 / after 非 RFC3339）",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/collector/manager/material/exports": {
             "post": {
                 "description": "按 items 勾选谱系阶段产物（source/caption/variant/snapshot）异步打包导出，旧 assetIDs 契约兼容；includeUpstream 缺省补全上游。任意状态可导出。单包上限 500 项且 1 GiB。返回导出包 ID，状态经轮询端点查询。",
@@ -2688,6 +2778,17 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_jzechen_toresa_pkg_manager_dto.ListMaterialEventsRsp": {
+            "type": "object",
+            "properties": {
+                "events": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.MaterialEventRsp"
+                    }
+                }
+            }
+        },
         "github_com_jzechen_toresa_pkg_manager_dto.ListRefinementsRsp": {
             "type": "object",
             "properties": {
@@ -2740,6 +2841,111 @@ const docTemplate = `{
                     "type": "string",
                     "maxLength": 32,
                     "example": "admin"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.MaterialEventDetail": {
+            "type": "object",
+            "properties": {
+                "bytes": {
+                    "type": "integer",
+                    "example": 1048576
+                },
+                "durationMs": {
+                    "type": "integer",
+                    "example": 1250
+                },
+                "error": {
+                    "type": "string"
+                },
+                "found": {
+                    "type": "integer",
+                    "example": 20
+                },
+                "keyword": {
+                    "type": "string",
+                    "example": "sunset"
+                },
+                "mediaType": {
+                    "type": "string",
+                    "example": "image"
+                },
+                "page": {
+                    "type": "integer",
+                    "example": 2
+                },
+                "pages": {
+                    "type": "integer",
+                    "example": 3
+                },
+                "reason": {
+                    "type": "string",
+                    "example": "duplicate"
+                },
+                "saved": {
+                    "type": "integer",
+                    "example": 15
+                },
+                "source": {
+                    "type": "string",
+                    "example": "openverse"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.MaterialEventRsp": {
+            "type": "object",
+            "properties": {
+                "assetID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819999"
+                },
+                "at": {
+                    "type": "string"
+                },
+                "attempt": {
+                    "type": "integer",
+                    "example": 1
+                },
+                "detail": {
+                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.MaterialEventDetail"
+                },
+                "event": {
+                    "type": "string",
+                    "example": "collect.task.started"
+                },
+                "id": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819293"
+                },
+                "level": {
+                    "type": "string",
+                    "enum": [
+                        "info",
+                        "warn",
+                        "error"
+                    ],
+                    "example": "info"
+                },
+                "sourceID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819293"
+                },
+                "stage": {
+                    "type": "string",
+                    "enum": [
+                        "collect",
+                        "archive",
+                        "caption",
+                        "refine",
+                        "screen",
+                        "review",
+                        "export"
+                    ],
+                    "example": "collect"
+                },
+                "taskID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819444"
                 }
             }
         },

@@ -224,7 +224,6 @@
     "audioThumb": "音频变体",
     "modelThumb": "3D 变体",
     "modelSourcePending": "3D 源素材为打包文件，交互式预览将在后续版本提供。",
-    "logPending": "流程日志即将提供。",
     "score": "美学分 {{score}}",
     "rejectReason": "淘汰原因：{{reason}}",
     "taskTime": "任务 {{id}} · {{time}}",
@@ -259,7 +258,9 @@
       "refine": "改造",
       "screen": "初筛",
       "review": "终审",
-      "published": "上架"
+      "published": "上架",
+      "archive": "归档",
+      "export": "导出"
     },
     "stageState": {
       "done": "已完成",
@@ -267,6 +268,46 @@
       "failed": "失败",
       "pending": "未开始",
       "missing": "缺失"
+    },
+    "log": {
+      "filter": "按阶段筛选",
+      "filterAll": "全部",
+      "empty": "暂无事件。",
+      "loadFailed": "加载流程日志失败",
+      "level": {
+        "info": "信息",
+        "warn": "警告",
+        "error": "错误"
+      },
+      "reason": {
+        "duplicate": "重复采集",
+        "license_excluded": "许可不符",
+        "no_file": "无可用文件",
+        "download_failed": "下载失败",
+        "oversize": "超出体积上限"
+      },
+      "event": {
+        "collect": {
+          "task": {
+            "started": "采集任务开始：{{keyword}} · {{pages}} 页 · {{source}}",
+            "failed": "采集任务失败：{{error}}"
+          },
+          "page": {
+            "done": "第 {{page}} 页完成：命中 {{found}} · 入库 {{saved}}"
+          },
+          "item": {
+            "saved": "素材入库",
+            "skipped": "素材跳过"
+          }
+        },
+        "archive": {
+          "source": {
+            "started": "源文件归档开始",
+            "succeeded": "源文件归档成功（{{bytes}} 字节 · 耗时 {{durationMs}}ms）",
+            "failed": "源文件归档失败：{{error}}"
+          }
+        }
+      }
     }
   },
   "review": {
