@@ -726,6 +726,44 @@ func TestAgentMaxRoundsForcedFinish(t *testing.T) {
 	require.Equal(t, 2, llm.requestCount())
 }
 
+// A-T5 系（spec c-3 补充）：自然收尾同样受 MaxToolRounds 预算约束——
+// 长对话（多轮读工具后自然收尾）的模型调用合计 ≤ maxRounds，且用满全部
+// 预算时仍应自然收尾（模型文本直达用户，而非触发强制收尾文案）。
+func TestAgentMaxRoundsNaturalFinishWithinBudget(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	const maxRounds = 5
+	llm := newToolLLM(t, func(seq int, req toolLLMRequest) toolLLMStep {
+		if seq < maxRounds-1 {
+			return toolLLMStep{ToolCalls: []toolLLMCall{{
+				ID: fmt.Sprintf("call-%d", seq), Name: "list_sources", Args: `{}`,
+			}}}
+		}
+		return toolLLMStep{Content: "素材已全部列出。"}
+	})
+	h, _ := newToolEngine(t, llm, fakeOV, fakeGen, maxRounds, 0)
+
+	d := doJSON(t, h, http.MethodPost, agentBase+"/chats", nil)
+	chatID, _ := d["chatID"].(string)
+
+	frames, code := postMessage(t, h, chatID, map[string]string{"content": "把素材全列出来"})
+	require.Equal(t, http.StatusOK, code)
+
+	// 自然收尾：模型收尾文本直达用户，不是强制收尾文案
+	texts := frameTexts(t, frames)
+	joined := strings.Join(texts, "")
+	require.Contains(t, joined, "素材已全部列出。")
+	require.NotContains(t, joined, "上限", "预算内自然收尾不应触发强制收尾文案")
+	_, hasDone := frameOf(t, frames, "done")
+	require.True(t, hasDone)
+	_, hasPending := frameOf(t, frames, "pending_confirm")
+	require.False(t, hasPending, "读工具不产确认卡")
+
+	// 模型调用合计 ≤ maxRounds（本例用满预算：4 轮工具 + 1 轮收尾）
+	require.LessOrEqual(t, llm.requestCount(), maxRounds)
+	require.Equal(t, maxRounds, llm.requestCount())
+}
+
 // ---- A-T6：改造批超上限拒绝（MaxRefineSources=2，脚本带 3 条） ----
 
 func TestAgentRefineBatchOverLimitRefused(t *testing.T) {

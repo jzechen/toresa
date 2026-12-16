@@ -284,7 +284,7 @@ func (h *Handler) AppendAgentMessage(ctx context.Context, req *dto.SendAgentMess
 		// 写工具待确认：落确认卡（含 ADK 续跑锚点）→ pending_confirm 帧 →
 		// 本轮流结束（无 done）
 		confirmID, err := h.saveConfirm(ctx, chat.Id_, turn.Pause, turn.snapshot(window), state, turn.Rounds,
-			turn.SessionID, turn.ConfirmCallID, len(window))
+			confirmAdkAnchor{sessionID: turn.SessionID, confirmCallID: turn.ConfirmCallID, windowLen: len(window)})
 		if err != nil {
 			klog.Errorf("save agent confirm failed: %v", err)
 			emitError(emit, errcode.DBErr, "确认卡创建失败，请重试")
@@ -360,7 +360,8 @@ func (h *Handler) ResolveConfirm(ctx context.Context, req *dto.ConfirmAgentReq, 
 		snapshot = append(snapshot, skippedToolResults(conv, doc.CallID)...)
 		snapshot = append(snapshot, turn.procMsgs...)
 		confirmID, err := h.saveConfirm(ctx, doc.ChatID, turn.Pause, snapshot, state,
-			doc.RoundsUsed+turn.Rounds, turn.SessionID, turn.ConfirmCallID, doc.WindowLen)
+			doc.RoundsUsed+turn.Rounds,
+			confirmAdkAnchor{sessionID: turn.SessionID, confirmCallID: turn.ConfirmCallID, windowLen: doc.WindowLen})
 		if err != nil {
 			klog.Errorf("save agent confirm failed: %v", err)
 			emitError(emit, errcode.DBErr, "确认卡创建失败，请重试")

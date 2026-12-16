@@ -180,7 +180,9 @@ func (c *Client) get(ctx context.Context, path string, query url.Values) ([]byte
 	}
 
 	// 429 退避（Retry-After 优先、指数退避兜底、最多 3 次）委托共享
-	// srcfetch.Retry：退避后重试前仍遵守自限速；错误文案与原逐行实现一致。
+	// srcfetch.Retry：退避后重试前仍遵守自限速；429 错误文案为共享
+	// srcfetch.RateLimitError 的 "source rate limit exceeded"（#102 收敛前
+	// 本包逐行实现的 "openverse rate limit exceeded" 已退役，全仓无断言依赖旧文案）。
 	return srcfetch.Retry(ctx, "openverse "+path, func(attempt int) ([]byte, error) {
 		if attempt > 0 {
 			if err := c.limiter.Wait(ctx); err != nil {

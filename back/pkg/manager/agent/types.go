@@ -33,8 +33,17 @@ type Message struct {
 	ToolCallID string `json:"tool_call_id,omitempty"`
 }
 
-// RoleTool 工具结果消息角色（OpenAI 兼容协议）。
-const RoleTool = "tool"
+// 消息角色常量（OpenAI 兼容协议；与 Message.Role 注释一致）。
+const (
+	// RoleSystem 系统提示词消息角色。
+	RoleSystem = "system"
+	// RoleUser 用户消息角色。
+	RoleUser = "user"
+	// RoleAssistant 模型消息角色。
+	RoleAssistant = "assistant"
+	// RoleTool 工具结果消息角色。
+	RoleTool = "tool"
+)
 
 // ToolCall 模型发起的一次工具调用。
 type ToolCall struct {

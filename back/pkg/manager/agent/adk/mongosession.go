@@ -52,29 +52,30 @@ const (
 )
 
 // storedEvent 单条事件：ADK Event 的 JSON 全文（含 ID/timestamp/content/actions）。
+// （仅经 Mongo bson 编解码，无需 json tag。）
 type storedEvent struct {
-	Raw string `json:"raw" bson:"raw"`
+	Raw string `bson:"raw"`
 }
 
 // sessionDoc 会话文档。
 type sessionDoc struct {
-	ID        string         `json:"_id" bson:"_id"`
-	Kind      string         `json:"kind" bson:"kind"`
-	AppName   string         `json:"app_name" bson:"app_name"`
-	UserID    string         `json:"user_id" bson:"user_id"`
-	State     map[string]any `json:"state" bson:"state"`
-	Events    []storedEvent  `json:"events" bson:"events"`
-	CreatedAt time.Time      `json:"created_at" bson:"created_at"`
-	UpdatedAt time.Time      `json:"updated_at" bson:"updated_at"`
+	ID        string         `bson:"_id"`
+	Kind      string         `bson:"kind"`
+	AppName   string         `bson:"app_name"`
+	UserID    string         `bson:"user_id"`
+	State     map[string]any `bson:"state"`
+	Events    []storedEvent  `bson:"events"`
+	CreatedAt time.Time      `bson:"created_at"`
+	UpdatedAt time.Time      `bson:"updated_at"`
 }
 
 // scopeDoc app/user 作用域 state 文档。
 type scopeDoc struct {
-	ID      string         `json:"_id" bson:"_id"`
-	Kind    string         `json:"kind" bson:"kind"`
-	AppName string         `json:"app_name" bson:"app_name"`
-	UserID  string         `json:"user_id" bson:"user_id"`
-	State   map[string]any `json:"state" bson:"state"`
+	ID      string         `bson:"_id"`
+	Kind    string         `bson:"kind"`
+	AppName string         `bson:"app_name"`
+	UserID  string         `bson:"user_id"`
+	State   map[string]any `bson:"state"`
 }
 
 func sessionKey(app, user, id string) string { return "s\x00" + app + "\x00" + user + "\x00" + id }

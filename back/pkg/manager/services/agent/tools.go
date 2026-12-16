@@ -843,10 +843,21 @@ func firstNonEmpty(vals ...string) string {
 
 // ---- 确认卡持久化（agent_confirms）----
 
-// saveConfirm 落库待确认写工具调用，返回 confirmID。
-// adk 会话锚点（sessionID/confirmCallID/windowLen）随卡保存：确认续跑
-// 以原生确认应答回灌挂起轮的 ADK 会话（见 ResolveConfirm / adkturn.go）。
-func (h *Handler) saveConfirm(ctx context.Context, chatID string, pause *agent.PendingWrite, msgs []agent.Message, state *turnState, roundsUsed int, adkSessionID, adkConfirmCallID string, windowLen int) (string, error) {
+// confirmAdkAnchor 确认卡的 ADK 续跑锚点：挂起轮 ADK 会话、确认应答回灌
+// 锚点与快照窗口长度，随确认卡落库（确认续跑以原生确认应答回灌挂起轮的
+// ADK 会话，见 ResolveConfirm / adkturn.go 的 resumeAnchor）。
+type confirmAdkAnchor struct {
+	// sessionID 挂起轮 ADK 会话（确认续跑复用）
+	sessionID string
+	// confirmCallID 挂起时 adk_request_confirmation 调用的 ID（应答锚点）
+	confirmCallID string
+	// windowLen 快照中对话窗口的长度（续跑还原窗口切片用）
+	windowLen int
+}
+
+// saveConfirm 落库待确认写工具调用，返回 confirmID（ADK 续跑锚点 anchor
+// 随卡保存）。
+func (h *Handler) saveConfirm(ctx context.Context, chatID string, pause *agent.PendingWrite, msgs []agent.Message, state *turnState, roundsUsed int, anchor confirmAdkAnchor) (string, error) {
 	now := time.Now()
 	doc := mdb.AgentConfirm{
 		Id_:              primitive.NewObjectID().Hex(),
@@ -857,9 +868,9 @@ func (h *Handler) saveConfirm(ctx context.Context, chatID string, pause *agent.P
 		CallID:           pause.Call.ID,
 		Messages:         agentMsgsToMdb(msgs, now),
 		ToolNames:        toolNames(),
-		AdkSessionID:     adkSessionID,
-		AdkConfirmCallID: adkConfirmCallID,
-		WindowLen:        windowLen,
+		AdkSessionID:     anchor.sessionID,
+		AdkConfirmCallID: anchor.confirmCallID,
+		WindowLen:        anchor.windowLen,
 		CollectsUsed:     state.collects,
 		RefinesUsed:      state.refines,
 		RoundsUsed:       roundsUsed,

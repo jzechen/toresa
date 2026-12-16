@@ -255,11 +255,9 @@ func (h *Handler) consumeADKRun(
 			if errors.Is(err, adkagent.ErrLLMCallsLimitExceeded) {
 				// 轮数预算耗尽：模型调用数已等于 maxRounds（全部为工具轮），
 				// 不再调用模型，固定文案强制收尾（与原 loop 语义一致）
-				return &adkTurnResult{
-					ForcedFinish: true, Rounds: turn.rounds, procMsgs: turn.procMsgs,
-					SessionID: sessionID, ConfirmCallID: turn.confirmCallID,
-					outcomeResult: turn.outcomeResult,
-				}, nil
+				res := turn.result(sessionID)
+				res.ForcedFinish = true
+				return res, nil
 			}
 			return nil, err
 		}
@@ -268,17 +266,30 @@ func (h *Handler) consumeADKRun(
 		}
 	}
 
-	if turn.pending != nil {
-		return &adkTurnResult{
-			Paused: true, Pause: turn.pending, Rounds: turn.rounds, procMsgs: turn.procMsgs,
-			SessionID: sessionID, ConfirmCallID: turn.confirmCallID,
-			outcomeResult: turn.outcomeResult,
-		}, nil
+	res := turn.result(sessionID)
+	if res.Paused {
+		return res, nil
 	}
-	return &adkTurnResult{
-		Text: turn.lastText, Rounds: turn.rounds, procMsgs: turn.procMsgs,
-		SessionID: sessionID, outcomeResult: turn.outcomeResult,
-	}, nil
+	res.Text = turn.lastText
+	return res, nil
+}
+
+// result 把回合聚合状态收敛为终态（consumeADKRun 各返回点的公共字段唯一
+// 拷贝点：轮数/过程消息/会话锚点；pending 非空即挂起终态，Text 由调用方
+// 在自然收尾时另行补充）。
+func (t *adkTurn) result(sessionID string) *adkTurnResult {
+	res := &adkTurnResult{
+		Rounds:        t.rounds,
+		procMsgs:      t.procMsgs,
+		SessionID:     sessionID,
+		ConfirmCallID: t.confirmCallID,
+		outcomeResult: t.outcomeResult,
+	}
+	if t.pending != nil {
+		res.Paused = true
+		res.Pause = t.pending
+	}
+	return res
 }
 
 // adkSessionService ADK 会话服务（agent_adk_sessions 集合格式由
@@ -408,7 +419,7 @@ func (t *adkTurn) consume(ev *session.Event) bool {
 		t.lastText = contentText(ev.Content)
 		t.lastCalls = toolCallsFromGenai(fcs)
 		t.procMsgs = append(t.procMsgs, agent.Message{
-			Role:      "assistant",
+			Role:      agent.RoleAssistant,
 			Content:   contentText(ev.Content),
 			ToolCalls: t.lastCalls,
 		})
@@ -446,8 +457,8 @@ func (t *adkTurn) injectContextPrefix(ctx adkagent.Context, req *model.LLMReques
 func (t *adkTurn) contextPrefix() []*genai.Content {
 	start := 1
 	var prefix []*genai.Content
-	if len(t.window) > 1 && t.window[1].Role == "system" {
-		prefix = append(prefix, genai.NewContentFromText(t.window[1].Content, "system"))
+	if len(t.window) > 1 && t.window[1].Role == agent.RoleSystem {
+		prefix = append(prefix, genai.NewContentFromText(t.window[1].Content, genai.Role(agent.RoleSystem)))
 		start = 2
 	}
 	end := len(t.window)
@@ -581,9 +592,9 @@ func (t *adkTurn) adkTools() []tool.Tool {
 // user 内容 + FunctionResponse part——ADK 事件即此形态）。
 func agentMsgToGenai(m agent.Message, callNames map[string]string) *genai.Content {
 	switch m.Role {
-	case "system", "user":
+	case agent.RoleSystem, agent.RoleUser:
 		return genai.NewContentFromText(m.Content, genai.Role(m.Role))
-	case "assistant":
+	case agent.RoleAssistant:
 		parts := make([]*genai.Part, 0, len(m.ToolCalls)+1)
 		for _, tc := range m.ToolCalls {
 			var args map[string]any

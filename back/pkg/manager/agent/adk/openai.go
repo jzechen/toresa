@@ -2,8 +2,8 @@ package adk
 
 import (
 	"context"
+	"errors"
 	"iter"
-	"strings"
 
 	openaiopt "github.com/openai/openai-go/v3/option"
 	"google.golang.org/adk/v2/model"
@@ -45,10 +45,6 @@ func NewOpenAIModel(ep OpenAIEndpoint) (model.LLM, error) {
 	return emptyStreamTolerant{m}, nil
 }
 
-// errNoChoicesText openaimodel 空流快照的错误特征（internal 包哨兵不可引用，
-// 按错误文本识别；该文本来自固定哨兵 ErrNoChoices，非端点可控）。
-const errNoChoicesText = "openai: response included no choices"
-
 // emptyStreamTolerant 吸收「无 choices」错误为空回合的模型包装。
 // 仅当未产出任何响应时吸收（流中段失败照常上报，交由 Failover 的切换语义）。
 type emptyStreamTolerant struct {
@@ -59,7 +55,7 @@ func (e emptyStreamTolerant) GenerateContent(ctx context.Context, req *model.LLM
 	return func(yield func(*model.LLMResponse, error) bool) {
 		emitted := false
 		for resp, err := range e.LLM.GenerateContent(ctx, req, stream) {
-			if stream && err != nil && !emitted && strings.Contains(err.Error(), errNoChoicesText) {
+			if stream && err != nil && !emitted && errors.Is(err, openaimodel.ErrNoChoices) {
 				// 空流：产出零内容完成回合，不再向下游报错
 				yield(&model.LLMResponse{Content: &genai.Content{Role: genai.RoleModel}}, nil)
 				return

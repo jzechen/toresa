@@ -13,6 +13,7 @@ package srcfetch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -63,8 +64,9 @@ func Retry(ctx context.Context, label string, attempt AttemptFunc) ([]byte, erro
 		if i > 0 {
 			// 429 退避：优先遵循 Retry-After，否则指数退避
 			backoff := BaseBackoff << (i - 1)
-			if ra := lastErr.(*RateLimitError).RetryAfter; ra > 0 {
-				backoff = ra
+			var rlErr *RateLimitError
+			if errors.As(lastErr, &rlErr) && rlErr.RetryAfter > 0 {
+				backoff = rlErr.RetryAfter
 			}
 			select {
 			case <-ctx.Done():
