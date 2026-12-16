@@ -243,9 +243,11 @@ func TestRefinementAudioRegenerationWithACEStep(t *testing.T) {
 	require.Equal(t, mdb.ModeRegeneration, refinements[0].(map[string]interface{})["mode"])
 }
 
-// TestRefinementAudioRegenerationIdempotentRetry 失败重试幂等（评审规则 5）：
-// 首次部分失败（第 2 个变体生成失败）后重新触发，变体按 (source_id, variant_no)
-// 覆盖同 key 同记录，不产生重复变体/孤儿对象，待审队列不重复插入。
+// TestRefinementAudioRegenerationIdempotentRetry 失败重试留史（票 #115，
+// 评审规则 5 在尝试维度下的语义）：首次部分失败（第 2 个变体生成失败）后
+// 重新触发成为新尝试——旧尝试的待审变体标 superseded（记录与对象保留），
+// 新尝试按 (source_id, attempt, variant_no) 另起新记录，不产生重复变体记录，
+// 待审队列恰好一套。
 func TestRefinementAudioRegenerationIdempotentRetry(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
@@ -292,7 +294,7 @@ func TestRefinementAudioRegenerationIdempotentRetry(t *testing.T) {
 	require.Equal(t, mdb.SourceMaterialRefining, sm.Status, "失败源素材停留改造中可重试")
 	require.Contains(t, sm.RefineError, "generate variant")
 
-	// 第二次：恢复正常后同批重触发 → 全部成功，仍是 4 条变体记录
+	// 第二次：恢复正常后同批重触发 → 新尝试全部成功；旧尝试 v1 留史为 superseded
 	ace.mu.Lock()
 	ace.sseError = false
 	ace.mu.Unlock()
@@ -304,18 +306,28 @@ func TestRefinementAudioRegenerationIdempotentRetry(t *testing.T) {
 
 	variants := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/"+audioID+"/variants", nil)
 	assets := variants["assets"].([]interface{})
-	require.Len(t, assets, 4, "重试不产生重复变体")
+	require.Len(t, assets, 5, "旧尝试 v1 留史 + 新尝试 4 条（重试不产生重复记录）")
+	for i := range assets {
+		asset := assets[i].(map[string]interface{})
+		status := asset["status"].(string)
+		if i == 0 {
+			// 旧尝试唯一产出的 v1：标 superseded，不进待审
+			require.Equal(t, mdb.AssetSuperseded, status, "旧尝试待审变体应被取代: %v", asset)
+			continue
+		}
+		require.Equal(t, mdb.AssetPendingReview, status, "variant %d: %v", i, asset)
+	}
 
 	assetColl, err := mgo.GetCollection("toresa_test", mdb.AssetCollection)
 	require.NoError(t, err)
 	count, err := assetColl.CountDocuments(context.Background(), bson.D{{Key: "source_id", Value: audioID}})
 	require.NoError(t, err)
-	require.Equal(t, int64(4), count, "(source_id, variant_no) 幂等 upsert")
+	require.Equal(t, int64(5), count, "(source_id, attempt, variant_no) 唯一：旧尝试 1 + 新尝试 4")
 
 	for i := range assets {
 		asset := assets[i].(map[string]interface{})
 		stored, err := store.Get(context.Background(), asset["storageKey"].(string))
-		require.NoError(t, err)
+		require.NoError(t, err, "留史不删除：两批对象都在")
 		require.Equal(t, fakeAudioClip, stored)
 	}
 }

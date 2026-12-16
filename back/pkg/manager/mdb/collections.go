@@ -17,6 +17,9 @@ const (
 	RefineTaskCollection = "refine_task"
 	// AssetCollection 素材（变体）集合
 	AssetCollection = "asset"
+	// SourceAttemptCollection 改造尝试集合（spec material-lineage §2.2，票 #115）：
+	// 同一源素材每次改造的尝试记录（caption/参数/状态按尝试留存），只增不覆盖
+	SourceAttemptCollection = "source_attempt"
 	// SettingsCollection 运行时配置集合（ADR-0006）：一配置节一文档，
 	// `_id` 为节名（"admin" / "generation" / "agent" / "openverse"）
 	SettingsCollection = "settings"

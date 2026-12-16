@@ -44,6 +44,7 @@ type Handler struct {
 	task      *mongo.Collection // 采集任务集合
 	refine    *mongo.Collection // 改造任务集合
 	asset     *mongo.Collection // 素材（变体）集合
+	attempt   *mongo.Collection // 改造尝试集合（票 #115，spec §2.2）
 	expo      *mongo.Collection // 导出包集合
 	events    *mongo.Collection // 流程事件集合（spec material-lineage §5，#116）
 	// gpuMu/gpuDomains 模态域槽（ADR-0010）：key 为模态域名（generation.
@@ -70,6 +71,10 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 		klog.Fatal(err)
 	}
 	asset, err := mongo.GetCollection(cfg.Mongo.Database, mdb.AssetCollection)
+	if err != nil {
+		klog.Fatal(err)
+	}
+	attempt, err := mongo.GetCollection(cfg.Mongo.Database, mdb.SourceAttemptCollection)
 	if err != nil {
 		klog.Fatal(err)
 	}
@@ -107,6 +112,7 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 		task:       task,
 		refine:     refine,
 		asset:      asset,
+		attempt:    attempt,
 		expo:       expo,
 		events:     events,
 		gpuDomains: map[string]int{},
@@ -135,8 +141,10 @@ func (h *Handler) acquireGPUDomain(domain string) (release func(), ok bool) {
 	}, true
 }
 
-// ensureIndexes 唯一约束：重复采集不产生重复源素材；
-// 同一源素材的同一变体序号只有一条记录（改造重试/并发触发不产生重复变体）。
+// ensureIndexes 唯一约束：重复采集不产生重复源素材；同一源素材同一尝试的
+// 同一变体序号只有一条记录（改造重试/并发触发不产生重复变体）。
+// 变体唯一索引随尝试留史（票 #115）由 migrateAssetAttempts 迁移：
+// (source_id, variant_no) → (source_id, attempt, variant_no)，存量回填 attempt=1。
 func (h *Handler) ensureIndexes() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -149,15 +157,8 @@ func (h *Handler) ensureIndexes() {
 		klog.Fatalf("create source_material unique index failed with %v", err)
 	}
 
-	_, err = h.asset.Indexes().CreateOne(ctx, mongo.IndexModel{
-		Keys: bson.D{
-			{Key: "source_id", Value: 1},
-			{Key: "variant_no", Value: 1},
-		},
-		Options: options.Index().SetUnique(true),
-	})
-	if err != nil {
-		klog.Fatalf("create asset unique index failed with %v", err)
+	if err := h.migrateAssetAttempts(ctx); err != nil {
+		klog.Fatalf("migrate asset attempts failed with %v", err)
 	}
 
 	// 上架网格查询（票 #35）：keyword 过滤 prompt/title（大小写不敏感），

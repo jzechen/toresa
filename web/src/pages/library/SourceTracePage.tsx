@@ -1,15 +1,15 @@
 /**
- * 素材详情/谱系页（票 #113，spec material-lineage §3.2 / ADR-0013 §6）：
+ * 素材详情/谱系页（票 #113/#114/#115，spec material-lineage §3.2 / ADR-0013 §6）：
  * 素材库行点开源素材进入，数据源 GET /material/trace/:sourceID（变体列表端点
  * 并行拉取）。顶部阶段时间线：采集 → 特征描述 → 改造 → 初筛 → 终审 → 上架，
  * 各阶段状态与数量由 trace 数据推导；页签「概览 / 源素材 / 特征描述 / 改造产物 /
- * 流程日志」。变体全模态预览（图片/音频/视频/3D，3D 失败回退快照），已淘汰
- * 变体可见并明确标注——仍不进浏览网格与终审队列（由各自端点的状态过滤保证）。
- * 「源素材」页签的预览为 #114 的 SourceMediaPreview（音视频源文件端点直出、
- * 3D 走 zip 条目端点加载 gltf，失败回退缩略图）。
+ * 流程日志」。变体全模态预览（图片/音频/视频/3D，3D 失败回退快照），已淘汰/
+ * 已取代变体可见并明确标注——仍不进浏览网格与终审队列（由各自端点的状态过滤
+ * 保证）。「源素材」页签预览为 #114 的 SourceMediaPreview（音视频源文件端点
+ * 直出可拖动、3D 走 zip 条目端点加载 gltf，失败回退缩略图）。改造产物页签带
+ * 尝试选择器（#115，缺省最新），特征描述页签按尝试展示历史 caption。
  * 「流程日志」页签为 #116 实现：事件时间线（at 升序）+ 阶段筛选；任务非终态
  * 时以 after 游标 3s 轮询增量（spec §5，不引入 SSE）。
- * 改造尝试选择器为 #115 范围，本票不做。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -18,6 +18,7 @@ import {
   AssetRsp,
   MaterialEventRsp,
   MaterialTraceRsp,
+  SourceAttemptRsp,
   assetFileURL,
   assetSnapshotURL,
   getMaterialTrace,
@@ -57,10 +58,18 @@ const REFINE_STATUS_KEYS: Record<string, string> = {
   failed: 'status.refine.failed',
 }
 
+const ATTEMPT_STATUS_KEYS: Record<string, string> = {
+  pending: 'status.attempt.pending',
+  running: 'status.attempt.running',
+  succeeded: 'status.attempt.succeeded',
+  failed: 'status.attempt.failed',
+}
+
 const ASSET_STATUS_KEYS: Record<string, string> = {
   pending_review: 'status.asset.pending_review',
   published: 'status.asset.published',
   rejected: 'status.asset.rejected',
+  superseded: 'status.asset.superseded',
 }
 
 /** 页签（票 #113 起骨架；流程日志内容为 #116 实现） */
@@ -95,6 +104,8 @@ export default function SourceTracePage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [activeTab, setActiveTab] = useState<TraceTab>('overview')
+  /** 当前查看的改造尝试号（票 #115）：null = 最新尝试（尝试选择器缺省） */
+  const [activeAttempt, setActiveAttempt] = useState<number | null>(null)
   /** 弹窗预览中的变体（全模态，含已淘汰） */
   const [preview, setPreview] = useState<AssetRsp | null>(null)
 
@@ -111,7 +122,7 @@ export default function SourceTracePage() {
         // 聚合失败降级：单条详情可用时仅渲染源素材卡，不整体报错
         try {
           const s = await getSourceMaterial(sourceID)
-          setFallback({ source: s, collect: null, refinements: [], assets: [] })
+          setFallback({ source: s, collect: null, refinements: [], attempts: [], assets: [] })
         } catch {
           throw tRes.reason
         }
@@ -128,6 +139,7 @@ export default function SourceTracePage() {
       }
       setTrace(value)
       setVariants(vRes.status === 'fulfilled' ? vRes.value.assets : [])
+      // 新尝试开始后选择器跟随最新；已选历史尝试在重载后仍指向所选号
       if (vRes.status === 'rejected') {
         console.warn('load variants failed, render trace only:', vRes.reason)
       }
@@ -179,7 +191,15 @@ export default function SourceTracePage() {
         <>
           <StageTimeline trace={trace} />
           <TabRow active={activeTab} onChange={setActiveTab} />
-          <TabContent trace={trace} variants={variants} sourceID={sourceID} tab={activeTab} onPreview={setPreview} />
+          <TabContent
+            trace={trace}
+            variants={variants}
+            sourceID={sourceID}
+            tab={activeTab}
+            onPreview={setPreview}
+            activeAttempt={activeAttempt}
+            onAttemptChange={setActiveAttempt}
+          />
         </>
       )}
       {!trace && fallback && (
@@ -344,12 +364,16 @@ function TabContent({
   sourceID,
   tab,
   onPreview,
+  activeAttempt,
+  onAttemptChange,
 }: {
   trace: MaterialTraceRsp
   variants: AssetRsp[]
   sourceID: string
   tab: TraceTab
   onPreview: (asset: AssetRsp) => void
+  activeAttempt: number | null
+  onAttemptChange: (attempt: number | null) => void
 }) {
   const { t } = useTranslation()
   const { collect, refinements } = trace
@@ -357,9 +381,18 @@ function TabContent({
     case 'source':
       return <SourceMediaCard trace={trace} />
     case 'caption':
-      return <CaptionCard trace={trace} />
+      return <CaptionCard trace={trace} attempts={trace.attempts ?? []} />
     case 'variants':
-      return <VariantsCard batches={groupByBatch(variants)} refinements={refinements} onPreview={onPreview} />
+      return (
+        <VariantsCard
+          variants={variants}
+          attempts={trace.attempts ?? []}
+          activeAttempt={activeAttempt}
+          onAttemptChange={onAttemptChange}
+          refinements={refinements}
+          onPreview={onPreview}
+        />
+      )
     case 'log':
       return <ProcessLogTab sourceID={sourceID} trace={trace} />
     default:
@@ -376,6 +409,67 @@ function TabContent({
       )
   }
 }
+
+/* ---------------------------------------------------------------- */
+/* 改造尝试（票 #115，spec §3.2）                                     */
+/* ---------------------------------------------------------------- */
+
+/** 变体归属的尝试号：缺省/异常数据（attempt 缺失）视为 1（存量回填语义） */
+export function assetAttempt(a: AssetRsp): number {
+  return a.attempt > 0 ? a.attempt : 1
+}
+
+/** 可选尝试号列表（降序，最新在前）：以 trace.attempts 为主，缺尝试文档的
+ * 存量源素材按变体上的 attempt 值兜底推出，保证选择器总有可选项 */
+export function deriveAttemptOptions(attempts: SourceAttemptRsp[], variants: AssetRsp[]): number[] {
+  const set = new Set<number>()
+  for (const a of attempts) {
+    if (a.attempt > 0) set.add(a.attempt)
+  }
+  for (const v of variants) {
+    set.add(assetAttempt(v))
+  }
+  return [...set].sort((x, y) => y - x)
+}
+
+/** 尝试选择器：原生 select（本项目无 select 组件，先例：LibraryPage 的
+ * 媒体类型/方式选择），最新尝试在前，缺省选中最新 */
+function AttemptSelect({
+  attempts,
+  variants,
+  activeAttempt,
+  onChange,
+}: {
+  attempts: SourceAttemptRsp[]
+  variants: AssetRsp[]
+  activeAttempt: number | null
+  onChange: (attempt: number) => void
+}) {
+  const { t } = useTranslation()
+  const options = deriveAttemptOptions(attempts, variants)
+  const current = activeAttempt ?? options[0]
+  if (options.length === 0) return null
+  return (
+    <label className="flex items-center gap-2 text-sm">
+      <span className="text-muted-foreground">{t('trace.attemptSelector')}</span>
+      <select
+        className={SELECT_CLS}
+        value={current}
+        data-testid="trace-attempt-select"
+        onChange={(e) => onChange(Number(e.target.value))}
+      >
+        {options.map((n) => (
+          <option key={n} value={n}>
+            {t('trace.attempt', { n })}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
+const SELECT_CLS =
+  'h-9 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50'
 
 /** 一次改造批产出的全部变体：同一改造任务（taskID）下的变体为一组 */
 interface VariantBatch {
@@ -814,30 +908,66 @@ function SourceMediaCard({ trace }: { trace: MaterialTraceRsp }) {
 /* 特征描述页签                                                      */
 /* ---------------------------------------------------------------- */
 
-/** 特征描述（Caption，ADR-0003）：语音源为转写文本；改造进行中尚未生成时占位 */
-function CaptionCard({ trace }: { trace: MaterialTraceRsp }) {
+/** 特征描述（Caption，ADR-0003）：语音源为转写文本。票 #115 起按尝试展示
+ * 历史 caption（最新在前）；无尝试文档的存量源素材回退 source.caption */
+function CaptionCard({ trace, attempts }: { trace: MaterialTraceRsp; attempts: SourceAttemptRsp[] }) {
   const { t } = useTranslation()
   const s = trace.source
-  const profiles = [...new Set(trace.refinements.map((r) => r.captionProfile).filter(Boolean))]
+  if (attempts.length === 0) {
+    // 存量数据（无尝试文档）：沿用单 caption 展示
+    return (
+      <Card className="mb-4" data-testid="trace-caption">
+        <CardContent className="flex flex-col gap-3">
+          <h3 className="text-base font-semibold">{t('trace.tab.caption')}</h3>
+          {s.caption ? (
+            <p className="text-sm break-words whitespace-pre-wrap">{s.caption}</p>
+          ) : (
+            <p className="text-sm text-muted-foreground">{t('trace.captionPending')}</p>
+          )}
+          {s.refineError && <p className="text-sm text-destructive">{t('trace.refineError', { msg: s.refineError })}</p>}
+        </CardContent>
+      </Card>
+    )
+  }
   return (
     <Card className="mb-4" data-testid="trace-caption">
       <CardContent className="flex flex-col gap-3">
         <h3 className="text-base font-semibold">{t('trace.tab.caption')}</h3>
-        {s.caption ? (
-          <p className="text-sm break-words whitespace-pre-wrap">{s.caption}</p>
-        ) : (
-          <p className="text-sm text-muted-foreground">{t('trace.captionPending')}</p>
-        )}
-        {profiles.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>{t('trace.captionProfiles')}</span>
-            {profiles.map((p) => (
-              <Badge key={p} variant="secondary">
-                {p}
-              </Badge>
-            ))}
-          </div>
-        )}
+        {attempts.map((a, i) => {
+          const statusKey = ATTEMPT_STATUS_KEYS[a.status]
+          const label = statusKey ? t(statusKey) : a.status
+          return (
+            <div key={a.attempt} className={i > 0 ? 'border-t pt-3' : ''} data-testid="trace-caption-attempt">
+              <div className="mb-1.5 flex flex-wrap items-center gap-2">
+                <b className="text-sm">{t('trace.attempt', { n: a.attempt })}</b>
+                <Badge
+                  variant={a.status === 'succeeded' ? 'default' : a.status === 'failed' ? 'destructive' : 'outline'}
+                >
+                  {label}
+                </Badge>
+                <Badge variant="outline">{a.mode}</Badge>
+                <span className="flex-1" />
+                <span className="text-xs text-muted-foreground">{a.captionProfile || a.generateProfile}</span>
+              </div>
+              {a.caption ? (
+                <p className="text-sm break-words whitespace-pre-wrap">{a.caption}</p>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  {a.status === 'failed' ? t('trace.attemptNoCaption') : t('trace.captionPending')}
+                </p>
+              )}
+              {a.error && <p className="text-sm text-destructive">{t('trace.refineError', { msg: a.error })}</p>}
+            </div>
+          )
+        })}
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span>{t('trace.captionProfiles')}</span>
+          {[...new Set(attempts.map((a) => a.captionProfile).filter(Boolean))].map((p) => (
+            <Badge key={p} variant="secondary">
+              {p}
+            </Badge>
+          ))}
+        </div>
         {s.refineError && <p className="text-sm text-destructive">{t('trace.refineError', { msg: s.refineError })}</p>}
       </CardContent>
     </Card>
@@ -848,25 +978,42 @@ function CaptionCard({ trace }: { trace: MaterialTraceRsp }) {
 /* 改造产物页签：变体卡片 + 全模态预览弹窗                            */
 /* ---------------------------------------------------------------- */
 
-/** 全部变体（含被拒，票 #113 起可见可预览）：按改造批次分组展示，
- * 每批标注该次改造的生成配置，便于比较同一批的多个再生成结果 */
+/** 当前尝试的变体（票 #115：尝试选择器缺省最新；含被拒与被取代，票 #113 起
+ * 可见可预览）：按改造批次分组展示，每批标注该次改造的生成配置，便于比较
+ * 同一批的多个再生成结果。历史尝试的变体状态如实标注（已被取代等） */
 function VariantsCard({
-  batches,
+  variants,
+  attempts,
+  activeAttempt,
+  onAttemptChange,
   refinements,
   onPreview,
 }: {
-  batches: VariantBatch[]
+  variants: AssetRsp[]
+  attempts: SourceAttemptRsp[]
+  activeAttempt: number | null
+  onAttemptChange: (attempt: number | null) => void
   refinements: MaterialTraceRsp['refinements']
   onPreview: (asset: AssetRsp) => void
 }) {
   const { t } = useTranslation()
-  const total = batches.reduce((n, b) => n + b.assets.length, 0)
+  const options = deriveAttemptOptions(attempts, variants)
+  const current = activeAttempt ?? options[0]
+  const shown = variants.filter((a) => assetAttempt(a) === current)
+  const shownBatches = groupByBatch(shown)
   return (
     <Card className="mb-4" data-testid="trace-assets">
       <CardContent>
-        <h3 className="mb-2 text-base font-semibold">{t('trace.variants', { count: total })}</h3>
-        {batches.length === 0 && <div className="text-xs text-muted-foreground">{t('trace.noVariants')}</div>}
-        {batches.map((batch, i) => {
+        <div className="mb-2 flex flex-wrap items-center gap-3">
+          <h3 className="text-base font-semibold">{t('trace.variants', { count: shown.length })}</h3>
+          <span className="flex-1" />
+          <AttemptSelect attempts={attempts} variants={variants} activeAttempt={activeAttempt} onChange={onAttemptChange} />
+        </div>
+        {current != null && current !== (attempts[0]?.attempt ?? options[0]) && (
+          <p className="mb-2 text-xs text-muted-foreground">{t('trace.attemptHistoryHint')}</p>
+        )}
+        {shownBatches.length === 0 && <div className="text-xs text-muted-foreground">{t('trace.noVariants')}</div>}
+        {shownBatches.map((batch, i) => {
           // 批次可能找不到对应改造任务记录（历史数据），配置信息缺省不显示
           const refinement = refinements.find((r) => r.taskID === batch.taskID)
           return (
@@ -1012,12 +1159,14 @@ function ImageThumb({ asset, thumbCls }: { asset: AssetRsp; thumbCls: string }) 
   )
 }
 
-/** 变体状态徽标：published 默认、rejected 红淘汰、pending_review 描边 */
+/** 变体状态徽标：published 默认、rejected 红淘汰、superseded 次要灰、
+ * pending_review 描边 */
 function AssetStatusBadge({ status }: { status: string }) {
   const { t } = useTranslation()
   const key = ASSET_STATUS_KEYS[status]
+  const variant = status === 'published' ? 'default' : status === 'rejected' ? 'destructive' : status === 'superseded' ? 'secondary' : 'outline'
   return (
-    <Badge variant={status === 'published' ? 'default' : status === 'rejected' ? 'destructive' : 'outline'}>
+    <Badge variant={variant}>
       {key ? t(key) : status}
     </Badge>
   )

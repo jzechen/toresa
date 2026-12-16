@@ -52,6 +52,19 @@ const (
 	AssetPendingReview = "pending_review" // 待审（通过初筛）
 	AssetPublished     = "published"      // 上架（终审通过）
 	AssetRejected      = "rejected"       // 淘汰（初筛低分/感知指纹判重，或终审不通过），保留记录但不进入待审队列
+	// AssetSuperseded 已被取代（GLOSSARY）：旧改造尝试中未上架的变体，因新尝试
+	// 产出而不再作为当前结果（票 #115 不再删除而是标记留史）；不进入待审队列
+	// 与浏览网格，可预览（spec §3.1）
+	AssetSuperseded = "superseded"
+)
+
+// 改造尝试状态（spec material-lineage §2.2，票 #115）：尝试随执行推进，
+// 终态 succeeded/failed；pending 为文档创建与执行解耦时的初值（当前分配即执行）
+const (
+	AttemptPending   = "pending"   // 已分配待执行
+	AttemptRunning   = "running"   // 执行中
+	AttemptSucceeded = "succeeded" // 变体全部产出
+	AttemptFailed    = "failed"    // 执行失败，错误已记录
 )
 
 // 淘汰原因（初筛阶段）
@@ -150,11 +163,14 @@ type RefineTask struct {
 // 变体保留完整记录（含分数与淘汰原因），但不出现在待审队列。
 // 文件在 MinIO，这里只存元数据（ADR-0004）。
 type Asset struct {
-	Id_          string  `bson:"_id"`
-	MediaType    string  `bson:"media_type"` // image（音频/视频/3D 预留）
-	SourceID     string  `bson:"source_id"`  // 所属源素材
-	TaskID       string  `bson:"task_id"`    // 产出该变体的改造任务
-	VariantNo    int32   `bson:"variant_no"` // 同源素材内的序号（1 起）
+	Id_       string `bson:"_id"`
+	MediaType string `bson:"media_type"` // image（音频/视频/3D 预留）
+	SourceID  string `bson:"source_id"`  // 所属源素材
+	TaskID    string `bson:"task_id"`    // 产出该变体的改造任务
+	VariantNo int32  `bson:"variant_no"` // 同源素材同一尝试内的序号（1 起）
+	// Attempt 所属改造尝试（票 #115，spec material-lineage §2.1）：变体唯一键
+	// (source_id, attempt, variant_no) 的一维；存量数据回填 1
+	Attempt      int32   `bson:"attempt"`
 	Status       string  `bson:"status"`
 	StorageKey   string  `bson:"storage_key"`             // MinIO 对象 key
 	Profile      string  `bson:"profile"`                 // 生成 profile 名
@@ -171,6 +187,28 @@ type Asset struct {
 	//（#71 定稿）；非 3D 变体为空
 	SnapshotKey string    `bson:"snapshot_key,omitempty"`
 	CreatedAt   time.Time `bson:"created_at"`
+}
+
+// SourceAttempt 改造尝试（票 #115，spec material-lineage §2.2 / ADR-0013 §2）：
+// 同一源素材的每次改造是一次尝试，只增不覆盖。特征描述（caption）按尝试留存
+// 于本文档；source_material.caption 继续保存最新值，供列表与再次改造复用。
+// 唯一约束 (source_id, attempt)（并发触发由唯一索引兜底，CODING_STANDARDS 规则 5）。
+// task_id 记录产出该尝试的改造任务（#117 事件按 source/task/attempt 关联）。
+type SourceAttempt struct {
+	Id_             string    `bson:"_id"`
+	SourceID        string    `bson:"source_id"`        // 所属源素材
+	Attempt         int32     `bson:"attempt"`          // 尝试序号（1 起，该源内递增）
+	TaskID          string    `bson:"task_id"`          // 产出该尝试的改造任务
+	MediaType       string    `bson:"media_type"`       // 素材类型：image/audio/video/model
+	Mode            string    `bson:"mode"`             // 改造方式：regeneration/transform
+	CaptionProfile  string    `bson:"caption_profile"`  // 视觉理解 profile 名（model 任务为空）
+	GenerateProfile string    `bson:"generate_profile"` // 生成 profile 名
+	Model           string    `bson:"model"`            // 生成模型（profile 快照解析值）
+	Caption         string    `bson:"caption"`          // 本次尝试的特征描述/转写（成功后写入）
+	Status          string    `bson:"status"`           // pending/running/succeeded/failed
+	Error           string    `bson:"error"`            // 失败原因（failed 时有效，成功为空）
+	StartedAt       time.Time `bson:"started_at"`       // 尝试开始时间
+	FinishedAt      time.Time `bson:"finished_at"`      // 尝试终态时间（未终态为零值）
 }
 
 // CollectTask 采集任务：一次 Openverse / 专用开放许可源（#73）采集的配置与进度。

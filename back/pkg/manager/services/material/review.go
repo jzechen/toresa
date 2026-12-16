@@ -279,17 +279,19 @@ func intersectStrings(a, b []string) []string {
 }
 
 // GetAssetFile 读取素材文件本体（详情页/审核页预览，支持 Range）。
-// 待审、已上架与已淘汰素材均可预览（票 #113：谱系页要展示已淘汰变体，
-// ADR-0013「预览不再以已上架为前置条件」）；下载端点维持仅已上架门槛。
+// 待审、已上架、已淘汰与已被取代素材均可预览（票 #113：谱系页要展示已淘汰
+// 变体；票 #115：被取代的旧尝试变体留史可切换预览——ADR-0013「预览不再以
+// 已上架为前置条件」）；下载端点维持仅已上架门槛。
 func (h *Handler) GetAssetFile(ctx context.Context, req *dto.GetAssetFileReq) (*dto.AssetFileRsp, error) {
 	asset, err := h.getAsset(ctx, req.AssetID)
 	if err != nil {
 		return nil, err
 	}
-	if asset.Status != mdb.AssetPendingReview && asset.Status != mdb.AssetPublished && asset.Status != mdb.AssetRejected {
-		return nil, errcode.NotFound
+	switch asset.Status {
+	case mdb.AssetPendingReview, mdb.AssetPublished, mdb.AssetRejected, mdb.AssetSuperseded:
+		return h.readAssetFile(ctx, asset, req.Range)
 	}
-	return h.readAssetFile(ctx, asset, req.Range)
+	return nil, errcode.NotFound
 }
 
 // GetAssetSnapshot 读取 3D 变体快照（#75 生成工作流顺带产出的预览帧）。
