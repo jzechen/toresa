@@ -318,9 +318,14 @@ type AssetRsp struct {
 	Seed         int64     `json:"seed" example:"42"`
 	Score        float64   `json:"score" example:"8.1"`
 	RejectReason string    `json:"rejectReason,omitempty"`
-	FileURL      string    `json:"fileURL,omitempty" example:"/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/file"`
-	SnapshotURL  string    `json:"snapshotURL,omitempty" example:"/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/snapshot"`
-	CreatedAt    time.Time `json:"createdAt"`
+	// 终审审计三件套（票 #120，spec material-lineage §6）：谱系详情/变体列表
+	// 透出；待审与存量无审计素材缺省
+	ReviewedBy  string    `json:"reviewedBy,omitempty" example:"admin"`
+	ReviewedAt  time.Time `json:"reviewedAt,omitempty"`
+	ReviewNote  string    `json:"reviewNote,omitempty" example:"构图完整，色彩符合主题"`
+	FileURL     string    `json:"fileURL,omitempty" example:"/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/file"`
+	SnapshotURL string    `json:"snapshotURL,omitempty" example:"/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/snapshot"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 // GetReviewQueueReq 审核队列查询：待审素材列表（审核页数据源）。

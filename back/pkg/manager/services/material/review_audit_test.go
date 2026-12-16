@@ -105,3 +105,36 @@ func TestReviewDecisionEventAuditDetail(t *testing.T) {
 	require.Equal(t, "admin", lastDetail["reviewer"])
 	require.NotContains(t, lastDetail, "note", "空理由序列化省略")
 }
+
+// TestTraceExposesAuditInfo 谱系详情透出审计三件套（票 #120，验收「谱系详情
+// 展示审计信息」）：trace 端点变体带 reviewedBy/reviewedAt/reviewNote（与
+// variants 端点同构，共用 assetToRsp）；未审素材字段缺省（omitempty）。
+func TestTraceExposesAuditInfo(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
+
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "meadow")
+
+	require.Equal(t, http.StatusOK,
+		postDecisionWithNote(t, h, token, assetIDs[0], "publish", "构图完整", "json"))
+
+	trace := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/trace/"+sourceID, nil)
+	assets := trace["assets"].([]interface{})
+	require.GreaterOrEqual(t, len(assets), 2)
+	audited := 0
+	for _, raw := range assets {
+		a := raw.(map[string]interface{})
+		if a["assetID"] == assetIDs[0] {
+			audited++
+			require.Equal(t, "admin", a["reviewedBy"])
+			require.Equal(t, "构图完整", a["reviewNote"])
+			require.NotEmpty(t, a["reviewedAt"])
+		} else {
+			require.NotContains(t, a, "reviewedBy", "未审素材审计字段应缺省")
+		}
+	}
+	require.Equal(t, 1, audited, "已审变体应带审计字段")
+}
