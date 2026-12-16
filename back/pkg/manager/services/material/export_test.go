@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -91,9 +92,10 @@ func TestExportOverCountLimit(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, code, "501 条应超上限 400")
 }
 
-// TestExportFlowReadyAndZip 覆盖：勾选已上架素材 → 发起导出 → 轮询状态机
-// （pending → packing → ready）→ 下载 zip；包内含全部素材文件与 metadata.json
-// 清单（署名/license/生成参数，ADR-0001）。
+// TestExportFlowReadyAndZip 覆盖：旧 assetIDs 契约（票 #36）→ 归一为 variant 项
+// （票 #118）→ 发起导出 → 轮询状态机（pending → packing → ready）→ 下载 zip；
+// 包内含全部变体文件与 manifest.json 清单（谱系标注、署名/license/生成参数，
+// ADR-0001/0013）。
 func TestExportFlowReadyAndZip(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
@@ -101,7 +103,7 @@ func TestExportFlowReadyAndZip(t *testing.T) {
 	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
 	token := reviewQueueLogin(t, h)
 
-	_, assetIDs := refineOneSource(t, h, mgo, "dog")
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "dog")
 	publishAssets(t, h, token, assetIDs)
 
 	code, data := postExport(t, h, assetIDs)
@@ -117,14 +119,18 @@ func TestExportFlowReadyAndZip(t *testing.T) {
 	}
 	require.Contains(t, terminal["downloadURL"], exportID+"/file", "downloadURL 应指向 zip 端点")
 
-	// 落库：zip 字节数已记录
-	coll, err := mgo.GetCollection("toresa_test", mdb.ExportCollection)
-	require.NoError(t, err)
-	var exp mdb.Export
-	require.NoError(t, coll.FindOne(context.Background(), bson.D{{Key: "_id", Value: exportID}}).Decode(&exp))
+	// 落库：zip 字节数已记录，旧契约选择项已归一为 variant 项
+	exp := getExportDoc(t, mgo, exportID)
 	require.Positive(t, exp.SizeBytes)
+	require.Equal(t, assetIDs, exp.AssetIDs)
+	require.Len(t, exp.Items, len(assetIDs))
+	for i, it := range exp.Items {
+		require.Equal(t, mdb.ExportKindVariant, it.Kind)
+		require.Equal(t, assetIDs[i], it.ID)
+	}
 
-	// 下载 zip：4 个素材文件 + metadata.json
+	// 下载 zip：4 个变体文件 + 上游 caption + manifest.json（图片源未归档且
+	// 源站不可达：源文件缺席仅 warning，不阻断，见 TestExportArchiveFailureWarning）
 	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/exports/"+exportID+"/file", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -143,17 +149,22 @@ func TestExportFlowReadyAndZip(t *testing.T) {
 		require.NoError(t, rc.Close())
 		files[f.Name] = content
 	}
-	require.Len(t, files, len(assetIDs)+1, "应含全部素材文件与 metadata.json")
+	require.Len(t, files, len(assetIDs)+2, "应含全部变体文件 + 上游 caption + manifest.json")
+	require.Contains(t, files, "captions/"+sourceID+"/a1.txt", "变体上游应补全对应尝试 caption")
+	require.Contains(t, files, "manifest.json")
 
-	metaRaw, ok := files["metadata.json"]
-	require.True(t, ok, "metadata.json 应在包内")
 	var meta struct {
 		ExportedAt string `json:"exportedAt"`
 		Items      []struct {
 			File           string `json:"file"`
-			AssetID        string `json:"assetID"`
+			Kind           string `json:"kind"`
+			ID             string `json:"id"`
+			Stage          string `json:"stage"`
+			Status         string `json:"status"`
 			SourceID       string `json:"sourceID"`
-			Title          string `json:"title"`
+			Attempt        int    `json:"attempt"`
+			VariantNo      int    `json:"variantNo"`
+			Mode           string `json:"mode"`
 			Profile        string `json:"profile"`
 			Model          string `json:"model"`
 			Prompt         string `json:"prompt"`
@@ -162,34 +173,53 @@ func TestExportFlowReadyAndZip(t *testing.T) {
 			LicenseVersion string `json:"licenseVersion"`
 			LicenseURL     string `json:"licenseURL"`
 			Creator        string `json:"creator"`
-			CreatorURL     string `json:"creatorURL"`
 			Attribution    string `json:"attribution"`
 			SourceURL      string `json:"sourceURL"`
 		} `json:"items"`
+		Warnings []string `json:"warnings"`
 	}
-	require.NoError(t, json.Unmarshal(metaRaw, &meta))
-	require.Len(t, meta.Items, len(assetIDs))
+	require.NoError(t, json.Unmarshal(files["manifest.json"], &meta), "manifest.json 应在包内")
+	require.Len(t, meta.Items, len(assetIDs)+1, "4 个 variant 条目 + 上游 caption 条目")
+	require.Contains(t, meta.Warnings, "source "+sourceID+": external only (fetch failed)",
+		"源站不可达的归档失败应以 warning 呈现")
 	byAsset := map[string]int{}
-	for i, item := range meta.Items {
-		byAsset[item.AssetID] = i
-		// 素材文件本体与 MinIO 落库对象一致
+	variantCount := 0
+	for _, item := range meta.Items {
 		require.Contains(t, files, item.File, "清单中的文件应在包内")
+		if item.Kind != "variant" {
+			// 上游 caption 条目：谱系标注（票 #118）
+			require.Equal(t, "caption", item.Kind)
+			require.Equal(t, "captions/"+sourceID+"/a1.txt", item.File)
+			require.Equal(t, sourceID, item.ID)
+			require.Equal(t, "caption", item.Stage)
+			require.Equal(t, 1, item.Attempt)
+			continue
+		}
+		variantCount++
+		byAsset[item.ID] = variantCount
+		// 变体文件本体与 MinIO 落库对象一致（spec §4.2 目录结构）
+		require.Equal(t, fmt.Sprintf("variants/%s/a1/v%d.png", sourceID, item.VariantNo), item.File)
 		require.Equal(t, testPNG(t), files[item.File])
+		// 谱系标注：任意状态可导出且如实记录
+		require.Equal(t, "refine", item.Stage)
+		require.Equal(t, mdb.AssetPublished, item.Status)
+		require.Equal(t, sourceID, item.SourceID)
+		require.Equal(t, 1, item.Attempt)
+		require.Equal(t, mdb.ModeRegeneration, item.Mode)
 		// 署名与许可证（ADR-0001 署名义务）
 		require.Equal(t, "by", item.License)
 		require.Equal(t, "4.0", item.LicenseVersion)
 		require.NotEmpty(t, item.LicenseURL)
 		require.NotEmpty(t, item.Creator)
-		require.NotEmpty(t, item.CreatorURL)
 		require.NotEmpty(t, item.Attribution)
 		require.NotEmpty(t, item.SourceURL)
-		require.NotEmpty(t, item.Title)
 		// 生成参数（可追溯，ADR-0003）
 		require.Equal(t, "image-gen", item.Profile)
 		require.Equal(t, "wanx-v1", item.Model)
 		require.NotZero(t, item.Seed)
 		require.NotEmpty(t, item.Prompt)
 	}
+	require.Equal(t, len(assetIDs), variantCount)
 	for _, id := range assetIDs {
 		require.Contains(t, byAsset, id, "每个勾选素材都应在清单中")
 	}
@@ -227,14 +257,14 @@ func TestExportSizeIndependentOfSourceDims(t *testing.T) {
 	require.Equal(t, mdb.ExportReady, terminal["status"])
 }
 
-// TestExportValidation 覆盖：混入不存在素材 404、未上架素材 400、
-// 不存在的导出包状态/文件 404、未就绪的导出包文件不可下载。
+// TestExportValidation 覆盖：混入不存在素材 404、任意状态可导出（待审素材
+// 直接导出，票 #118 取消旧契约的「已上架」门槛）、不存在的导出包状态/文件 404、
+// 未就绪的导出包文件不可下载。
 func TestExportValidation(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
 	_, storageCfg := startMinIOStorage(t)
 	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
-	token := reviewQueueLogin(t, h)
 
 	_, assetIDs := refineOneSource(t, h, mgo, "rain")
 
@@ -242,17 +272,13 @@ func TestExportValidation(t *testing.T) {
 	code, _ := postExport(t, h, append(assetIDs, "no-such-asset"))
 	require.Equal(t, http.StatusNotFound, code)
 
-	// 混入未上架素材（仍待审）：400
-	code, _ = postExport(t, h, assetIDs)
-	require.Equal(t, http.StatusBadRequest, code, "待审素材不可导出")
-
-	// 发起一次合法导出但不等它完成：未就绪（pending/packing）不可下载
-	publishAssets(t, h, token, assetIDs)
+	// 待审素材可直接导出（票 #118：任意状态可导出，manifest 如实标注）
 	code, data := postExport(t, h, assetIDs)
-	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, http.StatusOK, code, "待审素材可导出")
 	exportID, _ := data["exportID"].(string)
 	require.NotEmpty(t, exportID)
 
+	// 未就绪（pending/packing）不可下载
 	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/exports/"+exportID+"/file", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

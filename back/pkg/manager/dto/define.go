@@ -454,10 +454,28 @@ type DownloadAssetRsp struct {
 	Attribution    string
 }
 
-// CreateExportReq 发起批量导出（spec §7.4，票 #36）：勾选的已上架素材。
-// 单包上限 500 条且 1 GiB（条数绑定层校验；体积由服务层对素材对象 Head 真实大小求和校验）。
+// ExportItem 导出选择项（票 #118，spec material-lineage §4.1）：谱系上的
+// 阶段产物。kind 覆盖 source/caption/variant/snapshot；caption 的 attempt
+// 指第几次尝试（缺省最新），variant/snapshot 的 attempt 随素材文档。
+type ExportItem struct {
+	Kind    string `json:"kind" binding:"required,oneof=source caption variant snapshot" example:"variant"`
+	ID      string `json:"id" binding:"required,max=128" example:"665f1a2b3c4d5e6f70819999"`
+	Attempt int32  `json:"attempt,omitempty" example:"2"`
+}
+
+// CreateExportReq 发起批量导出（票 #36 引入；票 #118 扩展为按谱系选择，spec
+// material-lineage §4.1）：items 勾选阶段产物，assetIDs 为旧契约（兼容，折算为
+// variant 项与 items 合并）。单包选择项上限 500 条且打包字节上限 1 GiB（条数
+// 绑定层逐字段校验 + 服务层合并总数校验；体积由服务层对对象 Head 真实大小求和）。
+// 任意状态可导出；未上架项由调用方显式选择。
 type CreateExportReq struct {
-	AssetIDs []string `json:"assetIDs" binding:"required,min=1,max=500" example:"665f1a2b3c4d5e6f70819999,665f1a2b3c4d5e6f70819998"`
+	Items []ExportItem `json:"items,omitempty" binding:"omitempty,max=500,dive"`
+	// 旧契约（票 #36）：等价于一组 variant 项，与 items 合并后归一
+	AssetIDs []string `json:"assetIDs,omitempty" binding:"omitempty,max=500,dive,max=128" example:"665f1a2b3c4d5e6f70819999,665f1a2b3c4d5e6f70819998"`
+	// IncludeUpstream 补全选中项的上游（源文件与对应尝试 caption），缺省 true
+	IncludeUpstream *bool `json:"includeUpstream,omitempty" example:"true"`
+	// IncludeLogs 随包附流程日志（JSONL 内容为 #119 范围），缺省 true
+	IncludeLogs *bool `json:"includeLogs,omitempty" example:"true"`
 }
 
 // CreateExportRsp 发起导出的返回：导出包 ID，状态经轮询端点查询。
