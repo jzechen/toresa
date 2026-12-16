@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -231,4 +232,194 @@ func TestExportItemsContractLineage(t *testing.T) {
 	require.Equal(t, []string{dogAssets[0]}, exp.AssetIDs)
 	require.True(t, exp.IncludeUpstream)
 	require.True(t, exp.IncludeLogs)
+}
+
+// TestExportItemsNoUpstream includeUpstream=false（spec §4.1）：只打包选中项
+// 本身，不补全源文件与 caption；开关如实落库。
+func TestExportItemsNoUpstream(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "dog")
+
+	code, data := postExportItems(t, h, map[string]interface{}{
+		"items":           []map[string]interface{}{{"kind": "variant", "id": assetIDs[0]}},
+		"includeUpstream": false,
+		"includeLogs":     false,
+	})
+	require.Equal(t, http.StatusOK, code, "data: %v", data)
+	exportID, _ := data["exportID"].(string)
+	require.NotEmpty(t, exportID)
+
+	terminal, _ := waitExportTerminal(t, h, exportID)
+	require.Equal(t, mdb.ExportReady, terminal["status"])
+
+	files := readExportZip(t, h, exportID)
+	require.Len(t, files, 2, "仅变体文件 + manifest.json，不补全上游")
+	require.Contains(t, files, "variants/"+sourceID+"/a1/v1.png")
+
+	m := manifestOf(t, files)
+	require.Equal(t, false, m["includeUpstream"])
+	items, _ := m["items"].([]interface{})
+	require.Len(t, items, 1, "manifest 只列实际打包的文件")
+
+	exp := getExportDoc(t, mgo, exportID)
+	require.False(t, exp.IncludeUpstream)
+	require.False(t, exp.IncludeLogs)
+}
+
+// TestExportCaptionLatestAttemptAndSuperseded caption 项缺省取最新尝试（spec
+// §4.1 attempt 可省略）；已被取代的旧尝试变体可显式导出，manifest 如实标注
+// 状态（任意状态可导出，票 #118）。
+func TestExportCaptionLatestAttemptAndSuperseded(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	sourceID, firstAssets := refineOneSource(t, h, mgo, "dog")
+
+	// 同参重发触发第二次改造（票 #115）：caption 换文案，旧待审变体被取代
+	const captionV2 = "A second-attempt watercolor of a golden retriever in the park."
+	fakeGen.setCaptionText(captionV2)
+	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
+		"sourceIDs":       []string{sourceID},
+		"captionProfile":  "vlm-caption",
+		"generateProfile": "image-gen",
+		"variantCount":    4,
+	})
+	taskID, _ := data["taskID"].(string)
+	waitRefinementTerminal(t, h, taskID)
+
+	variants := doJSON(t, h, http.MethodGet,
+		"/v1/collector/manager/material/sources/"+sourceID+"/variants", nil)
+	secondAssetID := ""
+	secondVariantNo := 0
+	for _, a := range variants["assets"].([]interface{}) {
+		asset := a.(map[string]interface{})
+		if int(asset["attempt"].(float64)) == 2 && secondAssetID == "" {
+			secondAssetID = asset["assetID"].(string)
+			secondVariantNo = int(asset["variantNo"].(float64))
+		}
+	}
+	require.NotEmpty(t, secondAssetID, "第二次尝试应产出变体")
+
+	code, data := postExportItems(t, h, map[string]interface{}{
+		"items": []map[string]interface{}{
+			{"kind": "caption", "id": sourceID}, // 未指明尝试：取最新
+			{"kind": "variant", "id": firstAssets[0]},
+			{"kind": "variant", "id": secondAssetID},
+		},
+	})
+	require.Equal(t, http.StatusOK, code, "data: %v", data)
+	exportID, _ := data["exportID"].(string)
+	require.NotEmpty(t, exportID)
+
+	terminal, _ := waitExportTerminal(t, h, exportID)
+	require.Equal(t, mdb.ExportReady, terminal["status"])
+
+	files := readExportZip(t, h, exportID)
+	// caption 项取最新尝试（attempt 2）；attempt 1 的 caption 经旧尝试变体的
+	// 上游补全一并随包（两次尝试的 caption 都可追溯）
+	require.Equal(t, captionV2, string(files["captions/"+sourceID+"/a2.txt"]))
+	require.Equal(t, fakeCaptionText, string(files["captions/"+sourceID+"/a1.txt"]))
+	require.Contains(t, files, "variants/"+sourceID+"/a1/v1.png", "旧尝试变体可导出")
+	require.Contains(t, files, fmt.Sprintf("variants/%s/a2/v%d.png", sourceID, secondVariantNo), "新尝试变体可导出")
+
+	m := manifestOf(t, files)
+	superseded := manifestItemByFile(t, m, "variants/"+sourceID+"/a1/v1.png")
+	require.Equal(t, mdb.AssetSuperseded, superseded["status"], "被取代状态如实标注")
+	second := manifestItemByFile(t, m, fmt.Sprintf("variants/%s/a2/v%d.png", sourceID, secondVariantNo))
+	require.Equal(t, float64(2), second["attempt"])
+	require.Equal(t, captionV2, second["prompt"], "attempt 2 变体的 prompt 为本次尝试 caption")
+	cs := manifestItemByFile(t, m, "captions/"+sourceID+"/a2.txt")
+	require.Equal(t, float64(2), cs["attempt"], "caption 项缺省解析为最新尝试")
+}
+
+// TestExportArchiveFailureWarning 图片源归档失败（源站 500，spec §4.1）：
+// 仅 warning 不阻断——其余项照常打包置 ready；manifest 无该源条目，
+// manifest.warnings 与 exports.warnings 均记录。
+func TestExportArchiveFailureWarning(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "dog")
+
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "gone", http.StatusInternalServerError)
+	}))
+	t.Cleanup(bad.Close)
+	repointSourceURL(t, mgo, sourceID, bad.URL+"/original.png")
+
+	code, data := postExportItems(t, h, map[string]interface{}{
+		"items": []map[string]interface{}{{"kind": "variant", "id": assetIDs[0]}},
+	})
+	require.Equal(t, http.StatusOK, code, "归档失败不阻断导出")
+	exportID, _ := data["exportID"].(string)
+	require.NotEmpty(t, exportID)
+
+	terminal, _ := waitExportTerminal(t, h, exportID)
+	require.Equal(t, mdb.ExportReady, terminal["status"])
+
+	files := readExportZip(t, h, exportID)
+	require.Len(t, files, 3, "变体 + 上游 caption + manifest，源文件缺席")
+	require.NotContains(t, files, "sources/"+sourceID+"/original.png")
+
+	m := manifestOf(t, files)
+	require.Equal(t, []interface{}{"source " + sourceID + ": external only (fetch failed)"}, m["warnings"])
+	for _, it := range m["items"].([]interface{}) {
+		require.NotEqual(t, "source", it.(map[string]interface{})["kind"], "归档失败的源不进 manifest 条目")
+	}
+
+	// exports 记录同步落 warnings
+	exp := getExportDoc(t, mgo, exportID)
+	require.Equal(t, []string{"source " + sourceID + ": external only (fetch failed)"}, exp.Warnings)
+}
+
+// TestExportItemsLimits 限额与参数校验（spec §4.1）：items 超 500 上限 400、
+// items+assetIDs 合并超限 400、空选择 400、非法 kind 400（log 类别为 #119
+// 范围）——超限明确报错，不静默截断。
+func TestExportItemsLimits(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, _ := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	item := func(id string) map[string]interface{} { return map[string]interface{}{"kind": "variant", "id": id} }
+
+	// 501 个 items：绑定层逐字段上限
+	ids := make([]string, 501)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("asset-%d", i)
+	}
+	items := make([]map[string]interface{}, len(ids))
+	for i, id := range ids {
+		items[i] = item(id)
+	}
+	code, _ := postExportItems(t, h, map[string]interface{}{"items": items})
+	require.Equal(t, http.StatusBadRequest, code, "501 个 items 应超上限 400")
+
+	// 合并超限：300 items + 201 assetIDs（各自都在绑定层上限内）
+	mixed := make([]map[string]interface{}, 300)
+	for i := range mixed {
+		mixed[i] = item(fmt.Sprintf("item-%d", i))
+	}
+	legacy := make([]string, 201)
+	for i := range legacy {
+		legacy[i] = fmt.Sprintf("legacy-%d", i)
+	}
+	code, _ = postExportItems(t, h, map[string]interface{}{"items": mixed, "assetIDs": legacy})
+	require.Equal(t, http.StatusBadRequest, code, "items+assetIDs 合并 501 应超上限 400")
+
+	// 空选择
+	code, _ = postExportItems(t, h, map[string]interface{}{})
+	require.Equal(t, http.StatusBadRequest, code)
+
+	// 非法 kind（log 为 #119 范围）
+	code, _ = postExportItems(t, h, map[string]interface{}{"items": []map[string]interface{}{{"kind": "log", "id": "x"}}})
+	require.Equal(t, http.StatusBadRequest, code)
 }

@@ -169,11 +169,13 @@ func (h *Handler) resolveExportPlan(ctx context.Context, items []mdb.ExportItem,
 		tasks:    map[string]mdb.RefineTask{},
 	}
 	seenSource := map[string]bool{}
+	var sourceOrder []string // 涉及的源素材 id（首现顺序，zip/manifest 顺序确定性）
 	seenAsset := map[string]bool{}
 	seenCaption := map[captionKey]bool{}
 	addSource := func(id string) {
 		if !seenSource[id] {
 			seenSource[id] = true
+			sourceOrder = append(sourceOrder, id)
 		}
 	}
 	addCaption := func(sourceID string, attempt int32) {
@@ -234,12 +236,13 @@ func (h *Handler) resolveExportPlan(ctx context.Context, items []mdb.ExportItem,
 		}
 	}
 
-	// 批量取源素材；缺失（数据不一致）与素材不存在同语义 404
+	// 批量取源素材；缺失（数据不一致）与素材不存在同语义 404。
+	// plan.sources 按选择项首现顺序（addSource 保序），zip 与 manifest 顺序确定
 	sources, err := h.loadSourcesByIDs(ctx, seenSource)
 	if err != nil {
 		return nil, err
 	}
-	for id := range seenSource {
+	for _, id := range sourceOrder {
 		sm, ok := sources[id]
 		if !ok {
 			return nil, errcode.NotFound

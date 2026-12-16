@@ -469,7 +469,7 @@ type ExportItem struct {
 // 绑定层逐字段校验 + 服务层合并总数校验；体积由服务层对对象 Head 真实大小求和）。
 // 任意状态可导出；未上架项由调用方显式选择。
 type CreateExportReq struct {
-	Items []ExportItem `json:"items,omitempty" binding:"omitempty,max=500,dive" swaggertype:"array,object"`
+	Items []ExportItem `json:"items,omitempty" binding:"omitempty,max=500,dive"`
 	// 旧契约（票 #36）：等价于一组 variant 项，与 items 合并后归一
 	AssetIDs []string `json:"assetIDs,omitempty" binding:"omitempty,max=500,dive,max=128" example:"665f1a2b3c4d5e6f70819999,665f1a2b3c4d5e6f70819998"`
 	// IncludeUpstream 补全选中项的上游（源文件与对应尝试 caption），缺省 true
