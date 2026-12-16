@@ -304,20 +304,20 @@ type ListVariantsRsp struct {
 // 指向文件与 3D 快照端点，供全模态预览直引。attempt 为所属改造尝试
 // （票 #115，存量数据为 1），status 含已被取代（superseded）。
 type AssetRsp struct {
-	AssetID      string    `json:"assetID" example:"665f1a2b3c4d5e6f70819999"`
-	SourceID     string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
-	TaskID       string    `json:"taskID" example:"665f1a2b3c4d5e6f70819444"`
-	VariantNo    int32     `json:"variantNo" example:"1"`
-	Attempt      int32     `json:"attempt" example:"1"`
-	MediaType    string    `json:"mediaType,omitempty" example:"image" enums:"image,audio,video,model"`
-	Status       string    `json:"status" example:"generated" enums:"generated,pending_review,published,rejected,superseded"`
-	StorageKey   string    `json:"storageKey" example:"assets/665f/variant-1.png"`
-	Profile      string    `json:"profile" example:"gen-default"`
-	Model        string    `json:"model" example:"flux-schnell"`
-	Prompt       string    `json:"prompt" example:"watercolor painting of a sunset over the bay"`
-	Seed         int64     `json:"seed" example:"42"`
-	Score        float64   `json:"score" example:"8.1"`
-	RejectReason string    `json:"rejectReason,omitempty"`
+	AssetID      string  `json:"assetID" example:"665f1a2b3c4d5e6f70819999"`
+	SourceID     string  `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
+	TaskID       string  `json:"taskID" example:"665f1a2b3c4d5e6f70819444"`
+	VariantNo    int32   `json:"variantNo" example:"1"`
+	Attempt      int32   `json:"attempt" example:"1"`
+	MediaType    string  `json:"mediaType,omitempty" example:"image" enums:"image,audio,video,model"`
+	Status       string  `json:"status" example:"generated" enums:"generated,pending_review,published,rejected,superseded"`
+	StorageKey   string  `json:"storageKey" example:"assets/665f/variant-1.png"`
+	Profile      string  `json:"profile" example:"gen-default"`
+	Model        string  `json:"model" example:"flux-schnell"`
+	Prompt       string  `json:"prompt" example:"watercolor painting of a sunset over the bay"`
+	Seed         int64   `json:"seed" example:"42"`
+	Score        float64 `json:"score" example:"8.1"`
+	RejectReason string  `json:"rejectReason,omitempty"`
 	// 终审审计三件套（票 #120，spec material-lineage §6）：谱系详情/变体列表
 	// 透出；待审与存量无审计素材缺省
 	ReviewedBy  string    `json:"reviewedBy,omitempty" example:"admin"`

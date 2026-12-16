@@ -138,3 +138,48 @@ func TestTraceExposesAuditInfo(t *testing.T) {
 	}
 	require.Equal(t, 1, audited, "已审变体应带审计字段")
 }
+
+// TestExportManifestAuditFields 导出 manifest 带终审审计字段（票 #120，spec §4.3，
+// 验收「manifest 含审计字段」）：已审变体条目带 reviewedBy/reviewedAt/reviewNote
+// （reviewedAt 为 RFC3339）；无审计的变体（未审/存量）条目缺省，不报错。
+func TestExportManifestAuditFields(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+	token := reviewQueueLogin(t, h)
+
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "dock")
+	// 变体 1：带理由上架；变体 2：保持待审（无审计，存量形态）
+	require.Equal(t, http.StatusOK,
+		postDecisionWithNote(t, h, token, assetIDs[0], "publish", "构图完整", "json"))
+
+	code, data := postExportItems(t, h, map[string]interface{}{
+		"items": []map[string]interface{}{
+			{"kind": "variant", "id": assetIDs[0]},
+			{"kind": "variant", "id": assetIDs[1]},
+		},
+	})
+	require.Equal(t, http.StatusOK, code, "data: %v", data)
+	exportID, _ := data["exportID"].(string)
+	require.NotEmpty(t, exportID)
+	terminal, _ := waitExportTerminal(t, h, exportID)
+	require.Equal(t, mdb.ExportReady, terminal["status"])
+
+	files := readExportZip(t, h, exportID)
+	m := manifestOf(t, files)
+
+	// 已审变体：审计三件套齐
+	audited := manifestItemByFile(t, m, "variants/"+sourceID+"/a1/v1.png")
+	require.Equal(t, "admin", audited["reviewedBy"])
+	require.Equal(t, "构图完整", audited["reviewNote"])
+	reviewedAt, err := time.Parse(time.RFC3339, audited["reviewedAt"].(string))
+	require.NoError(t, err)
+	require.WithinDuration(t, time.Now(), reviewedAt, time.Minute)
+
+	// 未审变体：审计字段缺省（无审计的存量素材同形态，不报错）
+	pending := manifestItemByFile(t, m, "variants/"+sourceID+"/a1/v2.png")
+	require.NotContains(t, pending, "reviewedBy")
+	require.NotContains(t, pending, "reviewedAt")
+	require.NotContains(t, pending, "reviewNote")
+}

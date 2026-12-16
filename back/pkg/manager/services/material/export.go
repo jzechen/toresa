@@ -33,7 +33,7 @@ import (
 // 标注；图片源未归档时导出期触发按需归档，失败仅 warning 不阻断。创建后异步
 // 打包（素材文件在 MinIO，同步打包会撞请求超时），状态经 GetExport 轮询，
 // zip 经 GetExportFile 下载。logs 节与 includeDownstream 为 #119 范围，
-// 终审审计字段（reviewedBy/at/note）由 #120 填充。
+// 终审审计字段（reviewedBy/at/note）随 #120 落库透出。
 
 // exportCountLimit 单包选择项上限（spec §4.1），与 CreateExportReq 绑定校验一致
 // （绑定层逐字段校验，服务层校验 items+assetIDs 合并总数）。
@@ -676,7 +676,7 @@ type exportManifestLog struct {
 
 // exportManifestItem 导出清单条目（spec §4.3）：包内文件 + 该产物的谱系位置、
 // 状态（如实标注，任意状态可导出）、署名与许可证（ADR-0001）、生成参数
-// （ADR-0003）与归档状态。终审审计字段（reviewedBy/at/note）由 #120 填充。
+// （ADR-0003）、终审审计（reviewedBy/at/note，#120）与归档状态。
 type exportManifestItem struct {
 	File           string    `json:"file"` // 包内文件路径
 	Kind           string    `json:"kind"` // source | caption | variant | snapshot
@@ -693,9 +693,9 @@ type exportManifestItem struct {
 	Seed           int64     `json:"seed,omitempty"`
 	Score          float64   `json:"score,omitempty"`
 	RejectReason   string    `json:"rejectReason,omitempty"`
-	ReviewedBy     string    `json:"reviewedBy,omitempty"` // #120 填充
-	ReviewedAt     string    `json:"reviewedAt,omitempty"` // #120 填充
-	ReviewNote     string    `json:"reviewNote,omitempty"` // #120 填充
+	ReviewedBy     string    `json:"reviewedBy,omitempty"` // 终审审计（#120，无审计缺省）
+	ReviewedAt     string    `json:"reviewedAt,omitempty"` // RFC3339，终审审计（#120）
+	ReviewNote     string    `json:"reviewNote,omitempty"` // 可空裁决理由（#120）
 	License        string    `json:"license"`
 	LicenseVersion string    `json:"licenseVersion"`
 	LicenseURL     string    `json:"licenseURL"`
@@ -779,7 +779,8 @@ func manifestSnapshotItem(a *mdb.Asset, plan *exportPlan, sm *mdb.SourceMaterial
 	return variantManifestFields(a, plan, sm, mdb.ExportKindSnapshot, file)
 }
 
-// variantManifestFields variant/snapshot 条目公共字段（谱系、生成参数、署名）。
+// variantManifestFields variant/snapshot 条目公共字段（谱系、生成参数、署名、
+// 终审审计——票 #120，spec §4.3：无审计的存量素材审计字段为空值缺省）。
 func variantManifestFields(a *mdb.Asset, plan *exportPlan, sm *mdb.SourceMaterial, kind, file string) exportManifestItem {
 	attempt := normExportAttempt(a.Attempt)
 	mode := ""
@@ -787,6 +788,10 @@ func variantManifestFields(a *mdb.Asset, plan *exportPlan, sm *mdb.SourceMateria
 		mode = att.Mode
 	} else if task, ok := plan.tasks[a.TaskID]; ok {
 		mode = task.Mode
+	}
+	reviewedAt := ""
+	if !a.ReviewedAt.IsZero() {
+		reviewedAt = a.ReviewedAt.Format(time.RFC3339)
 	}
 	return exportManifestItem{
 		File:           file,
@@ -804,6 +809,9 @@ func variantManifestFields(a *mdb.Asset, plan *exportPlan, sm *mdb.SourceMateria
 		Seed:           a.Seed,
 		Score:          a.Score,
 		RejectReason:   a.RejectReason,
+		ReviewedBy:     a.ReviewedBy,
+		ReviewedAt:     reviewedAt,
+		ReviewNote:     a.ReviewNote,
 		License:        sm.License,
 		LicenseVersion: sm.LicenseVersion,
 		LicenseURL:     sm.LicenseURL,
