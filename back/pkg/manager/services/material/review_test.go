@@ -11,8 +11,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -215,6 +217,59 @@ func TestAssetFileEndpoint(t *testing.T) {
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusNotFound, rec.Code, "missing object should be 404, body: %s", rec.Body.String())
+}
+
+// TestAssetFileRange 素材文件端点按 Range 读取对象：合法范围返回 206 +
+// Content-Range 与精确字节切片；非法/越界范围回退整文件 200（不 500）；
+// 无 Range 行为不变。
+func TestAssetFileRange(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	_, assetIDs := refineOneSource(t, h, mgo, "reef")
+	data := testPNG(t)
+	total := len(data)
+
+	getFile := func(rangeHeader string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/assets/"+assetIDs[0]+"/file", nil)
+		if rangeHeader != "" {
+			req.Header.Set("Range", rangeHeader)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 无 Range：整文件 200，既有行为不变
+	rec := getFile("")
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, data, rec.Body.Bytes())
+	require.Equal(t, "bytes", rec.Header().Get("Accept-Ranges"))
+	require.Empty(t, rec.Header().Get("Content-Range"))
+
+	// 合法 Range：206 + Content-Range + 精确切片
+	rec = getFile("bytes=0-9")
+	require.Equal(t, http.StatusPartialContent, rec.Code, "body: %s", rec.Body.String())
+	require.Equal(t, data[:10], rec.Body.Bytes())
+	require.Equal(t, "bytes 0-9/"+strconv.Itoa(total), rec.Header().Get("Content-Range"))
+	require.Contains(t, rec.Header().Get("Content-Type"), "image/png")
+
+	// 后缀 Range：末尾 8 字节
+	rec = getFile("bytes=-8")
+	require.Equal(t, http.StatusPartialContent, rec.Code)
+	require.Equal(t, data[total-8:], rec.Body.Bytes())
+	require.Equal(t, fmt.Sprintf("bytes %d-%d/%d", total-8, total-1, total), rec.Header().Get("Content-Range"))
+
+	// 非法语法与越界起点：回退整文件 200，不 500
+	for _, header := range []string{"bytes=abc", "bytes=0-1,4-5", fmt.Sprintf("bytes=%d-", total)} {
+		rec = getFile(header)
+		require.Equal(t, http.StatusOK, rec.Code, header)
+		require.Equal(t, data, rec.Body.Bytes(), header)
+		require.Empty(t, rec.Header().Get("Content-Range"), header)
+	}
 }
 
 func browseAssetIDs(browse map[string]interface{}) []string {

@@ -873,7 +873,7 @@ const docTemplate = `{
         },
         "/v1/collector/manager/material/assets/{assetID}/file": {
             "get": {
-                "description": "返回素材文件本体（审核页图片预览），Content-Type 与素材媒体类型一致。",
+                "description": "返回素材文件本体（审核页图片预览），Content-Type 与素材媒体类型一致。支持单段 HTTP Range（bytes=start-end / start- / -suffix）：命中返回 206 与 Content-Range，非法或不可满足的范围回退整文件 200。",
                 "produces": [
                     "application/octet-stream"
                 ],
@@ -888,11 +888,23 @@ const docTemplate = `{
                         "name": "assetID",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "单段字节范围，如 bytes=0-1023",
+                        "name": "Range",
+                        "in": "header"
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "文件本体（Content-Type 按素材类型）",
+                        "description": "整文件（Content-Type 按素材类型）",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "206": {
+                        "description": "Range 片段（Content-Range 指明范围）",
                         "schema": {
                             "type": "string"
                         }

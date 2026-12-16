@@ -83,6 +83,38 @@ func (c *Client) Get(ctx context.Context, key string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// GetRange 按偏移/长度读取对象切片（服务端 Range 预览的数据源）：带
+// SetRange 的 GetObject 只从对象存储取请求的字节段，不读整个大对象。
+// offset/length 越界或对象实际长度不足时返回错误，避免把截断数据当作
+// 完整的 206 片段返回。length 为 0 时返回空切片。
+func (c *Client) GetRange(ctx context.Context, key string, offset, length int64) ([]byte, error) {
+	if offset < 0 || length < 0 {
+		return nil, fmt.Errorf("invalid range offset=%d length=%d for object %s", offset, length, key)
+	}
+	if length == 0 {
+		return []byte{}, nil
+	}
+	opts := minio.GetObjectOptions{}
+	if err := opts.SetRange(offset, offset+length-1); err != nil {
+		return nil, fmt.Errorf("set range %d-%d for object %s failed with %w", offset, offset+length-1, key, err)
+	}
+	obj, err := c.mc.GetObject(ctx, c.bucket, key, opts)
+	if err != nil {
+		return nil, fmt.Errorf("get object %s range %d-%d failed with %w", key, offset, offset+length-1, err)
+	}
+	defer obj.Close()
+
+	buf := bytes.NewBuffer(make([]byte, 0, length))
+	n, err := buf.ReadFrom(obj)
+	if err != nil {
+		return nil, fmt.Errorf("read object %s range %d-%d failed with %w", key, offset, offset+length-1, err)
+	}
+	if n != length {
+		return nil, fmt.Errorf("read object %s range %d-%d short read: got %d bytes, want %d", key, offset, offset+length-1, n, length)
+	}
+	return buf.Bytes(), nil
+}
+
 // Stat 返回对象大小（字节）；导出打包的体积上限校验用（真实对象大小，
 // 不按源素材尺寸估算）。
 func (c *Client) Stat(ctx context.Context, key string) (int64, error) {

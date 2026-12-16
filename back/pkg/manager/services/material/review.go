@@ -288,13 +288,13 @@ func (h *Handler) GetAssetFile(ctx context.Context, req *dto.GetAssetFileReq) (*
 	if asset.Status != mdb.AssetPendingReview && asset.Status != mdb.AssetPublished {
 		return nil, errcode.NotFound
 	}
-	return h.readAssetFile(ctx, asset)
+	return h.readAssetFile(ctx, asset, req.Range)
 }
 
 // DownloadAsset 下载已上架素材：返回文件本体与源素材的许可证/署名元数据
 // （由 HTTP 层写入响应头，履行署名义务，ADR-0001）。
 // 待审素材尚未上架，淘汰素材保留记录但不对外可见，均不可下载。
-func (h *Handler) DownloadAsset(ctx context.Context, req *dto.GetAssetFileReq) (*dto.DownloadAssetRsp, error) {
+func (h *Handler) DownloadAsset(ctx context.Context, req *dto.AssetURIReq) (*dto.DownloadAssetRsp, error) {
 	asset, err := h.getAsset(ctx, req.AssetID)
 	if err != nil {
 		return nil, err
@@ -303,7 +303,7 @@ func (h *Handler) DownloadAsset(ctx context.Context, req *dto.GetAssetFileReq) (
 		return nil, errcode.NotFound
 	}
 
-	file, err := h.readAssetFile(ctx, asset)
+	file, err := h.readAssetFile(ctx, asset, "")
 	if err != nil {
 		return nil, err
 	}
@@ -343,10 +343,38 @@ func (h *Handler) getAsset(ctx context.Context, assetID string) (*mdb.Asset, err
 	return &asset, nil
 }
 
-// readAssetFile 从对象存储读素材文件。
-func (h *Handler) readAssetFile(ctx context.Context, asset *mdb.Asset) (*dto.AssetFileRsp, error) {
+// readAssetFile 从对象存储读素材文件；rangeHeader 非空时解析单段 Range，
+// 命中合法范围则先 Stat 取总长、再按偏移/长度 GetRange（不读整个大对象），
+// 非法或不可满足的范围回退整文件 200。
+func (h *Handler) readAssetFile(ctx context.Context, asset *mdb.Asset, rangeHeader string) (*dto.AssetFileRsp, error) {
 	if h.store == nil {
 		return nil, errcode.ServerErr
+	}
+	contentType := fileContentType(asset.StorageKey)
+	if rangeHeader != "" {
+		size, err := h.store.Stat(ctx, asset.StorageKey)
+		if err != nil {
+			if storage.IsNoSuchKey(err) {
+				return nil, errcode.NotFound // 对象缺失按 404 处理，而非服务器错误
+			}
+			return nil, fmt.Errorf("stat object %s failed with %w", asset.StorageKey, err)
+		}
+		if br, ok := storage.ParseRange(rangeHeader, size); ok {
+			data, err := h.store.GetRange(ctx, asset.StorageKey, br.Start, br.Length)
+			if err != nil {
+				if storage.IsNoSuchKey(err) {
+					return nil, errcode.NotFound
+				}
+				return nil, fmt.Errorf("get object %s range %d-%d failed with %w", asset.StorageKey, br.Start, br.End(), err)
+			}
+			return &dto.AssetFileRsp{
+				Data:        data,
+				ContentType: contentType,
+				TotalSize:   size,
+				Start:       br.Start,
+				Partial:     true,
+			}, nil
+		}
 	}
 	data, err := h.store.Get(ctx, asset.StorageKey)
 	if err != nil {
@@ -355,7 +383,7 @@ func (h *Handler) readAssetFile(ctx context.Context, asset *mdb.Asset) (*dto.Ass
 		}
 		return nil, fmt.Errorf("get object %s failed with %w", asset.StorageKey, err)
 	}
-	return &dto.AssetFileRsp{Data: data, ContentType: fileContentType(asset.StorageKey)}, nil
+	return &dto.AssetFileRsp{Data: data, ContentType: contentType, TotalSize: int64(len(data))}, nil
 }
 
 // fileContentType 按对象 key 扩展名给出 Content-Type。音频扩展名（#81）：
