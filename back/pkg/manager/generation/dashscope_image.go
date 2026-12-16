@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jzechen/toresa/pkg/common/limitread"
 	"k8s.io/klog/v2"
 )
 
@@ -237,15 +238,8 @@ func (a *DashscopeImageAdapter) download(ctx context.Context, url string) ([]byt
 	return readLimited(rsp.Body)
 }
 
-// readLimited 读取响应体并限制大小上限：读 limit+1 字节探测超限，
-// 超限报错而不返回截断数据。
+// readLimited 读取响应体并限制大小上限（maxProviderBodySize，评审规则 7）：
+// 限界读取的公共实现在 pkg/common/limitread（#104 收敛），此处仅固定上限。
 func readLimited(r io.Reader) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r, maxProviderBodySize+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxProviderBodySize {
-		return nil, fmt.Errorf("provider response body exceeds %d bytes limit", maxProviderBodySize)
-	}
-	return data, nil
+	return limitread.Read(r, maxProviderBodySize)
 }

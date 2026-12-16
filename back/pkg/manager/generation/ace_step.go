@@ -13,13 +13,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/jzechen/toresa/pkg/common/limitread"
 	"k8s.io/klog/v2"
 )
 
@@ -317,7 +317,7 @@ func (a *ACEStepAdapter) download(ctx context.Context, ref string) ([]byte, erro
 	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
 		return nil, fmt.Errorf("download returned %d", rsp.StatusCode)
 	}
-	data, err := readLimitedSize(rsp.Body, aceStepMaxAudioSize)
+	data, err := limitread.Read(rsp.Body, aceStepMaxAudioSize)
 	if err != nil {
 		return nil, err
 	}
@@ -396,19 +396,6 @@ func (a *ACEStepAdapter) post(ctx context.Context, path string, body interface{}
 	}
 	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
 		return nil, fmt.Errorf("ace-step returned %d: %s", rsp.StatusCode, truncate(string(data), 512))
-	}
-	return data, nil
-}
-
-// readLimitedSize readLimited 的带上限版本：读 limit+1 字节探测超限，
-// 超限报错而不返回截断数据（评审规则 7）。
-func readLimitedSize(r io.Reader, limit int64) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("response body exceeds %d bytes limit", limit)
 	}
 	return data, nil
 }

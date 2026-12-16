@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"path"
 	"strings"
-	"time"
 )
 
 // ComfyUI 图生 3D 下载限界（#75）：glb 模型产物可能远大于通用响应体上限
@@ -151,11 +150,14 @@ func scanComfyFiles(outputs comfyHistoryOutputs) []comfyOutputFile {
 // 无模型产物立即报错而非空等到超时——否则每个变体白占本地 GPU 域槽整个
 // 等待上限（与 waitOutput 的无产物报错同语义）。
 func (a *ComfyUIAdapter) waitModelOutput(ctx context.Context, promptID string) (model *comfyOutputFile, snapshot *comfyOutputFile, err error) {
-	deadline := time.Now().Add(a.waitTimeout)
-	for {
+	type modelOutput struct {
+		model    *comfyOutputFile
+		snapshot *comfyOutputFile
+	}
+	out, err := pollComfyOutput(ctx, a, promptID, func() (modelOutput, bool, error) {
 		raw, err := a.get(ctx, comfyHistoryPath+url.PathEscape(promptID))
 		if err != nil {
-			return nil, nil, fmt.Errorf("poll comfyui history failed with %w", err)
+			return modelOutput{}, false, fmt.Errorf("poll comfyui history failed with %w", err)
 		}
 		var history map[string]struct {
 			Status *struct {
@@ -166,39 +168,36 @@ func (a *ComfyUIAdapter) waitModelOutput(ctx context.Context, promptID string) (
 			Outputs comfyHistoryOutputs `json:"outputs"`
 		}
 		if err := json.Unmarshal(raw, &history); err != nil {
-			return nil, nil, fmt.Errorf("decode comfyui history failed with %w", err)
+			return modelOutput{}, false, fmt.Errorf("decode comfyui history failed with %w", err)
 		}
+		var found modelOutput
 		entry, ok := history[promptID]
 		if ok {
 			if entry.Status != nil && entry.Status.StatusStr == "error" {
-				return nil, nil, fmt.Errorf("comfyui workflow execution failed (profile %q): %s",
+				return modelOutput{}, false, fmt.Errorf("comfyui workflow execution failed (profile %q): %s",
 					a.profile.Name, truncate(string(mustJSON(entry.Status.Messages)), 512))
 			}
 			for _, f := range scanComfyFiles(entry.Outputs) {
 				ext := strings.ToLower(path.Ext(f.Filename))
-				if model == nil && modelExts[ext] {
-					model = &f
-				} else if snapshot == nil && imageExts[ext] {
-					snapshot = &f
+				if found.model == nil && modelExts[ext] {
+					file := f
+					found.model = &file
+				} else if found.snapshot == nil && imageExts[ext] {
+					file := f
+					found.snapshot = &file
 				}
 			}
-			if model != nil {
-				return model, snapshot, nil
+			if found.model != nil {
+				return found, true, nil
 			}
 			// 已完成却没有模型产物：模板缺 SaveGLB 类输出节点（或产物键名
 			// 形态超出通用扫描），立即报错
 			if entry.Status != nil && entry.Status.Completed {
-				return nil, nil, fmt.Errorf("comfyui workflow %s completed but produced no model output (profile %q: template has no SaveGLB-style output node?)",
+				return modelOutput{}, false, fmt.Errorf("comfyui workflow %s completed but produced no model output (profile %q: template has no SaveGLB-style output node?)",
 					promptID, a.profile.Name)
 			}
 		}
-		if time.Now().After(deadline) {
-			return nil, nil, fmt.Errorf("comfyui workflow %s did not finish within %s", promptID, a.waitTimeout)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, nil, fmt.Errorf("poll comfyui history canceled with %w", ctx.Err())
-		case <-time.After(a.pollInterval):
-		}
-	}
+		return found, false, nil
+	})
+	return out.model, out.snapshot, err
 }
