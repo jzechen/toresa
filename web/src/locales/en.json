@@ -185,11 +185,16 @@
     "creatorLink": "Creator profile",
     "sourceLanding": "Source landing page",
     "licenseText": "License text",
-    "publishedAt": "Published at"
+    "publishedAt": "Published at",
+    "viewLineage": "View lineage"
+  },
+  "preview": {
+    "snapshotFallback": "3D failed to load — showing snapshot",
+    "unavailable": "Preview unavailable"
   },
   "trace": {
     "back": "← Back to library",
-    "title": "Material Lifecycle",
+    "title": "Material Details / Lineage",
     "notFound": "Source material not found.",
     "intro": "Open a source material from the library to view its full collect → refine → publish lifecycle.",
     "detailFallback": "The lifecycle aggregation is temporarily unavailable. Showing the single source-material detail below.",
@@ -199,6 +204,7 @@
     "collectedAt": "Collected at {{time}}",
     "licenseStatement": "License deed",
     "captionPending": "Not generated yet",
+    "captionProfiles": "Caption profiles",
     "refineError": "Refinement failed: {{msg}}",
     "collectTask": "Collect Task",
     "collectMissing": "Collect task record is missing.",
@@ -213,11 +219,37 @@
     "noVariants": "No variants yet.",
     "batch": "Batch {{id}}",
     "variantAlt": "Variant {{no}}",
-    "hiddenTitle": "Rejected variants do not expose files",
-    "hidden": "Hidden",
+    "variantNo": "Variant #{{no}}",
+    "previewHint": "Click to preview",
+    "audioThumb": "Audio variant",
+    "modelThumb": "3D variant",
+    "modelSourcePending": "3D sources ship as a bundle; interactive preview arrives in a later release.",
+    "logPending": "Process log arrives in a later release.",
     "score": "Aesthetic score {{score}}",
     "rejectReason": "Reject reason: {{reason}}",
-    "taskTime": "Task {{id}} · {{time}}"
+    "taskTime": "Task {{id}} · {{time}}",
+    "tab": {
+      "overview": "Overview",
+      "source": "Source",
+      "caption": "Caption",
+      "variants": "Variants",
+      "log": "Process log"
+    },
+    "stage": {
+      "collect": "Collect",
+      "caption": "Caption",
+      "refine": "Refine",
+      "screen": "Screening",
+      "review": "Final review",
+      "published": "Published"
+    },
+    "stageState": {
+      "done": "Done",
+      "running": "In progress",
+      "failed": "Failed",
+      "pending": "Not started",
+      "missing": "Missing"
+    }
   },
   "review": {
     "title": "Review Queue",

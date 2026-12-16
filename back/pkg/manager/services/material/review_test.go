@@ -172,8 +172,8 @@ func TestReviewPageRemoved(t *testing.T) {
 }
 
 // TestAssetFileEndpoint 文件端点返回落库对象本体（匿名可访问，网格/详情 <img> 直引，
-// 不随裁决端点一起挂 JWT）；不存在素材 404；淘汰素材不可访问（仅待审与已上架可见）；
-// MinIO 对象缺失返回 404 而非 500。
+// 不随裁决端点一起挂 JWT）；不存在素材 404；淘汰素材可预览（票 #113：谱系页
+// 需要展示已淘汰变体，仅下载端点维持上架门槛）；MinIO 对象缺失返回 404 而非 500。
 func TestAssetFileEndpoint(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakeGen := newFakeGeneration(t)
@@ -195,12 +195,15 @@ func TestAssetFileEndpoint(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusNotFound, rec.Code)
 
-	// 淘汰素材不再通过文件端点暴露（保留记录但不对外可见）
+	// 淘汰素材可预览（票 #113）：文件端点放开，谱系页展示已淘汰变体；
+	// 下载端点维持上架门槛（见 TestDownloadPublishedAssetWithAttribution）
 	require.Equal(t, http.StatusOK, postDecision(t, h, token, assetIDs[0], "reject", "json"))
 	req = httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/assets/"+assetIDs[0]+"/file", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusNotFound, rec.Code)
+	require.Equal(t, http.StatusOK, rec.Code, "rejected variant should stay previewable, body: %s", rec.Body.String())
+	require.Equal(t, testPNG(t), rec.Body.Bytes())
+	require.Contains(t, rec.Header().Get("Content-Type"), "image/png")
 
 	// MinIO 对象缺失：404 而非 500
 	variants := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/sources/"+sourceID+"/variants", nil)
@@ -270,6 +273,51 @@ func TestAssetFileRange(t *testing.T) {
 		require.Equal(t, data, rec.Body.Bytes(), header)
 		require.Empty(t, rec.Header().Get("Content-Range"), header)
 	}
+}
+
+// TestAssetSnapshotEndpoint 3D 变体快照端点（票 #113）：snapshot_key 指向的
+// 对象按 image/png 返回（model-viewer 加载失败时的回退图）；未产快照、素材
+// 不存在、快照对象缺失均 404，不 500。
+func TestAssetSnapshotEndpoint(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	store, storageCfg := startMinIOStorage(t)
+	h, mgo := newAdminRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	sourceID, assetIDs := refineOneSource(t, h, mgo, "cliff")
+
+	// 给第 1 个变体落 snapshot_key + 快照对象（模拟 3D 工作流产出的预览帧）
+	assetColl, err := mgo.GetCollection("toresa_test", mdb.AssetCollection)
+	require.NoError(t, err)
+	snapshotKey := "assets/" + sourceID + "/v1.snapshot.png"
+	require.NoError(t, store.Put(context.Background(), snapshotKey, testPNG(t), "image/png"))
+	_, err = assetColl.UpdateOne(context.Background(),
+		bson.D{{Key: "_id", Value: assetIDs[0]}},
+		bson.D{{Key: "$set", Value: bson.D{{Key: "snapshot_key", Value: snapshotKey}}}})
+	require.NoError(t, err)
+
+	// 有快照：200 + image/png + 对象字节
+	getSnapshot := func(assetID string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/assets/"+assetID+"/snapshot", nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := getSnapshot(assetIDs[0])
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	require.Equal(t, testPNG(t), rec.Body.Bytes())
+	require.Contains(t, rec.Header().Get("Content-Type"), "image/png")
+
+	// 未产快照的变体：404（snapshot_key 为空）
+	require.Equal(t, http.StatusNotFound, getSnapshot(assetIDs[1]).Code)
+
+	// 不存在的素材：404
+	require.Equal(t, http.StatusNotFound, getSnapshot("no-such-asset").Code)
+
+	// 快照对象缺失（存储侧被清）：404 而非 500
+	require.NoError(t, store.Delete(context.Background(), snapshotKey))
+	require.Equal(t, http.StatusNotFound, getSnapshot(assetIDs[0]).Code)
 }
 
 func browseAssetIDs(browse map[string]interface{}) []string {

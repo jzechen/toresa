@@ -185,11 +185,16 @@
     "creatorLink": "作者主页",
     "sourceLanding": "源站落地页",
     "licenseText": "许可证文本",
-    "publishedAt": "上架时间"
+    "publishedAt": "上架时间",
+    "viewLineage": "查看谱系"
+  },
+  "preview": {
+    "snapshotFallback": "3D 加载失败，已回退快照",
+    "unavailable": "预览不可用"
   },
   "trace": {
     "back": "← 返回素材库",
-    "title": "素材全过程",
+    "title": "素材详情 / 谱系",
     "notFound": "未找到该源素材。",
     "intro": "从素材库点开源素材，查看它的采集 → 改造 → 上架全过程。",
     "detailFallback": "全过程聚合暂不可用，以下为源素材详情（单条）。",
@@ -199,6 +204,7 @@
     "collectedAt": "采集于 {{time}}",
     "licenseStatement": "许可声明",
     "captionPending": "尚未生成",
+    "captionProfiles": "特征描述配置",
     "refineError": "改造失败：{{msg}}",
     "collectTask": "采集任务",
     "collectMissing": "采集任务记录缺失。",
@@ -213,11 +219,37 @@
     "noVariants": "尚无变体。",
     "batch": "批次 {{id}}",
     "variantAlt": "变体 {{no}}",
-    "hiddenTitle": "已淘汰变体不提供文件访问",
-    "hidden": "不可见",
+    "variantNo": "变体 #{{no}}",
+    "previewHint": "点击预览",
+    "audioThumb": "音频变体",
+    "modelThumb": "3D 变体",
+    "modelSourcePending": "3D 源素材为打包文件，交互式预览将在后续版本提供。",
+    "logPending": "流程日志即将提供。",
     "score": "美学分 {{score}}",
     "rejectReason": "淘汰原因：{{reason}}",
-    "taskTime": "任务 {{id}} · {{time}}"
+    "taskTime": "任务 {{id}} · {{time}}",
+    "tab": {
+      "overview": "概览",
+      "source": "源素材",
+      "caption": "特征描述",
+      "variants": "改造产物",
+      "log": "流程日志"
+    },
+    "stage": {
+      "collect": "采集",
+      "caption": "特征描述",
+      "refine": "改造",
+      "screen": "初筛",
+      "review": "终审",
+      "published": "上架"
+    },
+    "stageState": {
+      "done": "已完成",
+      "running": "进行中",
+      "failed": "失败",
+      "pending": "未开始",
+      "missing": "缺失"
+    }
   },
   "review": {
     "title": "终审队列",
