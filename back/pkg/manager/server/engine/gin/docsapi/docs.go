@@ -1146,7 +1146,7 @@ const docTemplate = `{
         },
         "/v1/collector/manager/material/events": {
             "get": {
-                "description": "按谱系锚点（sourceID/taskID/assetID，至少一个）查询素材流程事件，多锚点之间为 OR（同一素材的谱系事件分散在三个维度，详情页按谱系聚合一次取全）；stage 可选过滤，after 为 RFC3339 增量游标（返回 at \u003e after 的事件，供任务进行中 3s 轮询增量），按 at 升序，limit ≤200。detail 为写入侧脱敏后的小对象（不含密钥/请求头/原始堆栈），业务端与管理端同形。",
+                "description": "按谱系锚点（sourceID/taskID/assetID，至少一个）查询素材流程事件，多锚点之间为 OR（同一素材的谱系事件分散在三个维度，详情页按谱系聚合一次取全）；taskID 可重复传（采集任务与历次改造任务一并纳入，任务级事件只落 task_id）；stage 可选过滤，after 为 RFC3339 增量游标（返回 at \u003e after 的事件，供任务进行中 3s 轮询增量），按 at 升序，limit ≤200。detail 为写入侧脱敏后的小对象（不含密钥/请求头/原始堆栈），业务端与管理端同形。",
                 "produces": [
                     "application/json"
                 ],
@@ -1162,8 +1162,12 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
-                        "type": "string",
-                        "description": "按采集/改造任务 ID 过滤",
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        },
+                        "collectionFormat": "multi",
+                        "description": "按任务 ID 过滤（可重复传，多值之间 OR）",
                         "name": "taskID",
                         "in": "query"
                     },
@@ -1177,6 +1181,17 @@ const docTemplate = `{
                         "type": "string",
                         "description": "按阶段过滤：collect/archive/caption/refine/screen/review/export",
                         "name": "stage",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "info",
+                            "warn",
+                            "error"
+                        ],
+                        "type": "string",
+                        "description": "按级别过滤：info/warn/error",
+                        "name": "level",
                         "in": "query"
                     },
                     {
@@ -2851,6 +2866,14 @@ const docTemplate = `{
                     "type": "integer",
                     "example": 1048576
                 },
+                "decision": {
+                    "type": "string",
+                    "enum": [
+                        "publish",
+                        "reject"
+                    ],
+                    "example": "publish"
+                },
                 "durationMs": {
                     "type": "integer",
                     "example": 1250
@@ -2870,6 +2893,15 @@ const docTemplate = `{
                     "type": "string",
                     "example": "image"
                 },
+                "mode": {
+                    "description": "改造/初筛/终审摘要（#117，与 mdb.EventDetail 同步扩展）",
+                    "type": "string",
+                    "example": "regeneration"
+                },
+                "model": {
+                    "type": "string",
+                    "example": "wanx-v1"
+                },
                 "page": {
                     "type": "integer",
                     "example": 2
@@ -2878,17 +2910,41 @@ const docTemplate = `{
                     "type": "integer",
                     "example": 3
                 },
+                "profile": {
+                    "type": "string",
+                    "example": "image-gen"
+                },
                 "reason": {
                     "type": "string",
                     "example": "duplicate"
+                },
+                "rejectReason": {
+                    "type": "string",
+                    "example": "score_below_threshold"
+                },
+                "rule": {
+                    "type": "string",
+                    "example": "min_duration"
                 },
                 "saved": {
                     "type": "integer",
                     "example": 15
                 },
+                "score": {
+                    "type": "number",
+                    "example": 7.2
+                },
+                "seed": {
+                    "type": "integer",
+                    "example": 123456789
+                },
                 "source": {
                     "type": "string",
                     "example": "openverse"
+                },
+                "variantNo": {
+                    "type": "integer",
+                    "example": 1
                 }
             }
         },

@@ -138,16 +138,139 @@ func (h *Handler) emitArchiveFailed(ctx context.Context, sourceID string, cause 
 	})
 }
 
+// emitLineage 谱系事件通用入口（#117 改造/初筛/终审阶段共用）：四级锚点
+// （task/source/asset/attempt）按需携带——任务级事件只带 task_id，条目级事件
+// 带 source_id(+attempt)，变体级事件再带 asset_id。
+func (h *Handler) emitLineage(ctx context.Context, stage, taskID, sourceID, assetID string, attempt int32, event, level string, detail *mdb.EventDetail) {
+	evt := mdb.MaterialEvent{
+		TaskID:  taskID,
+		Attempt: attempt,
+		Stage:   stage,
+		Event:   event,
+		Level:   level,
+	}
+	if sourceID != "" {
+		evt.SourceID = sourceID
+	}
+	if assetID != "" {
+		evt.AssetID = assetID
+	}
+	if detail != nil {
+		evt.Detail = *detail
+	}
+	h.emit(ctx, &evt)
+}
+
+// emitRefineTaskStarted 改造任务开始（参数摘要：媒体类型/方式/生成 profile）。
+func (h *Handler) emitRefineTaskStarted(ctx context.Context, task mdb.RefineTask) {
+	h.emitLineage(ctx, mdb.EventStageRefine, task.Id_, "", "", 0, mdb.EventRefineTaskStarted, mdb.EventLevelInfo, &mdb.EventDetail{
+		MediaType: task.MediaType,
+		Mode:      task.Mode,
+		Profile:   task.GenerateProfile,
+	})
+}
+
+// emitRefineTaskFinished 改造任务结束：成功 info，失败 error 带错误消息
+// （成功/失败同一事件码，级别与错误消息区分，spec §5）。
+func (h *Handler) emitRefineTaskFinished(ctx context.Context, taskID, errMsg string) {
+	level := mdb.EventLevelInfo
+	detail := mdb.EventDetail{}
+	if errMsg != "" {
+		detail.Error = errMsg
+		level = mdb.EventLevelError
+	}
+	h.emitLineage(ctx, mdb.EventStageRefine, taskID, "", "", 0, mdb.EventRefineTaskFinished, level, &detail)
+}
+
+// emitCaptionStarted 特征描述开始（caption profile 名随 detail，供对照）。
+func (h *Handler) emitCaptionStarted(ctx context.Context, task mdb.RefineTask, sourceID string, attempt int32) {
+	h.emitLineage(ctx, mdb.EventStageCaption, task.Id_, sourceID, "", attempt, mdb.EventCaptionStarted, mdb.EventLevelInfo, &mdb.EventDetail{
+		MediaType: task.MediaType,
+		Profile:   task.CaptionProfile,
+	})
+}
+
+// emitCaptionSucceeded 特征描述完成。
+func (h *Handler) emitCaptionSucceeded(ctx context.Context, task mdb.RefineTask, sourceID string, attempt int32) {
+	h.emitLineage(ctx, mdb.EventStageCaption, task.Id_, sourceID, "", attempt, mdb.EventCaptionSucceeded, mdb.EventLevelInfo, nil)
+}
+
+// emitCaptionFailed 特征描述失败（error 级，错误消息经 emit 截断）。
+func (h *Handler) emitCaptionFailed(ctx context.Context, task mdb.RefineTask, sourceID string, attempt int32, cause error) {
+	h.emitLineage(ctx, mdb.EventStageCaption, task.Id_, sourceID, "", attempt, mdb.EventCaptionFailed, mdb.EventLevelError, &mdb.EventDetail{
+		Error: cause.Error(),
+	})
+}
+
+// emitRefineAttemptStarted 改造尝试开始（model 为生成端模型名，参数摘要）。
+func (h *Handler) emitRefineAttemptStarted(ctx context.Context, task mdb.RefineTask, sourceID string, attempt int32, model string) {
+	h.emitLineage(ctx, mdb.EventStageRefine, task.Id_, sourceID, "", attempt, mdb.EventRefineAttemptStarted, mdb.EventLevelInfo, &mdb.EventDetail{
+		Profile: task.GenerateProfile,
+		Model:   model,
+	})
+}
+
+// emitRefineAttemptFailed 改造尝试失败（error 级；错误消息经 emit 截断）。
+func (h *Handler) emitRefineAttemptFailed(ctx context.Context, taskID, sourceID string, attempt int32, cause error) {
+	h.emitLineage(ctx, mdb.EventStageRefine, taskID, sourceID, "", attempt, mdb.EventRefineAttemptFailed, mdb.EventLevelError, &mdb.EventDetail{
+		Error: cause.Error(),
+	})
+}
+
+// emitRefineVariantGenerated 变体生成并入库（asset_id 锚点 + seed/variantNo/
+// model 摘要，ADR-0003 参数可追溯）。
+func (h *Handler) emitRefineVariantGenerated(ctx context.Context, task mdb.RefineTask, sourceID, assetID string, attempt, variantNo int32, seed int64, model string) {
+	h.emitLineage(ctx, mdb.EventStageRefine, task.Id_, sourceID, assetID, attempt, mdb.EventRefineVariantGenerated, mdb.EventLevelInfo, &mdb.EventDetail{
+		VariantNo: variantNo,
+		Seed:      seed,
+		Model:     model,
+		Profile:   task.GenerateProfile,
+	})
+}
+
+// emitRefineVariantFailed 变体生成失败（error 级，变体未入库故无 asset_id）。
+func (h *Handler) emitRefineVariantFailed(ctx context.Context, taskID, sourceID string, attempt, variantNo int32, cause error) {
+	h.emitLineage(ctx, mdb.EventStageRefine, taskID, sourceID, "", attempt, mdb.EventRefineVariantFailed, mdb.EventLevelError, &mdb.EventDetail{
+		VariantNo: variantNo,
+		Error:     cause.Error(),
+	})
+}
+
+// emitScreenVariantResult 变体初筛结果（spec §5：分数/规则命中/淘汰原因）：
+// 过筛 info，被淘汰 warn；rule 为本地规则命中短标识（无本地规则层为空）。
+func (h *Handler) emitScreenVariantResult(ctx context.Context, taskID, sourceID, assetID string, attempt, variantNo int32, score float64, rule, rejectReason string) {
+	level := mdb.EventLevelInfo
+	if rejectReason != "" {
+		level = mdb.EventLevelWarn
+	}
+	h.emitLineage(ctx, mdb.EventStageScreen, taskID, sourceID, assetID, attempt, mdb.EventScreenVariantResult, level, &mdb.EventDetail{
+		VariantNo:    variantNo,
+		Score:        score,
+		Rule:         rule,
+		RejectReason: rejectReason,
+	})
+}
+
+// emitReviewDecision 终审裁决（spec §5：决策值；审核人/理由随 #120 扩展）。
+// asset 为裁决后的变体记录，锚点取自其 source/task/attempt。
+func (h *Handler) emitReviewDecision(ctx context.Context, asset *mdb.Asset, decision string) {
+	h.emitLineage(ctx, mdb.EventStageReview, asset.TaskID, asset.SourceID, asset.Id_, asset.Attempt, mdb.EventReviewDecision, mdb.EventLevelInfo, &mdb.EventDetail{
+		Decision: decision,
+	})
+}
+
 // ListMaterialEvents 流程事件查询（spec §5）：按谱系锚点（sourceID/taskID/
 // assetID，至少一个）过滤，多锚点之间为 OR（同一素材的谱系事件分散在
 // source/task/asset 三个维度——任务级事件只带 task_id，条目级事件带
-// source_id——详情页按谱系聚合需一次取全）；stage/after 与锚点取值为 AND。
+// source_id——详情页按谱系聚合需一次取全）；taskID 可重复传（#117：采集
+// 任务与历次改造任务一并纳入）；stage/level/after 与锚点取值为 AND
+// （level 过滤对应验收「按阶段与级别筛选」，#117）。
 // after 为 RFC3339 增量游标（at > after），按 at 升序（同毫秒按 _id 即插入序）。
 // limit 缺省 100、上限 200（绑定层与服务层双保险）。
 // 已知边界：游标为毫秒精度，同毫秒内后写入的事件会被 $gt 排除——事件突发
 // （毫秒级）远小于轮询间隔（3s），实际轮询总是整批取到，不构成增量丢失。
 func (h *Handler) ListMaterialEvents(ctx context.Context, req *dto.ListMaterialEventsReq) (*dto.ListMaterialEventsRsp, error) {
-	if req.SourceID == "" && req.TaskID == "" && req.AssetID == "" {
+	if req.SourceID == "" && len(req.TaskIDs) == 0 && req.AssetID == "" {
 		return nil, errcode.InvalidArgument
 	}
 
@@ -156,8 +279,10 @@ func (h *Handler) ListMaterialEvents(ctx context.Context, req *dto.ListMaterialE
 	if req.SourceID != "" {
 		anchors = append(anchors, bson.D{{Key: "source_id", Value: req.SourceID}})
 	}
-	if req.TaskID != "" {
-		anchors = append(anchors, bson.D{{Key: "task_id", Value: req.TaskID}})
+	for _, taskID := range req.TaskIDs {
+		if taskID != "" {
+			anchors = append(anchors, bson.D{{Key: "task_id", Value: taskID}})
+		}
 	}
 	if req.AssetID != "" {
 		anchors = append(anchors, bson.D{{Key: "asset_id", Value: req.AssetID}})
@@ -165,6 +290,9 @@ func (h *Handler) ListMaterialEvents(ctx context.Context, req *dto.ListMaterialE
 	filter := bson.D{{Key: "$or", Value: anchors}}
 	if req.Stage != "" {
 		filter = append(filter, bson.E{Key: "stage", Value: req.Stage})
+	}
+	if req.Level != "" {
+		filter = append(filter, bson.E{Key: "level", Value: req.Level})
 	}
 	if req.After != "" {
 		after, err := time.Parse(time.RFC3339, req.After)
@@ -215,17 +343,26 @@ func materialEventToRsp(e *mdb.MaterialEvent) dto.MaterialEventRsp {
 		Level:    e.Level,
 		At:       e.At,
 		Detail: dto.MaterialEventDetail{
-			Keyword:    e.Detail.Keyword,
-			Pages:      e.Detail.Pages,
-			Page:       e.Detail.Page,
-			Found:      e.Detail.Found,
-			Saved:      e.Detail.Saved,
-			MediaType:  e.Detail.MediaType,
-			Source:     e.Detail.Source,
-			Bytes:      e.Detail.Bytes,
-			DurationMs: e.Detail.DurationMs,
-			Reason:     e.Detail.Reason,
-			Error:      e.Detail.Error,
+			Keyword:      e.Detail.Keyword,
+			Pages:        e.Detail.Pages,
+			Page:         e.Detail.Page,
+			Found:        e.Detail.Found,
+			Saved:        e.Detail.Saved,
+			MediaType:    e.Detail.MediaType,
+			Source:       e.Detail.Source,
+			Bytes:        e.Detail.Bytes,
+			DurationMs:   e.Detail.DurationMs,
+			Mode:         e.Detail.Mode,
+			Profile:      e.Detail.Profile,
+			Model:        e.Detail.Model,
+			VariantNo:    e.Detail.VariantNo,
+			Seed:         e.Detail.Seed,
+			Score:        e.Detail.Score,
+			Rule:         e.Detail.Rule,
+			RejectReason: e.Detail.RejectReason,
+			Decision:     e.Detail.Decision,
+			Reason:       e.Detail.Reason,
+			Error:        e.Detail.Error,
 		},
 	}
 }

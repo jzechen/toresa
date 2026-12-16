@@ -503,19 +503,22 @@ type ExportFileRsp struct {
 	FileName    string
 }
 
-// ListMaterialEventsReq 流程事件查询（spec material-lineage §5，票 #116）：
+// ListMaterialEventsReq 流程事件查询（spec material-lineage §5，票 #116/#117）：
 // 谱系锚点 sourceID/taskID/assetID 至少一个（避免全集合扫描），多锚点之间
 // 为 OR（同一素材的谱系事件分散在三个维度，详情页按谱系聚合一次取全）；
-// stage 可选过滤、after 为 RFC3339 增量游标（返回 at > after 的事件）与
-// 锚点取值为 AND；offset/limit 分页，limit ≤200，按 at 升序。
+// taskID 可重复传（?taskID=a&taskID=b，#117：日志页签把采集任务与历次改造
+// 任务一并纳入，任务级事件只落 task_id）；stage 可选过滤、after 为 RFC3339
+// 增量游标（返回 at > after 的事件）与锚点取值为 AND；offset/limit 分页，
+// limit ≤200，按 at 升序。
 type ListMaterialEventsReq struct {
-	SourceID string `form:"sourceID" binding:"omitempty,max=64"`
-	TaskID   string `form:"taskID" binding:"omitempty,max=64"`
-	AssetID  string `form:"assetID" binding:"omitempty,max=64"`
-	Stage    string `form:"stage" binding:"omitempty,oneof=collect archive caption refine screen review export"`
-	After    string `form:"after" binding:"omitempty,max=64"` // RFC3339，服务端解析
-	Offset   int64  `form:"offset" binding:"omitempty,min=0"`
-	Limit    int    `form:"limit" binding:"omitempty,min=1,max=200"`
+	SourceID string   `form:"sourceID" binding:"omitempty,max=64"`
+	TaskIDs  []string `form:"taskID" binding:"omitempty,max=64,dive,max=64"`
+	AssetID  string   `form:"assetID" binding:"omitempty,max=64"`
+	Stage    string   `form:"stage" binding:"omitempty,oneof=collect archive caption refine screen review export"`
+	Level    string   `form:"level" binding:"omitempty,oneof=info warn error"`
+	After    string   `form:"after" binding:"omitempty,max=64"` // RFC3339，服务端解析
+	Offset   int64    `form:"offset" binding:"omitempty,min=0"`
+	Limit    int      `form:"limit" binding:"omitempty,min=1,max=200"`
 }
 
 // MaterialEventDetail 流程事件详情摘要（白名单字段，spec §5）：
@@ -530,8 +533,18 @@ type MaterialEventDetail struct {
 	Source     string `json:"source,omitempty" example:"openverse"`
 	Bytes      int64  `json:"bytes,omitempty" example:"1048576"`
 	DurationMs int64  `json:"durationMs,omitempty" example:"1250"`
-	Reason     string `json:"reason,omitempty" example:"duplicate"`
-	Error      string `json:"error,omitempty"`
+	// 改造/初筛/终审摘要（#117，与 mdb.EventDetail 同步扩展）
+	Mode         string  `json:"mode,omitempty" example:"regeneration"`
+	Profile      string  `json:"profile,omitempty" example:"image-gen"`
+	Model        string  `json:"model,omitempty" example:"wanx-v1"`
+	VariantNo    int32   `json:"variantNo,omitempty" example:"1"`
+	Seed         int64   `json:"seed,omitempty" example:"123456789"`
+	Score        float64 `json:"score,omitempty" example:"7.2"`
+	Rule         string  `json:"rule,omitempty" example:"min_duration"`
+	RejectReason string  `json:"rejectReason,omitempty" example:"score_below_threshold"`
+	Decision     string  `json:"decision,omitempty" example:"publish" enums:"publish,reject"`
+	Reason       string  `json:"reason,omitempty" example:"duplicate"`
+	Error        string  `json:"error,omitempty"`
 }
 
 // MaterialEventRsp 流程事件条目（业务端与管理端同形：detail 写入侧已脱敏）。
