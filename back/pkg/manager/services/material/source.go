@@ -124,10 +124,10 @@ func sourceMaterialToRsp(sm *mdb.SourceMaterial) *dto.SourceMaterialRsp {
 	return rsp
 }
 
-// GetSourceMaterialFile 读取源素材文件：音频采集素材（#63）与自有素材（#79）
-// 已落本地对象存储，按 storage_key 从 MinIO 取流；图像采集素材维持实时代理
-// （缩略图优先，无缩略图回退原图）——文件在源站，服务端按已落库的 URL 拉取后
-// 转发。URL 只取自库内记录，不接受外部传入地址。
+// GetSourceMaterialFile 读取源素材文件：已落本地对象存储的素材（音频/视频/
+// 3D 采集与自有素材）按 storage_key 从 MinIO 取流（支持 Range）；图片采集
+// 素材首次预览按需抓取并归档（#114），归档后同走对象流，抓取失败回退实时代理
+// （缩略图优先，无缩略图回退原图）。URL 只取自库内记录，不接受外部传入地址。
 func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceMaterialReq) (*dto.SourceFileRsp, error) {
 	var sm mdb.SourceMaterial
 	err := h.source.FindOne(ctx, bson.D{{Key: "_id", Value: req.SourceID}}).Decode(&sm)
