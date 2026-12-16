@@ -77,8 +77,8 @@ export default function ReviewQueuePage() {
         </Button>
       </div>
 
-      {loadError && <p className="mt-3 text-sm text-destructive">{loadError}</p>}
-      {decideError && <p className="mt-3 text-sm text-destructive">{decideError}</p>}
+      {loadError && <p className="mt-3 text-sm text-destructive" role="alert">{loadError}</p>}
+      {decideError && <p className="mt-3 text-sm text-destructive" role="alert">{decideError}</p>}
 
       {loading && items.length === 0 ? (
         <p className="mt-4 text-sm text-muted-foreground">{t('common.loading')}</p>

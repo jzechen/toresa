@@ -22,6 +22,7 @@ import {
 import { ApiError } from '../../api/client'
 import { AgentSelectionItem, setAgentSelection } from '../../state/agentSelection'
 import { openAgentDrawer } from '../../state/agentDrawer'
+import { ProgressBar } from '@/components/progress-bar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -719,9 +720,7 @@ function RefineProgress({
           })}
         </span>
       </div>
-      <div className="my-3 h-2 w-full overflow-hidden rounded bg-muted">
-        <div className="h-full bg-primary transition-[width] duration-300" style={{ width: `${percent}%` }} />
-      </div>
+      <ProgressBar percent={percent} className="my-3" />
       <div className="flex flex-wrap items-center gap-4 text-sm">
         <span>{t('common.progressCount', { done: task.doneCount, total: task.total })}</span>
         <span className="text-emerald-600 dark:text-emerald-400">

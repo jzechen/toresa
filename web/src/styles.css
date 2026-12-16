@@ -96,3 +96,74 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* ==== z-index 层级阶梯（全局约定，勿再新增同级竞争） ====
+   z-30 AppShell 悬浮唤起按钮 → z-40 Agent 抽屉 → z-50 Dialog/遮罩。
+   新的浮层按覆盖关系往更高的档位取，禁止复用已有档位表达不同层级。 */
+
+/* ==== Markdown 渲染（.md-content，components/markdown.tsx）====
+   助手回复气泡内的排版：全部走 token（muted/border/primary），跟随明暗主题。 */
+@layer components {
+  .md-content {
+    @apply text-sm leading-relaxed break-words;
+  }
+  .md-content > :first-child {
+    margin-top: 0;
+  }
+  .md-content > :last-child {
+    margin-bottom: 0;
+  }
+  .md-content p {
+    @apply my-1.5;
+  }
+  .md-content h1,
+  .md-content h2,
+  .md-content h3,
+  .md-content h4 {
+    @apply mt-3 mb-1.5 font-semibold;
+  }
+  .md-content h1 {
+    @apply text-base;
+  }
+  .md-content h2 {
+    @apply text-[15px];
+  }
+  .md-content h3,
+  .md-content h4 {
+    @apply text-sm;
+  }
+  .md-content ul {
+    @apply my-1.5 list-disc pl-5;
+  }
+  .md-content ol {
+    @apply my-1.5 list-decimal pl-5;
+  }
+  .md-content li {
+    @apply my-0.5;
+  }
+  .md-content a {
+    @apply text-primary break-all underline underline-offset-2;
+  }
+  .md-content blockquote {
+    @apply my-1.5 border-l-2 border-l-border pl-2.5 text-muted-foreground;
+  }
+  .md-content pre {
+    @apply my-1.5 overflow-auto rounded-md bg-muted p-2 text-[12px] leading-normal;
+  }
+  .md-content :not(pre) > code {
+    @apply rounded bg-muted px-1 py-0.5 text-[12px] break-all;
+  }
+  .md-content table {
+    @apply my-1.5 w-full border-collapse text-[13px];
+  }
+  .md-content th,
+  .md-content td {
+    @apply border border-border px-1.5 py-1 text-left align-top;
+  }
+  .md-content th {
+    @apply bg-muted font-medium;
+  }
+  .md-content hr {
+    @apply my-2 border-border;
+  }
+}

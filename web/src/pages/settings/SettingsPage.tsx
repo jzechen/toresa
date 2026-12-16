@@ -67,7 +67,7 @@ export default function SettingsPage() {
     return (
       <section>
         <h2 className="text-xl font-semibold">{t('settings.title')}</h2>
-        <p className="mt-3 text-sm text-destructive">{loadError || t('settings.errLoad')}</p>
+        <p className="mt-3 text-sm text-destructive" role="alert">{loadError || t('settings.errLoad')}</p>
         <Button variant="outline" size="sm" className="mt-2" onClick={() => void reload()}>
           {t('common.retry')}
         </Button>
@@ -218,7 +218,7 @@ function GenerationSection({ initial }: { initial: GenerationSettings }) {
             {saved && (
               <span className="text-sm text-emerald-600 dark:text-emerald-400">{t('settings.saved')}</span>
             )}
-            {error && <span className="text-sm text-destructive">{error}</span>}
+            {error && <span className="text-sm text-destructive" role="alert">{error}</span>}
           </div>
         </form>
       </CardContent>
@@ -321,7 +321,7 @@ function AgentSection({ initial }: { initial: AgentSettings }) {
             {saved && (
               <span className="text-sm text-emerald-600 dark:text-emerald-400">{t('settings.saved')}</span>
             )}
-            {error && <span className="text-sm text-destructive">{error}</span>}
+            {error && <span className="text-sm text-destructive" role="alert">{error}</span>}
           </div>
         </form>
       </CardContent>
