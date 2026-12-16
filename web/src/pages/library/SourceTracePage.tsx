@@ -132,8 +132,11 @@ export default function SourceTracePage() {
   const [exporting, setExporting] = useState(false)
   const [exportMsg, setExportMsg] = useState('')
   const [exportMsgIsError, setExportMsgIsError] = useState(false)
-  /** 已淘汰/已取代项导出的二次确认弹窗（spec §4.1） */
+  /** 已淘汰/已取代项导出的二次确认弹窗（spec §4.1）；记录触发来源：
+   * selection = 导出所选（按勾选判定），lineage = 一键完整谱系（按该源全部
+   * 变体判定，#119） */
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [confirmAction, setConfirmAction] = useState<'selection' | 'lineage'>('selection')
 
   const load = useCallback(async () => {
     if (!sourceID) return
@@ -200,14 +203,29 @@ export default function SourceTracePage() {
       selected.some((it) => it.kind === 'variant' && it.id === a.assetID),
   ).length
 
-  /** 发起导出 → 轮询打包状态 → 就绪后触发 zip 下载（复用 #36 流程） */
-  const startExport = async () => {
-    if (exporting || selected.length === 0) return
+  /** 该源全部变体中的未上架数（已淘汰/已取代）：完整谱系导出的二次确认口径
+   * （#119：完整谱系天然含全部尝试，含未上架项） */
+  const lineageNonPublicCount = variants.filter(
+    (a) => a.status === 'rejected' || a.status === 'superseded',
+  ).length
+
+  /** 发起导出 → 轮询打包状态 → 就绪后触发 zip 下载（复用 #36 流程）。
+   * opts 缺省导出「所选」；完整谱系（#119）传显式 items 与 includeDownstream，
+   * 不动勾选。打包警告（归档失败等）随状态响应展示给用户 */
+  const startExport = async (opts?: { items?: ExportItem[]; includeDownstream?: boolean }) => {
+    if (exporting) return
+    const items = opts?.items ?? selected
+    if (items.length === 0) return
     setExporting(true)
     setExportMsg(t('published.exportCreating'))
     setExportMsgIsError(false)
     try {
-      const { exportID } = await createExport({ items: selected, includeUpstream, includeLogs })
+      const { exportID } = await createExport({
+        items,
+        includeUpstream,
+        includeLogs,
+        includeDownstream: opts?.includeDownstream,
+      })
       setExportMsg(t('published.exportPacking'))
       const done = await pollExportUntilDone(exportID)
       if (done.status === 'failed') {
@@ -222,8 +240,12 @@ export default function SourceTracePage() {
       document.body.appendChild(link)
       link.click()
       link.remove()
-      setExportMsg(t('published.exportReady'))
-      setSelected([])
+      if (done.warnings?.length) {
+        setExportMsg(t('published.exportReadyWithWarnings', { warnings: done.warnings.join('；') }))
+      } else {
+        setExportMsg(t('published.exportReady'))
+      }
+      if (!opts) setSelected([])
     } catch (err) {
       setExportMsgIsError(true)
       setExportMsg(err instanceof Error ? err.message : t('published.exportError'))
@@ -235,10 +257,23 @@ export default function SourceTracePage() {
   const onExportClick = () => {
     if (exporting || selected.length === 0) return
     if (nonPublicCount > 0) {
+      setConfirmAction('selection')
       setConfirmOpen(true)
       return
     }
     void startExport()
+  }
+
+  /** 一键完整谱系（#119）：以该源为唯一选择项发起 includeDownstream 导出；
+   * 谱系含未上架变体时二次确认（spec §4.1 同一约束） */
+  const onExportLineage = () => {
+    if (exporting || !trace?.source) return
+    if (lineageNonPublicCount > 0) {
+      setConfirmAction('lineage')
+      setConfirmOpen(true)
+      return
+    }
+    void startExport({ items: [{ kind: 'source', id: sourceID }], includeDownstream: true })
   }
 
   const clearExportSelection = () => {
@@ -293,6 +328,7 @@ export default function SourceTracePage() {
             onAttemptChange={setActiveAttempt}
             selected={selected}
             onToggleExportItem={toggleExportItem}
+            onExportLineage={onExportLineage}
           />
           {/* 导出操作条（票 #118）：已选数量 + 打包开关 + 导出所选 */}
           <ExportBar
@@ -332,19 +368,32 @@ export default function SourceTracePage() {
         </DialogContent>
       </Dialog>
 
-      {/* 未上架项导出二次确认（票 #118，spec §4.1：rejected/superseded 显式确认） */}
+      {/* 未上架项导出二次确认（票 #118，spec §4.1：rejected/superseded 显式确认；
+          #119 完整谱系按该源全部变体口径确认） */}
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <DialogContent aria-describedby={undefined} className="max-w-md">
           <DialogTitle className="text-sm">{t('trace.exportConfirmTitle')}</DialogTitle>
           <CardContent className="flex flex-col gap-3">
             <p className="text-sm text-muted-foreground">
-              {t('trace.exportConfirmNonPublic', { count: nonPublicCount })}
+              {confirmAction === 'lineage'
+                ? t('trace.exportConfirmLineage', { count: lineageNonPublicCount })
+                : t('trace.exportConfirmNonPublic', { count: nonPublicCount })}
             </p>
             <div className="flex justify-end gap-2">
               <Button variant="outline" size="sm" onClick={() => setConfirmOpen(false)}>
                 {t('common.cancel')}
               </Button>
-              <Button size="sm" onClick={() => { setConfirmOpen(false); void startExport() }}>
+              <Button
+                size="sm"
+                onClick={() => {
+                  setConfirmOpen(false)
+                  if (confirmAction === 'lineage') {
+                    void startExport({ items: [{ kind: 'source', id: sourceID }], includeDownstream: true })
+                  } else {
+                    void startExport()
+                  }
+                }}
+              >
                 {t('trace.exportConfirmGo')}
               </Button>
             </div>
@@ -496,6 +545,7 @@ function TabContent({
   onAttemptChange,
   selected,
   onToggleExportItem,
+  onExportLineage,
 }: {
   trace: MaterialTraceRsp
   variants: AssetRsp[]
@@ -507,12 +557,14 @@ function TabContent({
   /** 导出操作条（票 #118）：勾选状态与切换回调 */
   selected: ExportItem[]
   onToggleExportItem: (item: ExportItem) => void
+  /** 一键完整谱系（#119）：源素材卡片动作 */
+  onExportLineage: () => void
 }) {
   const { t } = useTranslation()
   const { collect, refinements } = trace
   switch (tab) {
     case 'source':
-      return <SourceMediaCard trace={trace} selected={selected} onToggle={onToggleExportItem} />
+      return <SourceMediaCard trace={trace} selected={selected} onToggle={onToggleExportItem} onExportLineage={onExportLineage} />
     case 'caption':
       return <CaptionCard trace={trace} attempts={trace.attempts ?? []} selected={selected} onToggle={onToggleExportItem} />
     case 'variants':
@@ -1139,15 +1191,18 @@ function RefinementsCard({ refinements }: { refinements: MaterialTraceRsp['refin
 /** 源素材页签（票 #113 页签骨架 + #114 全模态预览）：预览由 SourceMediaPreview
  * 提供——image/audio/video 走源文件端点直出（Range 可拖动），3D 源素材经
  * zip 条目端点加载 gltf，zip 缺失/损坏时回退来源缩略图；归档失败在预览下方
- * 提示「仅外链」。卡片保留署名义务与来源链接。票 #118 起可勾选导出源素材 */
+ * 提示「仅外链」。卡片保留署名义务与来源链接。票 #118 起可勾选导出源素材；
+ * #119 增加「导出完整谱系」一键动作（includeDownstream，全部尝试随包） */
 function SourceMediaCard({
   trace,
   selected,
   onToggle,
+  onExportLineage,
 }: {
   trace: MaterialTraceRsp
   selected: ExportItem[]
   onToggle: (item: ExportItem) => void
+  onExportLineage: () => void
 }) {
   const { t } = useTranslation()
   const s = trace.source
@@ -1159,6 +1214,14 @@ function SourceMediaCard({
           <h3 className="text-base font-semibold">{s.title || t('common.untitled')}</h3>
           <Badge variant="outline">{s.mediaType}</Badge>
           <span className="flex-1" />
+          <Button
+            variant="outline"
+            size="sm"
+            data-testid="trace-export-lineage"
+            onClick={onExportLineage}
+          >
+            {t('trace.exportFullLineage')}
+          </Button>
           <label className="flex cursor-pointer items-center gap-1.5 text-sm text-muted-foreground">
             <input
               type="checkbox"

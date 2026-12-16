@@ -465,10 +465,10 @@ type DownloadAssetRsp struct {
 }
 
 // ExportItem 导出选择项（票 #118，spec material-lineage §4.1）：谱系上的
-// 阶段产物。kind 覆盖 source/caption/variant/snapshot；caption 的 attempt
+// 阶段产物。kind 覆盖 source/caption/variant/snapshot/log；caption 的 attempt
 // 指第几次尝试（缺省最新），variant/snapshot 的 attempt 随素材文档。
 type ExportItem struct {
-	Kind    string `json:"kind" binding:"required,oneof=source caption variant snapshot" example:"variant"`
+	Kind    string `json:"kind" binding:"required,oneof=source caption variant snapshot log" example:"variant"`
 	ID      string `json:"id" binding:"required,max=128" example:"665f1a2b3c4d5e6f70819999"`
 	Attempt int32  `json:"attempt,omitempty" example:"2"`
 }
@@ -484,7 +484,10 @@ type CreateExportReq struct {
 	AssetIDs []string `json:"assetIDs,omitempty" binding:"omitempty,max=500,dive,max=128" example:"665f1a2b3c4d5e6f70819999,665f1a2b3c4d5e6f70819998"`
 	// IncludeUpstream 补全选中项的上游（源文件与对应尝试 caption），缺省 true
 	IncludeUpstream *bool `json:"includeUpstream,omitempty" example:"true"`
-	// IncludeLogs 随包附流程日志（JSONL 内容为 #119 范围），缺省 true
+	// IncludeDownstream 完整谱系（#119）：选中 source 时带入该源全部尝试的
+	// 变体/快照/caption/日志（含 superseded 与 rejected），缺省 false
+	IncludeDownstream *bool `json:"includeDownstream,omitempty" example:"false"`
+	// IncludeLogs 随包附流程日志（每源一份 JSONL，spec §5），缺省 true
 	IncludeLogs *bool `json:"includeLogs,omitempty" example:"true"`
 }
 
@@ -499,11 +502,13 @@ type GetExportReq struct {
 }
 
 // ExportRsp 导出包状态（打包异步进行，轮询直到 ready/failed）。
-// DownloadURL 由路由层补全，指向 zip 流端点。
+// DownloadURL 由路由层补全，指向 zip 流端点。Warnings 为打包警告（图片源
+// 归档失败等，票 #119：与 manifest.warnings 同步透出，其余项照常打包）。
 type ExportRsp struct {
-	ExportID    string `json:"exportID" example:"665f1a2b3c4d5e6f70819777"`
-	Status      string `json:"status" example:"ready" enums:"packing,ready,failed"`
-	DownloadURL string `json:"downloadURL" example:"/v1/collector/manager/material/exports/665f1a2b3c4d5e6f70819777/file"`
+	ExportID    string   `json:"exportID" example:"665f1a2b3c4d5e6f70819777"`
+	Status      string   `json:"status" example:"ready" enums:"packing,ready,failed"`
+	DownloadURL string   `json:"downloadURL" example:"/v1/collector/manager/material/exports/665f1a2b3c4d5e6f70819777/file"`
+	Warnings    []string `json:"warnings,omitempty"`
 }
 
 // ExportFileRsp 导出包 zip 内容（HTTP 层直接写响应体）。

@@ -162,6 +162,9 @@ func TestExportItemsContractLineage(t *testing.T) {
 
 	terminal, _ := waitExportTerminal(t, h, exportID)
 	require.Equal(t, mdb.ExportReady, terminal["status"])
+	// 无警告时状态响应不带 warnings 键（票 #119：warnings 随状态响应透出）
+	_, hasWarnings := terminal["warnings"]
+	require.False(t, hasWarnings, "归档成功不应有警告")
 
 	files := readExportZip(t, h, exportID)
 
@@ -172,14 +175,14 @@ func TestExportItemsContractLineage(t *testing.T) {
 	require.Equal(t, testPNG(t), files["sources/"+catID+"/original.png"])
 	require.Equal(t, fakeCaptionText, string(files["captions/"+dogID+"/a1.txt"]), "variant 上游应补全对应尝试 caption")
 	require.Equal(t, fakeCaptionText, string(files["captions/"+catID+"/a1.txt"]))
-	require.Len(t, files, 6, "应恰好 5 个内容文件 + manifest.json")
+	require.Len(t, files, 8, "应恰好 7 个内容文件（含每源一份日志）+ manifest.json")
 
 	// manifest（spec §4.3）
 	m := manifestOf(t, files)
 	require.Equal(t, true, m["includeUpstream"], "缺省 includeUpstream=true")
-	require.Equal(t, false, m["includeDownstream"], "includeDownstream 为 #119 范围，恒 false")
-	require.NotNil(t, m["logs"], "logs 节占位（#119 填充）")
-	require.Empty(t, m["logs"])
+	require.Equal(t, false, m["includeDownstream"])
+	require.NotNil(t, m["logs"], "logs 节随包（#119：每涉及源一份 jsonl）")
+	require.Len(t, m["logs"], 2, "dog/cat 两个涉及源各一份日志")
 	require.Empty(t, m["warnings"])
 	exportedAt, err := time.Parse(time.RFC3339, m["exportedAt"].(string))
 	require.NoError(t, err)
@@ -364,10 +367,13 @@ func TestExportArchiveFailureWarning(t *testing.T) {
 
 	terminal, _ := waitExportTerminal(t, h, exportID)
 	require.Equal(t, mdb.ExportReady, terminal["status"])
+	// 状态响应同步 warnings（票 #119：GET /material/exports/:id 与 manifest 同源）
+	require.Equal(t, []interface{}{"source " + sourceID + ": external only (fetch failed)"}, terminal["warnings"])
 
 	files := readExportZip(t, h, exportID)
-	require.Len(t, files, 3, "变体 + 上游 caption + manifest，源文件缺席")
+	require.Len(t, files, 4, "变体 + 上游 caption + 该源日志 + manifest，源文件缺席")
 	require.NotContains(t, files, "sources/"+sourceID+"/original.png")
+	require.Contains(t, files, "logs/"+sourceID+".jsonl", "归档失败仅跳过源文件，日志照常随包")
 
 	m := manifestOf(t, files)
 	require.Equal(t, []interface{}{"source " + sourceID + ": external only (fetch failed)"}, m["warnings"])
@@ -419,8 +425,8 @@ func TestExportItemsLimits(t *testing.T) {
 	code, _ = postExportItems(t, h, map[string]interface{}{})
 	require.Equal(t, http.StatusBadRequest, code)
 
-	// 非法 kind（log 为 #119 范围）
-	code, _ = postExportItems(t, h, map[string]interface{}{"items": []map[string]interface{}{{"kind": "log", "id": "x"}}})
+	// 非法 kind（log 已随 #119 纳入契约）
+	code, _ = postExportItems(t, h, map[string]interface{}{"items": []map[string]interface{}{{"kind": "bogus", "id": "x"}}})
 	require.Equal(t, http.StatusBadRequest, code)
 }
 

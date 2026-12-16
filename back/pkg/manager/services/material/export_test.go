@@ -149,8 +149,9 @@ func TestExportFlowReadyAndZip(t *testing.T) {
 		require.NoError(t, rc.Close())
 		files[f.Name] = content
 	}
-	require.Len(t, files, len(assetIDs)+2, "应含全部变体文件 + 上游 caption + manifest.json")
+	require.Len(t, files, len(assetIDs)+3, "应含全部变体文件 + 上游 caption + 该源日志 + manifest.json")
 	require.Contains(t, files, "captions/"+sourceID+"/a1.txt", "变体上游应补全对应尝试 caption")
+	require.Contains(t, files, "logs/"+sourceID+".jsonl", "随包每源一份流程日志（#119）")
 	require.Contains(t, files, "manifest.json")
 
 	var meta struct {

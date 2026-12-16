@@ -241,6 +241,7 @@ const (
 	ExportKindCaption  = "caption"  // 某次尝试的特征描述
 	ExportKindVariant  = "variant"  // 改造变体
 	ExportKindSnapshot = "snapshot" // 3D 变体快照
+	ExportKindLog      = "log"      // 源素材流程日志（JSONL，#119）
 )
 
 // ExportItem 导出选择项（票 #118，spec §4.1）：勾选的谱系阶段产物，
@@ -264,9 +265,14 @@ type Export struct {
 	// variant 项后与显式 items 合并去重，打包只消费本字段
 	Items []ExportItem `bson:"items,omitempty"`
 	// includeUpstream/includeLogs 打包开关（spec §4.1，缺省均 true）：
-	// upstream 补全选中项的源文件与对应尝试 caption；logs 随 #119 落 JSONL
+	// upstream 补全选中项的源文件与对应尝试 caption；logs 随包每源一份
+	// JSONL 谱系日志（#119）
 	IncludeUpstream bool `bson:"include_upstream"`
 	IncludeLogs     bool `bson:"include_logs"`
+	// IncludeDownstream 完整谱系开关（spec §4.1，缺省 false，#119）：选中
+	// source 时带入该源全部尝试的变体/快照/caption/日志（含 superseded 与
+	// rejected，状态如实标注）
+	IncludeDownstream bool `bson:"include_downstream"`
 	// Warnings 打包警告（图片源归档失败等，票 #118）：非致命、同步进 manifest
 	Warnings  []string  `bson:"warnings,omitempty"`
 	Status    string    `bson:"status"`

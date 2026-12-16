@@ -1244,7 +1244,7 @@
         },
         "/v1/collector/manager/material/exports": {
             "post": {
-                "description": "按 items 勾选谱系阶段产物（source/caption/variant/snapshot）异步打包导出，旧 assetIDs 契约兼容；includeUpstream 缺省补全上游。任意状态可导出。单包上限 500 项且 1 GiB。返回导出包 ID，状态经轮询端点查询。",
+                "description": "按 items 勾选谱系阶段产物（source/caption/variant/snapshot/log）异步打包导出，旧 assetIDs 契约兼容；includeUpstream 缺省补全上游；includeDownstream 对选中 source 带入该源全部尝试（变体/快照/caption/日志，展开后条目计入上限）；includeLogs 缺省随包每源一份 JSONL 谱系日志。任意状态可导出。单包上限 500 项且 1 GiB。返回导出包 ID，状态经轮询端点查询。",
                 "consumes": [
                     "application/json"
                 ],
@@ -1308,7 +1308,7 @@
         },
         "/v1/collector/manager/material/exports/{exportID}": {
             "get": {
-                "description": "轮询导出包打包状态（异步打包，直到 ready/failed）；ready 后 downloadURL 指向 zip 流端点。",
+                "description": "轮询导出包打包状态（异步打包，直到 ready/failed）；ready 后 downloadURL 指向 zip 流端点。warnings 为打包警告（图片源归档失败等，票 #119：与 manifest.warnings 同步，其余项照常打包）。",
                 "produces": [
                     "application/json"
                 ],
@@ -2659,8 +2659,13 @@
                         "665f1a2b3c4d5e6f70819998"
                     ]
                 },
+                "includeDownstream": {
+                    "description": "IncludeDownstream 完整谱系（#119）：选中 source 时带入该源全部尝试的\n变体/快照/caption/日志（含 superseded 与 rejected），缺省 false",
+                    "type": "boolean",
+                    "example": false
+                },
                 "includeLogs": {
-                    "description": "IncludeLogs 随包附流程日志（JSONL 内容为 #119 范围），缺省 true",
+                    "description": "IncludeLogs 随包附流程日志（每源一份 JSONL，spec §5），缺省 true",
                     "type": "boolean",
                     "example": true
                 },
@@ -2736,7 +2741,8 @@
                         "source",
                         "caption",
                         "variant",
-                        "snapshot"
+                        "snapshot",
+                        "log"
                     ],
                     "example": "variant"
                 }
@@ -2761,6 +2767,12 @@
                         "failed"
                     ],
                     "example": "ready"
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },
