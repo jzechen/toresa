@@ -178,6 +178,10 @@ export interface AssetRsp {
   seed: number
   score: number
   rejectReason?: string
+  /** 终审审计（票 #120，spec §6）：待审与存量无审计素材缺省 */
+  reviewedBy?: string
+  reviewedAt?: string
+  reviewNote?: string
   fileURL?: string
   snapshotURL?: string
   createdAt: string
@@ -240,8 +244,10 @@ export interface MaterialEventDetail {
   score?: number
   rule?: string
   rejectReason?: string
-  /** 终审决策（publish|reject，#117；审核人/理由随 #120） */
+  /** 终审决策（publish|reject，#117）与审计摘要（审核人/理由，#120） */
   decision?: string
+  reviewer?: string
+  note?: string
   reason?: string
   error?: string
 }
