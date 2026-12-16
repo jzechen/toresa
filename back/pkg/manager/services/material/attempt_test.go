@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/jzechen/toresa/pkg/manager/mdb"
@@ -245,4 +246,88 @@ func TestRefineAttemptFailedRecorded(t *testing.T) {
 	require.Len(t, attempts, 2)
 	require.Equal(t, mdb.AttemptFailed, attempts[0].Status, "failed attempt keeps its state")
 	require.Equal(t, mdb.AttemptSucceeded, attempts[1].Status)
+}
+
+// ---------------------------------------------------------------------------
+// 读取路径（trace 聚合，spec §3.1）
+
+// TestMaterialTraceAttemptsListed trace 响应携带 attempts（按时间倒序，最新在前）
+// 且 assets 带 attempt：两次改造后历次尝试可切换，原字段不破坏。
+func TestMaterialTraceAttemptsListed(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	sourceIDs := collectSomeSources(t, h, mgo, "attempt-trace", 1)
+	require.Len(t, sourceIDs, 2)
+
+	terminal := triggerRefinementFor(t, h, sourceIDs, 4)
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "task: %v", terminal)
+	firstTaskID, _ := terminal["taskID"].(string)
+	const captionV1 = "A watercolor painting of a golden retriever running in a sunny meadow."
+
+	fakeGen.setCaptionText("A second-attempt watercolor of a golden retriever in the park.")
+	terminal = triggerRefinementFor(t, h, sourceIDs, 4)
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "retry: %v", terminal)
+	secondTaskID, _ := terminal["taskID"].(string)
+	const captionV2 = "A second-attempt watercolor of a golden retriever in the park."
+
+	trace := doJSON(t, h, http.MethodGet, "/v1/collector/manager/material/trace/"+sourceIDs[0], nil)
+
+	// attempts 按时间倒序：最新尝试在前，caption/mode/profile 随条目给出
+	attempts, ok := trace["attempts"].([]interface{})
+	require.True(t, ok, "trace should carry attempts")
+	require.Len(t, attempts, 2)
+	latest := attempts[0].(map[string]interface{})
+	oldest := attempts[1].(map[string]interface{})
+	require.Equal(t, float64(2), latest["attempt"], "attempts sorted newest first")
+	require.Equal(t, secondTaskID, latest["taskID"])
+	require.Equal(t, captionV2, latest["caption"])
+	require.Equal(t, mdb.AttemptSucceeded, latest["status"])
+	require.Equal(t, mdb.MediaTypeImage, latest["mediaType"])
+	require.Equal(t, mdb.ModeRegeneration, latest["mode"])
+	require.Equal(t, "image-gen", latest["generateProfile"])
+	require.Equal(t, float64(1), oldest["attempt"])
+	require.Equal(t, firstTaskID, oldest["taskID"])
+	require.Equal(t, captionV1, oldest["caption"])
+
+	// assets 带 attempt（原字段不破坏）
+	assets := trace["assets"].([]interface{})
+	require.Len(t, assets, 8)
+	byAttempt := map[float64]int{}
+	for _, a := range assets {
+		asset := a.(map[string]interface{})
+		at, ok := asset["attempt"].(float64)
+		require.True(t, ok, "asset should carry attempt: %v", asset)
+		byAttempt[at]++
+	}
+	require.Equal(t, 4, byAttempt[1], "attempt 1 keeps its 4 variants")
+	require.Equal(t, 4, byAttempt[2], "attempt 2 has its own 4 variants")
+
+	// 已取代变体仍可预览（spec §3.1：superseded 开放 file 端点）
+	var supersededID string
+	for _, a := range assets {
+		asset := a.(map[string]interface{})
+		if asset["status"] == mdb.AssetSuperseded {
+			supersededID, _ = asset["assetID"].(string)
+			break
+		}
+	}
+	require.NotEmpty(t, supersededID, "attempt 1 pending variants are superseded")
+	code := rawStatusCode(t, h, http.MethodGet, "/v1/collector/manager/material/assets/"+supersededID+"/file")
+	require.Equal(t, http.StatusOK, code, "superseded variants stay previewable")
+
+	// 指纹字段不外露（原契约不破坏）
+	raw := rawBody(t, h, http.MethodGet, "/v1/collector/manager/material/trace/"+sourceIDs[0])
+	require.NotContains(t, raw, "phash")
+}
+
+// rawStatusCode 发起请求并返回 HTTP 状态码（文件端点等非 JSON 响应用）。
+func rawStatusCode(t *testing.T, h http.Handler, method, path string) int {
+	t.Helper()
+	req := httptest.NewRequest(method, path, nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec.Code
 }

@@ -42,6 +42,10 @@ func (h *Handler) GetMaterialTrace(ctx context.Context, req *dto.GetMaterialTrac
 	if err != nil {
 		return nil, err
 	}
+	attempts, err := h.traceAttempts(ctx, sm.Id_)
+	if err != nil {
+		return nil, err
+	}
 	assets, err := h.traceAssets(ctx, sm.Id_)
 	if err != nil {
 		return nil, err
@@ -69,6 +73,7 @@ func (h *Handler) GetMaterialTrace(ctx context.Context, req *dto.GetMaterialTrac
 		},
 		Collect:     collect,
 		Refinements: refinements,
+		Attempts:    attempts,
 		Assets:      assets,
 	}, nil
 }
@@ -118,10 +123,48 @@ func (h *Handler) traceRefinements(ctx context.Context, sourceID string) ([]dto.
 	return rsp, nil
 }
 
-// traceAssets 该源素材的全部变体（含被拒），按变体序号升序。
-// 感知指纹字段（phash）不进入响应（DTO AssetRsp 不含该字段）。
+// traceAttempts 该源素材的改造尝试（票 #115，spec §3.1）：按开始时间倒序
+//（最新尝试在前，界面默认展示最新）。无尝试文档的存量源素材返回空列表。
+func (h *Handler) traceAttempts(ctx context.Context, sourceID string) ([]dto.SourceAttemptRsp, error) {
+	opts := options.Find().SetSort(bson.D{{Key: "started_at", Value: -1}, {Key: "attempt", Value: -1}})
+	cur, err := h.attempt.Find(ctx, bson.D{{Key: "source_id", Value: sourceID}}, opts)
+	if err != nil {
+		return nil, fmt.Errorf("find source attempts failed with %w", err)
+	}
+	var attempts []mdb.SourceAttempt
+	if err := cur.All(ctx, &attempts); err != nil {
+		return nil, fmt.Errorf("decode source attempts failed with %w", err)
+	}
+	rsp := make([]dto.SourceAttemptRsp, 0, len(attempts))
+	for i := range attempts {
+		rsp = append(rsp, attemptToRsp(&attempts[i]))
+	}
+	return rsp, nil
+}
+
+// attemptToRsp 改造尝试 → 详情 DTO（caption/mode/profile 随条目给出，可切换对比）。
+func attemptToRsp(a *mdb.SourceAttempt) dto.SourceAttemptRsp {
+	return dto.SourceAttemptRsp{
+		SourceID:        a.SourceID,
+		Attempt:         a.Attempt,
+		TaskID:          a.TaskID,
+		MediaType:       a.MediaType,
+		Mode:            a.Mode,
+		CaptionProfile:  a.CaptionProfile,
+		GenerateProfile: a.GenerateProfile,
+		Model:           a.Model,
+		Caption:         a.Caption,
+		Status:          a.Status,
+		Error:           a.Error,
+		StartedAt:       a.StartedAt,
+		FinishedAt:      a.FinishedAt,
+	}
+}
+
+// traceAssets 该源素材的全部变体（含被拒与被取代），按 (attempt, variant_no)
+// 升序。感知指纹字段（phash）不进入响应（DTO AssetRsp 不含该字段）。
 func (h *Handler) traceAssets(ctx context.Context, sourceID string) ([]dto.AssetRsp, error) {
-	opts := options.Find().SetSort(bson.D{{Key: "variant_no", Value: 1}})
+	opts := options.Find().SetSort(bson.D{{Key: "attempt", Value: 1}, {Key: "variant_no", Value: 1}})
 	cur, err := h.asset.Find(ctx, bson.D{{Key: "source_id", Value: sourceID}}, opts)
 	if err != nil {
 		return nil, fmt.Errorf("find assets failed with %w", err)
@@ -138,13 +181,15 @@ func (h *Handler) traceAssets(ctx context.Context, sourceID string) ([]dto.Asset
 }
 
 // assetToRsp 素材 → 变体详情 DTO（生成参数可追溯 ADR-0003；不含 phash）。
-// MediaType 供前端选播放器（票 #113 全模态预览）；fileURL/snapshotURL 由路由层补全。
+// MediaType 供前端选播放器（票 #113 全模态预览）；attempt 所属尝试（票 #115）；
+// fileURL/snapshotURL 由路由层补全。
 func assetToRsp(a *mdb.Asset) dto.AssetRsp {
 	return dto.AssetRsp{
 		AssetID:      a.Id_,
 		SourceID:     a.SourceID,
 		TaskID:       a.TaskID,
 		VariantNo:    a.VariantNo,
+		Attempt:      a.Attempt,
 		MediaType:    a.MediaType,
 		Status:       a.Status,
 		StorageKey:   a.StorageKey,

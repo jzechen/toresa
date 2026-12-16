@@ -238,14 +238,35 @@ type GetMaterialTraceReq struct {
 }
 
 // MaterialTraceRsp 源素材全过程详情：单请求覆盖 源素材 → 采集任务 →
-// 改造任务 → 全部变体（含被拒）的完整链路。
+// 改造任务 → 全部变体（含被拒/被取代）的完整链路。
 // collect 由 source.task_id 反查，任务缺失时为 null；
-// refinements 为涉及该源素材的全部改造任务（含失败与重试，按创建时间升序）。
+// refinements 为涉及该源素材的全部改造任务（含失败与重试，按创建时间升序）；
+// attempts 为该源素材的改造尝试（票 #115，按开始时间倒序，最新在前）。
 type MaterialTraceRsp struct {
 	Source      *SourceMaterialRsp `json:"source"`
 	Collect     *CollectTaskRsp    `json:"collect"`
 	Refinements []RefinementRsp    `json:"refinements"`
+	Attempts    []SourceAttemptRsp `json:"attempts"`
 	Assets      []AssetRsp         `json:"assets"`
+}
+
+// SourceAttemptRsp 改造尝试详情（票 #115，spec material-lineage §2.1/§2.2）：
+// 同一源素材每次改造的尝试记录，特征描述按尝试留存，界面可切换历次。
+// 按开始时间倒序给出（最新尝试在前）。
+type SourceAttemptRsp struct {
+	SourceID        string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
+	Attempt         int32     `json:"attempt" example:"2"`
+	TaskID          string    `json:"taskID" example:"665f1a2b3c4d5e6f70819444"`
+	MediaType       string    `json:"mediaType" example:"image" enums:"image,audio,video,model"`
+	Mode            string    `json:"mode" example:"regeneration" enums:"regeneration,transform"`
+	CaptionProfile  string    `json:"captionProfile" example:"vlm-caption"`
+	GenerateProfile string    `json:"generateProfile" example:"image-gen"`
+	Model           string    `json:"model" example:"flux-schnell"`
+	Caption         string    `json:"caption,omitempty"`
+	Status          string    `json:"status" example:"succeeded" enums:"pending,running,succeeded,failed"`
+	Error           string    `json:"error,omitempty"`
+	StartedAt       time.Time `json:"startedAt"`
+	FinishedAt      time.Time `json:"finishedAt"`
 }
 
 // ListVariantsRsp 源素材的变体列表。
@@ -255,14 +276,16 @@ type ListVariantsRsp struct {
 
 // AssetRsp 变体详情：生成参数（profile、模型、prompt、seed）可追溯（ADR-0003），
 // 含初筛结果（美学分与淘汰原因）。fileURL/snapshotURL 由路由层补全（票 #113），
-// 指向文件与 3D 快照端点，供全模态预览直引。
+// 指向文件与 3D 快照端点，供全模态预览直引。attempt 为所属改造尝试
+//（票 #115，存量数据为 1），status 含已被取代（superseded）。
 type AssetRsp struct {
 	AssetID      string    `json:"assetID" example:"665f1a2b3c4d5e6f70819999"`
 	SourceID     string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
 	TaskID       string    `json:"taskID" example:"665f1a2b3c4d5e6f70819444"`
 	VariantNo    int32     `json:"variantNo" example:"1"`
+	Attempt      int32     `json:"attempt" example:"1"`
 	MediaType    string    `json:"mediaType,omitempty" example:"image" enums:"image,audio,video,model"`
-	Status       string    `json:"status" example:"generated" enums:"generated,pending_review,published,rejected"`
+	Status       string    `json:"status" example:"generated" enums:"generated,pending_review,published,rejected,superseded"`
 	StorageKey   string    `json:"storageKey" example:"assets/665f/variant-1.png"`
 	Profile      string    `json:"profile" example:"gen-default"`
 	Model        string    `json:"model" example:"flux-schnell"`
