@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jzechen/toresa/pkg/common/limitread"
 	"k8s.io/klog/v2"
 )
 
@@ -120,7 +121,7 @@ func (a *ComfyUIAdapter) uploadInputFile(ctx context.Context, data []byte, name,
 		return "", fmt.Errorf("upload comfyui source %s failed with %w", leg, err)
 	}
 	defer rsp.Body.Close()
-	raw, err := readLimitedSize(rsp.Body, maxProviderBodySize)
+	raw, err := limitread.Read(rsp.Body, maxProviderBodySize)
 	if err != nil {
 		return "", err
 	}
@@ -300,42 +301,34 @@ func (a *ComfyUIAdapter) submitAndAwait(ctx context.Context, workflow map[string
 // 这里是已受理任务的执行侧超时）。产物提取见 comfyHistoryEntry（images/
 // gifs/videos 三键，#74 视频节点产物不再误判「无产物」）。
 func (a *ComfyUIAdapter) waitOutput(ctx context.Context, promptID string) (comfyOutputFile, error) {
-	deadline := time.Now().Add(a.waitTimeout)
-	for {
+	return pollComfyOutput(ctx, a, promptID, func() (comfyOutputFile, bool, error) {
 		raw, err := a.get(ctx, comfyHistoryPath+url.PathEscape(promptID))
 		if err != nil {
-			return comfyOutputFile{}, fmt.Errorf("poll comfyui history failed with %w", err)
+			return comfyOutputFile{}, false, fmt.Errorf("poll comfyui history failed with %w", err)
 		}
 		var history map[string]comfyHistoryEntry
 		if err := json.Unmarshal(raw, &history); err != nil {
-			return comfyOutputFile{}, fmt.Errorf("decode comfyui history failed with %w", err)
+			return comfyOutputFile{}, false, fmt.Errorf("decode comfyui history failed with %w", err)
 		}
 		entry, ok := history[promptID]
 		if ok {
 			if entry.Status != nil && entry.Status.StatusStr == "error" {
-				return comfyOutputFile{}, fmt.Errorf("comfyui workflow execution failed (profile %q): %s",
+				return comfyOutputFile{}, false, fmt.Errorf("comfyui workflow execution failed (profile %q): %s",
 					a.profile.Name, truncate(string(mustJSON(entry.Status.Messages)), 512))
 			}
 			if file, found := firstComfyOutput(&entry); found {
-				return file, nil
+				return file, true, nil
 			}
 			// 已完成却没有可下载的产物：workflow 模板缺 SaveImage/VHS 类输出
 			// 节点。立即报错而非空等到超时——否则每个变体白占本地 GPU 信号量
 			// 整个等待上限。
 			if entry.Status != nil && entry.Status.Completed {
-				return comfyOutputFile{}, fmt.Errorf("comfyui workflow %s completed but produced no output images (profile %q: template has no SaveImage/VHS-style output node?)",
+				return comfyOutputFile{}, false, fmt.Errorf("comfyui workflow %s completed but produced no output images (profile %q: template has no SaveImage/VHS-style output node?)",
 					promptID, a.profile.Name)
 			}
 		}
-		if time.Now().After(deadline) {
-			return comfyOutputFile{}, fmt.Errorf("comfyui workflow %s did not finish within %s", promptID, a.waitTimeout)
-		}
-		select {
-		case <-ctx.Done():
-			return comfyOutputFile{}, fmt.Errorf("poll comfyui history canceled with %w", ctx.Err())
-		case <-time.After(a.pollInterval):
-		}
-	}
+		return comfyOutputFile{}, false, nil
+	})
 }
 
 // viewLimited 拉取产物字节，limit 为该次下载的读取上限（评审规则第 7 条）：
@@ -355,7 +348,7 @@ func (a *ComfyUIAdapter) get(ctx context.Context, pathAndQuery string) ([]byte, 
 }
 
 // getLimited get 的带上限版本：读 limit+1 字节探测超限，超限报错而不返回
-// 截断数据（readLimitedSize 同款语义）。
+// 截断数据（limitread.Read 同款语义，#104 收敛）。
 func (a *ComfyUIAdapter) getLimited(ctx context.Context, pathAndQuery string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.profile.BaseURL+pathAndQuery, nil)
 	if err != nil {
@@ -366,7 +359,7 @@ func (a *ComfyUIAdapter) getLimited(ctx context.Context, pathAndQuery string, li
 		return nil, err
 	}
 	defer rsp.Body.Close()
-	data, err := readLimitedSize(rsp.Body, limit)
+	data, err := limitread.Read(rsp.Body, limit)
 	if err != nil {
 		return nil, err
 	}

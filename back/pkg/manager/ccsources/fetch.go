@@ -16,6 +16,7 @@ package ccsources
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jzechen/toresa/pkg/common/limitread"
 	"golang.org/x/time/rate"
 )
 
@@ -147,12 +149,14 @@ func (f *fetcher) Download(ctx context.Context, rawURL string, limit int64) ([]b
 		return nil, "", fmt.Errorf("download %s failed with status %d: %s", redact(rawURL), resp.StatusCode, body)
 	}
 	// 多读 1 字节探测超限：超限按失败处理，不把残缺文件当正常素材入库
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	// （limitread.Read 同款语义，#104 收敛；超限按文件语境重述错误信息）
+	data, err := limitread.Read(resp.Body, limit)
 	if err != nil {
+		var over *limitread.OverLimitError
+		if errors.As(err, &over) {
+			return nil, "", fmt.Errorf("file at %s exceeds %d bytes limit", redact(rawURL), limit)
+		}
 		return nil, "", fmt.Errorf("read download of %s failed with %w", redact(rawURL), err)
-	}
-	if int64(len(data)) > limit {
-		return nil, "", fmt.Errorf("file at %s exceeds %d bytes limit", redact(rawURL), limit)
 	}
 	contentType := resp.Header.Get("Content-Type")
 	if contentType == "" || contentType == "application/octet-stream" {
