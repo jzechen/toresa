@@ -50,6 +50,47 @@ func TestScoreOpenAICompatible(t *testing.T) {
 	require.InDelta(t, 6.5, rsp.Score, 1e-9)
 }
 
+// TestScoreVideoOpenAICompatible 视频初筛评分（#74）：视频字节以 video_url
+// 内容块（data URI 内嵌 base64）随 chat/completions 下发，解析出分数。
+func TestScoreVideoOpenAICompatible(t *testing.T) {
+	fake := newFakeOpenAI(t)
+	fake.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/chat/completions", r.URL.Path)
+		require.Equal(t, "Bearer sk-test", r.Header.Get("Authorization"))
+
+		var body map[string]interface{}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		messages := body["messages"].([]interface{})
+		content := messages[0].(map[string]interface{})["content"].([]interface{})
+		require.Len(t, content, 2)
+		videoPart := content[1].(map[string]interface{})
+		require.Equal(t, "video_url", videoPart["type"], "provider 扩展内容块，OpenAI 规范外的键")
+		videoURL := videoPart["video_url"].(map[string]interface{})
+		require.Equal(t, "data:video/mp4;base64,"+base64.StdEncoding.EncodeToString(fakeVideoBytes), videoURL["url"])
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"choices": []map[string]interface{}{
+				{"message": map[string]interface{}{"role": "assistant", "content": "7.5"}},
+			},
+		})
+	})
+
+	client := generation.NewClient(generation.ProviderProfile{
+		Name: "vl-score", Type: "score",
+		BaseURL: fake.server.URL, APIKey: "sk-test", Model: "vl-model",
+	})
+	rsp, err := client.Score(context.Background(), &generation.ScoreRequest{
+		VideoData:   fakeVideoBytes,
+		VideoFormat: "mp4",
+	})
+	require.NoError(t, err)
+	require.InDelta(t, 7.5, rsp.Score, 1e-9)
+}
+
+// fakeVideoBytes 假视频字节，作为视频型请求载荷。
+var fakeVideoBytes = []byte("fake-mp4-bytes")
+
 // TestScoreAdapter 评分模型不走 OpenAI 协议时按 Adapter 接入（ADR-0002）：
 // Adapter 从同一套 profile 配置读参数（baseURL/apiKey/model），
 // 以非标 JSON 协议请求评分。

@@ -8,14 +8,18 @@
 package generation
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"time"
+
+	openai "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/packages/param"
+	"github.com/openai/openai-go/v4/shared"
 
 	"github.com/jzechen/toresa/pkg/manager/config"
 	"k8s.io/klog/v2"
@@ -262,39 +266,53 @@ type GeneratedVideo struct {
 	Format string
 }
 
-// Client OpenAI 兼容协议生成客户端。
+// Client OpenAI 兼容协议生成客户端：chat/completions 与 images 请求/响应的
+// 协议编码由 openai-go v4（ADR-0008 同款 SDK）承担，本包只保留领域请求到
+// SDK 参数的互转与下载腿。
 type Client struct {
 	profile ProviderProfile
-	http    *http.Client
+	// client OpenAI 兼容协议客户端（chat/completions、images 腿）
+	client openai.Client
+	// http 下载腿：生成服务返回的临时图片 URL 为普通 HTTP GET，非 OpenAI 协议
+	http *http.Client
 }
 
 var _ Interface = (*Client)(nil)
 
 // NewClient 按 profile 构造 OpenAI 兼容客户端。
 func NewClient(profile ProviderProfile) *Client {
+	opts := []option.RequestOption{
+		option.WithBaseURL(profile.BaseURL),
+		// 请求级超时（平移自 http.Client.Timeout 语义）：覆盖请求与响应体读取全程
+		option.WithRequestTimeout(DefaultTimeout),
+		// 关闭 SDK 内建重试（默认 2 次）：手写版无重试，保持故障语义与
+		// 异步任务超时形态不变
+		option.WithMaxRetries(0),
+	}
+	// 凭证注入下沉到自定义 Doer（同 agent/loop.go，ADR-0008）：SDK 的凭证
+	// 守卫对带凭证请求强制 HTTPS，而本地明文 HTTP 的 OpenAI 兼容端点是既有
+	// 用法；守卫仅拦"带凭证"请求，故不走 WithAPIKey，改由 Doer 在守卫下层
+	// 注入 Authorization 头，明文 HTTP 与 HTTPS 端点均可直连。
+	if profile.APIKey != "" {
+		opts = append(opts, option.WithHTTPClient(bearerDoer(profile.APIKey)))
+	}
 	return &Client{
 		profile: profile,
+		client:  openai.NewClient(opts...),
 		http:    &http.Client{Timeout: DefaultTimeout},
 	}
 }
 
-// chatRequest/chatResponse 仅覆盖 OpenAI Chat Completions 的最小子集。
-type chatRequest struct {
-	Model    string        `json:"model"`
-	Messages []chatMessage `json:"messages"`
-}
+// bearerDoer SDK 自定义 Doer：在 SDK 凭证守卫下层为每个请求注入
+// `Authorization: Bearer <key>`（见 NewClient 选项处的说明）。实现 SDK 的
+// option.HTTPClient 接口（仅需 Do）；SDK 检查凭证时该请求尚未带
+// Authorization，守卫不生效。
+type bearerDoer string
 
-type chatMessage struct {
-	Role    string                   `json:"role"`
-	Content []map[string]interface{} `json:"content"`
-}
-
-type chatResponse struct {
-	Choices []struct {
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
-	} `json:"choices"`
+func (d bearerDoer) Do(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("Authorization", "Bearer "+string(d))
+	return http.DefaultClient.Do(req)
 }
 
 // Caption 实现见接口注释：user 消息携带 text 内容块加一个媒体内容块——
@@ -306,22 +324,19 @@ func (c *Client) Caption(ctx context.Context, req *CaptionRequest) (string, erro
 	if err != nil {
 		return "", err
 	}
-	body := chatRequest{
-		Model: c.profile.Model,
-		Messages: []chatMessage{{
-			Role:    "user",
-			Content: content,
+	params := openai.ChatCompletionNewParams{
+		Model: shared.ChatModel(c.profile.Model),
+		Messages: []openai.ChatCompletionMessageParamUnion{{
+			OfUser: &openai.ChatCompletionUserMessageParam{
+				Content: openai.ChatCompletionUserMessageParamContentUnion{OfArrayOfContentParts: content},
+			},
 		}},
 	}
 
-	raw, err := c.post(ctx, "/chat/completions", body)
+	klog.V(4).InfoS("generation chat request", "baseURL", c.profile.BaseURL, "model", c.profile.Model)
+	rsp, err := c.client.Chat.Completions.New(ctx, params)
 	if err != nil {
-		return "", fmt.Errorf("caption request failed with %w", err)
-	}
-
-	var rsp chatResponse
-	if err := json.Unmarshal(raw, &rsp); err != nil {
-		return "", fmt.Errorf("decode caption response failed with %w", err)
+		return "", fmt.Errorf("caption request failed with %w", providerError(err))
 	}
 	if len(rsp.Choices) == 0 {
 		return "", fmt.Errorf("caption response has no choices")
@@ -335,7 +350,7 @@ func (c *Client) Caption(ctx context.Context, req *CaptionRequest) (string, erro
 // input_audio 同一取舍）；三者互斥。
 // 注：video_url 的 data URI 形态以 DashScope qwen-vl 系模型卡为准核对
 // （CODING_STANDARDS 规则 8，docs/integrations/comfyui-adapter.md 真机核对项）。
-func (c *Client) captionContent(req *CaptionRequest) ([]map[string]interface{}, error) {
+func (c *Client) captionContent(req *CaptionRequest) ([]openai.ChatCompletionContentPartUnionParam, error) {
 	hasVideo := len(req.VideoData) > 0
 	hasAudio := len(req.AudioData) > 0
 	hasImage := req.ImageURL != ""
@@ -343,26 +358,26 @@ func (c *Client) captionContent(req *CaptionRequest) ([]map[string]interface{}, 
 	case hasVideo && (hasAudio || hasImage), hasAudio && hasImage:
 		return nil, fmt.Errorf("caption request accepts either ImageURL, AudioData or VideoData, not both")
 	case hasImage:
-		return []map[string]interface{}{
-			{"type": "text", "text": req.Prompt},
-			{"type": "image_url", "image_url": map[string]string{"url": req.ImageURL}},
+		return []openai.ChatCompletionContentPartUnionParam{
+			openai.TextContentPart(req.Prompt),
+			openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{URL: req.ImageURL}),
 		}, nil
 	case hasAudio:
-		audio, err := audioContentBlock(req.AudioData, req.AudioFormat)
+		audio, err := audioContentPart(req.AudioData, req.AudioFormat)
 		if err != nil {
 			return nil, err
 		}
-		return []map[string]interface{}{
-			{"type": "text", "text": req.Prompt},
+		return []openai.ChatCompletionContentPartUnionParam{
+			openai.TextContentPart(req.Prompt),
 			audio,
 		}, nil
 	case hasVideo:
-		video, err := videoContentBlock(req.VideoData, req.VideoFormat)
+		video, err := videoContentPart(req.VideoData, req.VideoFormat)
 		if err != nil {
 			return nil, err
 		}
-		return []map[string]interface{}{
-			{"type": "text", "text": req.Prompt},
+		return []openai.ChatCompletionContentPartUnionParam{
+			openai.TextContentPart(req.Prompt),
 			video,
 		}, nil
 	default:
@@ -370,81 +385,69 @@ func (c *Client) captionContent(req *CaptionRequest) ([]map[string]interface{}, 
 	}
 }
 
-// audioContentBlock 构造 input_audio 内容块（OpenAI 兼容多模态消息形态）：
+// audioContentPart 构造 input_audio 内容块（OpenAI 兼容多模态消息形态）：
 // data 字段为裸 base64 字符串（不带 data: 前缀），容器格式在单独的 format
-// 字段。载荷上限 maxCaptionAudioB64 对 caption 与评分（#84）同样适用——
-// 超限在客户端即报错，不让含糊的 provider 4xx 出现在异步任务里。
+// 字段（SDK 对空 format 按 omitzero 省略，与手写版一致）。载荷上限
+// maxCaptionAudioB64 对 caption 与评分（#84）同样适用——超限在客户端即报错，
+// 不让含糊的 provider 4xx 出现在异步任务里。
 // 注：OpenAI 规范为裸 base64；DashScope compatible-mode 对 input_audio 的
 // 实际接受形态在真机联调（#66）时核对。
-func audioContentBlock(data []byte, format string) (map[string]interface{}, error) {
+func audioContentPart(data []byte, format string) (openai.ChatCompletionContentPartUnionParam, error) {
 	b64 := base64.StdEncoding.EncodeToString(data)
 	if len(b64) >= maxCaptionAudioB64 {
-		return nil, fmt.Errorf("audio payload exceeds provider limit (base64 %d bytes, limit %d)",
+		return openai.ChatCompletionContentPartUnionParam{}, fmt.Errorf("audio payload exceeds provider limit (base64 %d bytes, limit %d)",
 			len(b64), maxCaptionAudioB64)
 	}
-	audio := map[string]interface{}{"data": b64}
-	if format != "" {
-		audio["format"] = format
-	}
-	return map[string]interface{}{"type": "input_audio", "input_audio": audio}, nil
+	return openai.InputAudioContentPart(openai.ChatCompletionContentPartInputAudioInputAudioParam{
+		Data:   b64,
+		Format: format,
+	}), nil
 }
 
-// videoContentBlock 构造 video_url 内容块（#74）：url 字段为 data URI 内嵌
+// videoContentPart 构造 video_url 内容块（#74）：url 字段为 data URI 内嵌
 // base64（云端 vl 模型不依赖 MinIO/源站可达性），容器格式进 MIME 段；缺省
 // mp4。载荷上限 maxCaptionVideoB64 对 caption 与评分（#74 初筛）同样适用。
-func videoContentBlock(data []byte, format string) (map[string]interface{}, error) {
+// video_url 是 DashScope vl 系的 provider 扩展内容块（OpenAI 规范外，SDK
+// 尚无对应变体）：借 text 变体的 extra fields 逃逸口下发——Omit 掉 text
+// 字段、覆盖 type、注入 video_url，线上报文与手写版逐键一致。
+func videoContentPart(data []byte, format string) (openai.ChatCompletionContentPartUnionParam, error) {
 	b64 := base64.StdEncoding.EncodeToString(data)
 	if len(b64) >= maxCaptionVideoB64 {
-		return nil, fmt.Errorf("video payload exceeds provider limit (base64 %d bytes, limit %d)",
+		return openai.ChatCompletionContentPartUnionParam{}, fmt.Errorf("video payload exceeds provider limit (base64 %d bytes, limit %d)",
 			len(b64), maxCaptionVideoB64)
 	}
 	mime := format
 	if mime == "" {
 		mime = "mp4"
 	}
-	return map[string]interface{}{
-		"type":      "video_url",
-		"video_url": map[string]string{"url": "data:video/" + mime + ";base64," + b64},
-	}, nil
-}
-
-// imageRequest 仅覆盖 OpenAI Images API 的最小子集；seed 为大量 OpenAI 兼容
-// 网关（DashScope/SiliconFlow 等）共用的扩展参数，保证产物可复现（ADR-0003）。
-type imageRequest struct {
-	Model          string `json:"model"`
-	Prompt         string `json:"prompt"`
-	N              int    `json:"n"`
-	Seed           int64  `json:"seed"`
-	Size           string `json:"size,omitempty"`
-	ResponseFormat string `json:"response_format,omitempty"`
-}
-
-type imageResponse struct {
-	Data []struct {
-		B64JSON string `json:"b64_json"`
-		URL     string `json:"url"`
-	} `json:"data"`
+	part := openai.ChatCompletionContentPartUnionParam{OfText: &openai.ChatCompletionContentPartTextParam{}}
+	part.OfText.SetExtraFields(map[string]any{
+		"text": param.Omit,
+		"type": "video_url",
+		"video_url": map[string]string{
+			"url": "data:video/" + mime + ";base64," + b64,
+		},
+	})
+	return part, nil
 }
 
 // GenerateImage 实现见接口注释：单图请求（n=1），seed 随请求下发。
+// seed 为大量 OpenAI 兼容网关（DashScope/SiliconFlow 等）共用的扩展参数，
+// 保证产物可复现（ADR-0003），SDK 尚无对应字段，经 extra fields 逃逸下发。
 func (c *Client) GenerateImage(ctx context.Context, req *GenerateRequest) (*GeneratedImage, error) {
-	body := imageRequest{
-		Model:          c.profile.Model,
+	params := openai.ImageGenerateParams{
+		Model:          openai.ImageModel(c.profile.Model),
 		Prompt:         req.Prompt,
-		N:              1,
-		Seed:           req.Seed,
-		Size:           req.Size,
-		ResponseFormat: "b64_json",
+		N:              param.NewOpt(int64(1)),
+		Size:           openai.ImageGenerateParamsSize(req.Size),
+		ResponseFormat: openai.ImageGenerateParamsResponseFormatB64JSON,
 	}
+	params.SetExtraFields(map[string]any{"seed": req.Seed})
 
-	raw, err := c.post(ctx, "/images/generations", body)
+	klog.V(4).InfoS("generation image request", "baseURL", c.profile.BaseURL, "model", c.profile.Model)
+	rsp, err := c.client.Images.Generate(ctx, params)
 	if err != nil {
-		return nil, fmt.Errorf("generate image request failed with %w", err)
-	}
-
-	var rsp imageResponse
-	if err := json.Unmarshal(raw, &rsp); err != nil {
-		return nil, fmt.Errorf("decode generate response failed with %w", err)
+		return nil, fmt.Errorf("generate image request failed with %w", providerError(err))
 	}
 	if len(rsp.Data) == 0 {
 		return nil, fmt.Errorf("generate response has no data")
@@ -471,38 +474,14 @@ func (c *Client) GenerateImage(ctx context.Context, req *GenerateRequest) (*Gene
 	return img, nil
 }
 
-// post 发送 JSON 请求并返回 2xx 响应体。
-func (c *Client) post(ctx context.Context, path string, body interface{}) ([]byte, error) {
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return nil, fmt.Errorf("marshal request failed with %w", err)
+// providerError 把 SDK 错误翻译回既有错误形态：非 2xx 的 API 错误保留
+// 状态码与截断后的响应体（异步任务日志可读），其余错误（网络/编码）原样透传。
+func providerError(err error) error {
+	var apiErr *openai.Error
+	if errors.As(err, &apiErr) {
+		return fmt.Errorf("provider returned %d: %s", apiErr.StatusCode, truncate(apiErr.RawJSON(), 512))
 	}
-
-	url := c.profile.BaseURL + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.profile.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.profile.APIKey)
-	}
-
-	klog.V(4).InfoS("generation request", "url", url, "model", c.profile.Model)
-	rsp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer rsp.Body.Close()
-
-	data, err := io.ReadAll(rsp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
-		return nil, fmt.Errorf("provider returned %d: %s", rsp.StatusCode, truncate(string(data), 512))
-	}
-	return data, nil
+	return err
 }
 
 // download 拉取生成服务返回的临时图片 URL。
