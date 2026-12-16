@@ -23,17 +23,20 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 	"k8s.io/klog/v2"
 )
 
-// 按谱系导出（票 #118，spec material-lineage §4 / ADR-0013 §5）：POST
-// /material/exports 接受 items 契约（source/caption/variant/snapshot）勾选
+// 按谱系导出（票 #118/#119，spec material-lineage §4 / ADR-0013 §5）：POST
+// /material/exports 接受 items 契约（source/caption/variant/snapshot/log）勾选
 // 谱系阶段产物，旧 assetIDs 契约折算为 variant 项合并；includeUpstream（默认
-// 开）补全选中项的源文件与对应尝试 caption。任意状态可导出，manifest 如实
-// 标注；图片源未归档时导出期触发按需归档，失败仅 warning 不阻断。创建后异步
-// 打包（素材文件在 MinIO，同步打包会撞请求超时），状态经 GetExport 轮询，
-// zip 经 GetExportFile 下载。logs 节与 includeDownstream 为 #119 范围，
-// 终审审计字段（reviewedBy/at/note）由 #120 填充。
+// 开）补全选中项的源文件与对应尝试 caption；includeDownstream（#119，默认关）
+// 对选中 source 带入该源全部尝试的变体/快照/caption/日志；includeLogs（默认
+// 开）随包每源一份 logs/<sourceID>.jsonl 谱系日志。任意状态可导出，manifest
+// 如实标注；图片源未归档时导出期触发按需归档，失败仅 warning 不阻断（警告
+// 同步进状态响应与 manifest）。创建后异步打包（素材文件在 MinIO，同步打包会
+// 撞请求超时），状态经 GetExport 轮询，zip 经 GetExportFile 下载。终审审计
+// 字段（reviewedBy/at/note）由 #120 填充。
 
 // exportCountLimit 单包选择项上限（spec §4.1），与 CreateExportReq 绑定校验一致
 // （绑定层逐字段校验，服务层校验 items+assetIDs 合并总数）。
@@ -42,12 +45,14 @@ const exportCountLimit = 500
 // exportSizeLimit 单包内容字节上限 1 GiB。（var 仅为测试收口留口子，生产恒为 1 GiB）
 var exportSizeLimit = int64(1) << 30
 
-// CreateExport 发起批量导出：归一化选择项、补全上游、请求期体积校验后创建
-// 导出包并异步打包。上限在请求期完成校验，超限直接 400 不静默截断：
-//   - 条数：items 与 assetIDs 合并去重后 >500 直接 400；
+// CreateExport 发起批量导出：归一化选择项、补全上游/完整谱系、请求期体积
+// 校验后创建导出包并异步打包。上限在请求期完成校验，超限直接 400 不静默截断：
+//   - 条数：items 与 assetIDs 合并去重后 >500 直接 400；includeDownstream 展开
+//     后的打包条目（#119）同样受 500 上限约束；
 //   - 体积：对变体/快照与已归档源素材对象 Head 真实大小求和（实际打包的是
 //     生成产物，尺寸与源图元数据无关，按源图宽高估算可被「源小变大」绕过）；
-//     未归档图片源对象尚不存在，不计入——归档后于打包期二次校验。
+//     未归档图片源对象与流程日志（#119）尚不可知，不计入——打包期按实际
+//     字节二次校验。
 func (h *Handler) CreateExport(ctx context.Context, req *dto.CreateExportReq) (*dto.CreateExportRsp, error) {
 	if h.store == nil {
 		return nil, errcode.ServerErr
@@ -64,11 +69,21 @@ func (h *Handler) CreateExport(ctx context.Context, req *dto.CreateExportReq) (*
 	}
 	includeUpstream := req.IncludeUpstream == nil || *req.IncludeUpstream
 	includeLogs := req.IncludeLogs == nil || *req.IncludeLogs
+	includeDownstream := req.IncludeDownstream != nil && *req.IncludeDownstream
 
-	// 解析选择项并补全上游：不存在的对象 404（与旧契约同语义）
-	plan, err := h.resolveExportPlan(ctx, items, includeUpstream)
+	// 解析选择项并补全上游/完整谱系：不存在的对象 404（与旧契约同语义）
+	plan, err := h.resolveExportPlan(ctx, items, includeUpstream, includeDownstream)
 	if err != nil {
 		return nil, err
+	}
+	// 完整谱系展开后的打包条目计入条数上限（spec §4.1 选择项 ≤500，#119：
+	// 补全后的条目计入，超限 400 不静默截断）；仅 downstream 展开复核——
+	// upstream 补全沿用票 #118 语义（只校验选择项）。
+	if includeDownstream {
+		if n := planEntryCount(plan); n > exportCountLimit {
+			klog.InfoS("export count limit exceeded after downstream expansion", "entries", n)
+			return nil, errcode.InvalidArgument
+		}
 	}
 
 	// 体积校验：逐对象 Head 真实大小求和（条数 ≤500，Head 开销可接受）
@@ -78,14 +93,15 @@ func (h *Handler) CreateExport(ctx context.Context, req *dto.CreateExportReq) (*
 
 	now := time.Now()
 	exp := mdb.Export{
-		Id_:             primitive.NewObjectID().Hex(),
-		AssetIDs:        variantIDsOf(items),
-		Items:           items,
-		IncludeUpstream: includeUpstream,
-		IncludeLogs:     includeLogs,
-		Status:          mdb.ExportPending,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		Id_:               primitive.NewObjectID().Hex(),
+		AssetIDs:          variantIDsOf(items),
+		Items:             items,
+		IncludeUpstream:   includeUpstream,
+		IncludeDownstream: includeDownstream,
+		IncludeLogs:       includeLogs,
+		Status:            mdb.ExportPending,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 	if _, err := h.expo.InsertOne(ctx, exp); err != nil {
 		return nil, fmt.Errorf("insert export failed with %w", err)
@@ -151,8 +167,8 @@ type captionKey struct {
 	attempt  int32
 }
 
-// exportPlan 解析后的导出计划：选择项 + includeUpstream 补全的全部随包产物，
-// 各类去重保序——zip 与 manifest 均按此顺序产出。
+// exportPlan 解析后的导出计划：选择项 + includeUpstream/includeDownstream 补全
+// 的全部随包产物，各类去重保序——zip 与 manifest 均按此顺序产出。
 type exportPlan struct {
 	sources     []mdb.SourceMaterial             // 涉及的源素材（选中 source 项 + 上游）
 	variants    []mdb.Asset                      // 选中的变体（variants/）
@@ -161,12 +177,23 @@ type exportPlan struct {
 	captions    map[captionKey]string            // caption 文本（尝试文档或存量回退）
 	attempts    map[captionKey]mdb.SourceAttempt // caption 键上的尝试文档（状态/参数）
 	tasks       map[string]mdb.RefineTask        // 变体所属改造任务（mode 兜底）
+	// logOnlySources 显式 log 选择项锚定的源素材（#119）：只为取谱系日志（含
+	// 采集任务锚点），不带入源文件与上游补全——与 sources 分列
+	logOnlySources []mdb.SourceMaterial
 }
 
-// resolveExportPlan 解析选择项并补全上游（spec §4.1）：variant/snapshot 选中时
-// 补全其源文件与对应尝试 caption；caption 选中时补全其源文件；source 选中不
-// 向下扩展（includeDownstream 为 #119）。选择项引用不存在的对象返回 NotFound。
-func (h *Handler) resolveExportPlan(ctx context.Context, items []mdb.ExportItem, includeUpstream bool) (*exportPlan, error) {
+// planEntryCount 打包条目数（zip 内容条目，与 manifest items 同口径）：源文件、
+// caption、变体与快照。includeDownstream 展开后的总数受 500 上限约束（spec
+// §4.1，#119：补全后的条目计入，超限 400 不静默截断）。
+func planEntryCount(plan *exportPlan) int {
+	return len(plan.sources) + len(plan.captionKeys) + len(plan.variants) + len(plan.snapshots)
+}
+
+// resolveExportPlan 解析选择项并补全上游/完整谱系（spec §4.1）：variant/snapshot
+// 选中时按 includeUpstream 补全其源文件与对应尝试 caption；caption 选中时补全
+// 其源文件；source 选中按 includeDownstream（#119）展开该源全部尝试的变体/
+// 快照/caption（与 upstream 正交）。选择项引用不存在的对象返回 NotFound。
+func (h *Handler) resolveExportPlan(ctx context.Context, items []mdb.ExportItem, includeUpstream, includeDownstream bool) (*exportPlan, error) {
 	plan := &exportPlan{
 		captions: map[captionKey]string{},
 		attempts: map[captionKey]mdb.SourceAttempt{},
@@ -174,7 +201,8 @@ func (h *Handler) resolveExportPlan(ctx context.Context, items []mdb.ExportItem,
 	}
 	seenSource := map[string]bool{}
 	var sourceOrder []string // 涉及的源素材 id（首现顺序，zip/manifest 顺序确定性）
-	seenAsset := map[string]bool{}
+	seenVariant := map[string]bool{}
+	seenSnapshot := map[string]bool{}
 	seenCaption := map[captionKey]bool{}
 	addSource := func(id string) {
 		if !seenSource[id] {
@@ -202,11 +230,50 @@ func (h *Handler) resolveExportPlan(ctx context.Context, items []mdb.ExportItem,
 		return nil, err
 	}
 
-	// 源素材 id 集合与 caption 集合（选中项 + 上游补全）
+	// includeDownstream（#119）：选中 source 项展开该源全部尝试的产物——
+	// 变体/快照任意状态（含 superseded 与 rejected），caption 全部尝试；
+	// 与 includeUpstream 正交（展开不依赖该开关）
+	downAssets := map[string][]mdb.Asset{}
+	downAttempts := map[string][]int32{}
+	if includeDownstream {
+		var selected []string
+		for _, it := range items {
+			if it.Kind == mdb.ExportKindSource {
+				selected = append(selected, it.ID)
+			}
+		}
+		if downAssets, downAttempts, err = h.loadSourceLineage(ctx, dedupeStrings(selected)); err != nil {
+			return nil, err
+		}
+	}
+
+	// 源素材 id 集合与 caption 集合（选中项 + 上游/下游补全）
 	for _, it := range items {
 		switch it.Kind {
 		case mdb.ExportKindSource:
 			addSource(it.ID)
+			if includeDownstream {
+				// 该源全部尝试的变体与快照（状态如实标注）
+				for _, a := range downAssets[it.ID] {
+					if !seenVariant[a.Id_] {
+						seenVariant[a.Id_] = true
+						plan.variants = append(plan.variants, a)
+					}
+					if a.SnapshotKey != "" && !seenSnapshot[a.Id_] {
+						seenSnapshot[a.Id_] = true
+						plan.snapshots = append(plan.snapshots, a)
+					}
+				}
+				// 全部尝试的 caption；无尝试文档的存量源素材按 1（回退
+				// source_material.caption，与详情页 CaptionCard 同语义）
+				attemptNos := downAttempts[it.ID]
+				if len(attemptNos) == 0 {
+					attemptNos = []int32{1}
+				}
+				for _, n := range attemptNos {
+					addCaption(it.ID, n)
+				}
+			}
 		case mdb.ExportKindCaption:
 			addSource(it.ID)
 			// attempt 缺省（0）→ 解析期取该源最新尝试
@@ -216,8 +283,8 @@ func (h *Handler) resolveExportPlan(ctx context.Context, items []mdb.ExportItem,
 			if !ok {
 				return nil, errcode.NotFound
 			}
-			if !seenAsset[a.Id_] {
-				seenAsset[a.Id_] = true
+			if !seenVariant[a.Id_] {
+				seenVariant[a.Id_] = true
 				plan.variants = append(plan.variants, a)
 			}
 			if includeUpstream {
@@ -229,14 +296,17 @@ func (h *Handler) resolveExportPlan(ctx context.Context, items []mdb.ExportItem,
 			if !ok || a.SnapshotKey == "" {
 				return nil, errcode.NotFound // 无快照的变体无可打包产物
 			}
-			if !seenAsset[a.Id_] {
-				seenAsset[a.Id_] = true
+			if !seenSnapshot[a.Id_] {
+				seenSnapshot[a.Id_] = true
 				plan.snapshots = append(plan.snapshots, a)
 			}
 			if includeUpstream {
 				addSource(a.SourceID)
 				addCaption(a.SourceID, normExportAttempt(a.Attempt))
 			}
+		case mdb.ExportKindLog:
+			// 显式日志项只锚定日志（#119）：不带入源文件与上游补全；
+			// 源素材文档在下方批量取（缺失同 404）
 		}
 	}
 
@@ -254,6 +324,29 @@ func (h *Handler) resolveExportPlan(ctx context.Context, items []mdb.ExportItem,
 		plan.sources = append(plan.sources, sm)
 	}
 
+	// log 选择项锚定的源素材（保序去重；缺失 404 与其他类别同语义）
+	var logOnlyOrder []string
+	seenLogOnly := map[string]bool{}
+	for _, it := range items {
+		if it.Kind == mdb.ExportKindLog && !seenLogOnly[it.ID] {
+			seenLogOnly[it.ID] = true
+			logOnlyOrder = append(logOnlyOrder, it.ID)
+		}
+	}
+	if len(logOnlyOrder) > 0 {
+		logDocs, err := h.loadSourcesByIDs(ctx, seenLogOnly)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range logOnlyOrder {
+			sm, ok := logDocs[id]
+			if !ok {
+				return nil, errcode.NotFound
+			}
+			plan.logOnlySources = append(plan.logOnlySources, sm)
+		}
+	}
+
 	// caption 文本解析（尝试文档 + 存量回退），并收集尝试文档与任务文档
 	if err := h.resolveExportCaptions(ctx, plan, sources); err != nil {
 		return nil, err
@@ -262,6 +355,43 @@ func (h *Handler) resolveExportPlan(ctx context.Context, items []mdb.ExportItem,
 		return nil, err
 	}
 	return plan, nil
+}
+
+// loadSourceLineage 一批源素材的全部尝试产物（#119 includeDownstream 展开）：
+// 变体按 (attempt, variant_no) 升序、任意状态（含 superseded 与 rejected）；
+// 尝试号取尝试文档（caption 键），无文档的源素材缺失键由调用方按 1 兜底。
+func (h *Handler) loadSourceLineage(ctx context.Context, sourceIDs []string) (map[string][]mdb.Asset, map[string][]int32, error) {
+	assets := map[string][]mdb.Asset{}
+	attempts := map[string][]int32{}
+	if len(sourceIDs) == 0 {
+		return assets, attempts, nil
+	}
+	cur, err := h.asset.Find(ctx, bson.D{{Key: "source_id", Value: bson.D{{Key: "$in", Value: sourceIDs}}}},
+		options.Find().SetSort(bson.D{{Key: "attempt", Value: 1}, {Key: "variant_no", Value: 1}}))
+	if err != nil {
+		return nil, nil, fmt.Errorf("find lineage assets failed with %w", err)
+	}
+	var docs []mdb.Asset
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, nil, fmt.Errorf("decode lineage assets failed with %w", err)
+	}
+	for _, a := range docs {
+		assets[a.SourceID] = append(assets[a.SourceID], a)
+	}
+
+	cur, err = h.attempt.Find(ctx, bson.D{{Key: "source_id", Value: bson.D{{Key: "$in", Value: sourceIDs}}}},
+		options.Find().SetSort(bson.D{{Key: "attempt", Value: 1}}))
+	if err != nil {
+		return nil, nil, fmt.Errorf("find lineage attempts failed with %w", err)
+	}
+	var attDocs []mdb.SourceAttempt
+	if err := cur.All(ctx, &attDocs); err != nil {
+		return nil, nil, fmt.Errorf("decode lineage attempts failed with %w", err)
+	}
+	for _, a := range attDocs {
+		attempts[a.SourceID] = append(attempts[a.SourceID], a.Attempt)
+	}
+	return assets, attempts, nil
 }
 
 // resolveExportCaptions 解析随包 caption 文本（spec §4.1 上游补全）：尝试文档
@@ -463,8 +593,8 @@ func (h *Handler) loadSourcesByIDs(ctx context.Context, ids map[string]bool) (ma
 }
 
 // runExport 执行打包：逐类取阶段产物写入 zip（sources/captions/variants/
-// snapshots + manifest.json，spec §4.2），图片源未归档时先按需归档（失败仅
-// warning，其余项照常打包）；产物入 MinIO（key 只由 exportID 决定，重试复写
+// snapshots/logs + manifest.json，spec §4.2），图片源未归档时先按需归档（失败
+// 仅 warning，其余项照常打包）；产物入 MinIO（key 只由 exportID 决定，重试复写
 // 同一对象，CODING_STANDARDS 规则 5），状态 pending → packing → ready；
 // 任一步失败置 failed 并记录原因。
 func (h *Handler) runExport(exp mdb.Export) {
@@ -513,7 +643,7 @@ func (h *Handler) runExport(exp mdb.Export) {
 func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.Buffer) ([]string, []string, error) {
 	// 打包期重新解析：创建后数据可能变化（素材被删等），以最新文档为准；
 	// 解析失败（如素材被删）按缺对象失败处理（此时无从锚定源，事件为空）
-	plan, err := h.resolveExportPlan(ctx, exp.Items, exp.IncludeUpstream)
+	plan, err := h.resolveExportPlan(ctx, exp.Items, exp.IncludeUpstream, exp.IncludeDownstream)
 	if err != nil {
 		return nil, nil, fmt.Errorf("resolve export items: %w", err)
 	}
@@ -599,14 +729,40 @@ func (h *Handler) packExportZip(ctx context.Context, exp mdb.Export, buf *bytes.
 		manifestItems = append(manifestItems, manifestSnapshotItem(&a, plan, &sm, name))
 	}
 
+	// 流程日志（spec §4.2 logs/<sourceID>.jsonl，#119）：includeLogs 开时随包
+	// 全部涉及源；显式 log 选择项的源无条件随包（显式勾选优先于全局开关）。
+	// 一行一事件（(at,_id) 升序），字节计入 1 GiB 上限。
+	logTargets := plan.logTargets(exp.IncludeLogs)
+	manifestLogs := make([]exportManifestLog, 0, len(logTargets))
+	for _, sm := range logTargets {
+		events, err := h.sourceLogEvents(ctx, sm)
+		if err != nil {
+			return sourceIDs, nil, err
+		}
+		data, err := marshalEventJSONL(events)
+		if err != nil {
+			return sourceIDs, nil, err
+		}
+		name := "logs/" + sm.Id_ + ".jsonl"
+		if err := add(name, data); err != nil {
+			return sourceIDs, nil, err
+		}
+		manifestLogs = append(manifestLogs, exportManifestLog{File: name, SourceID: sm.Id_})
+	}
+
 	// manifest.json 清单（spec §4.3）：谱系（stage/status/attempt/variantNo）、
-	// 生成参数、署名与许可证、归档状态与警告；logs 节为 #119 占位
+	// 生成参数、署名与许可证、归档状态与警告、日志文件清单。logs 节与包内日志
+	// 文件一致（#119：manifest 只列实际随包的文件，无日志则无该节）
+	logsSection := manifestLogs
+	if len(manifestLogs) == 0 {
+		logsSection = nil
+	}
 	manifest := exportManifest{
 		ExportedAt:        time.Now().UTC(),
 		IncludeUpstream:   exp.IncludeUpstream,
-		IncludeDownstream: false, // #119 引入
+		IncludeDownstream: exp.IncludeDownstream,
 		Items:             manifestItems,
-		Logs:              []exportManifestLog{},
+		Logs:              logsSection,
 		Warnings:          warnings,
 	}
 	meta, err := json.MarshalIndent(manifest, "", "  ")
@@ -641,6 +797,86 @@ func (p *exportPlan) sourceIDs() []string {
 	return ids
 }
 
+// logTargets 随包流程日志的目标源（#119，保序去重）：includeLogs 开 → 计划内
+// 全部涉及源各一份；显式 log 选择项的源无条件纳入（显式勾选优先于全局开关）。
+func (p *exportPlan) logTargets(includeLogs bool) []mdb.SourceMaterial {
+	seen := map[string]bool{}
+	out := make([]mdb.SourceMaterial, 0, len(p.sources)+len(p.logOnlySources))
+	add := func(sm mdb.SourceMaterial) {
+		if sm.Id_ == "" || seen[sm.Id_] {
+			return
+		}
+		seen[sm.Id_] = true
+		out = append(out, sm)
+	}
+	if includeLogs {
+		for _, sm := range p.sources {
+			add(sm)
+		}
+	}
+	for _, sm := range p.logOnlySources {
+		add(sm)
+	}
+	return out
+}
+
+// sourceLogEvents 单个源素材的谱系事件全集（logs/<sourceID>.jsonl 内容，spec
+// §5）：锚点为 source_id 及其采集任务与历次改造任务——与 #117 事件查询同构的
+// 多锚点 OR（任务级事件只落 task_id，条目级事件落 source_id；变体/初筛/终审
+// 级事件恒带 source_id，无需再按 asset 锚定）。按 (at, _id) 升序返回全量，
+// 不受查询端点 200 条上限约束（日志随素材长期保留，导出是全量带走）。
+func (h *Handler) sourceLogEvents(ctx context.Context, sm mdb.SourceMaterial) ([]mdb.MaterialEvent, error) {
+	taskIDs := make([]string, 0, 2)
+	if sm.TaskID != "" {
+		taskIDs = append(taskIDs, sm.TaskID)
+	}
+	// 历次改造任务（source_ids 数组多键索引，与详情页 RefinementsCard 同查询），
+	// 只取 _id
+	cur, err := h.refine.Find(ctx, bson.D{{Key: "source_ids", Value: sm.Id_}},
+		options.Find().SetProjection(bson.D{{Key: "_id", Value: 1}}))
+	if err != nil {
+		return nil, fmt.Errorf("find lineage refine tasks failed with %w", err)
+	}
+	var tasks []mdb.RefineTask
+	if err := cur.All(ctx, &tasks); err != nil {
+		return nil, fmt.Errorf("decode lineage refine tasks failed with %w", err)
+	}
+	for _, t := range tasks {
+		taskIDs = append(taskIDs, t.Id_)
+	}
+
+	anchors := bson.A{bson.D{{Key: "source_id", Value: sm.Id_}}}
+	for _, id := range taskIDs {
+		if id != "" {
+			anchors = append(anchors, bson.D{{Key: "task_id", Value: id}})
+		}
+	}
+	opts := options.Find().SetSort(bson.D{{Key: "at", Value: 1}, {Key: "_id", Value: 1}})
+	cur, err = h.events.Find(ctx, bson.D{{Key: "$or", Value: anchors}}, opts)
+	if err != nil {
+		return nil, fmt.Errorf("find lineage events failed with %w", err)
+	}
+	var events []mdb.MaterialEvent
+	if err := cur.All(ctx, &events); err != nil {
+		return nil, fmt.Errorf("decode lineage events failed with %w", err)
+	}
+	return events, nil
+}
+
+// marshalEventJSONL 事件序列 → JSONL（一行一事件，spec §5）：行结构与
+// GET /material/events 条目同形（detail 白名单由 EventDetail 类型保证，
+// 序列化不引入白名单之外的键）。
+func marshalEventJSONL(events []mdb.MaterialEvent) ([]byte, error) {
+	buf := &bytes.Buffer{}
+	enc := json.NewEncoder(buf)
+	for i := range events {
+		if err := enc.Encode(materialEventToRsp(&events[i])); err != nil {
+			return nil, fmt.Errorf("encode material event %s: %w", events[i].Id_, err)
+		}
+	}
+	return buf.Bytes(), nil
+}
+
 // ensureSourceFile 确保源素材有本地文件可打包（spec §4.1）：未归档图片源触发
 // 按需归档；不可得（归档失败/非图片源无本地文件）返回 warning 文案，调用方
 // 跳过该文件——单源失败不阻断整包。
@@ -662,13 +898,13 @@ func (h *Handler) ensureSourceFile(ctx context.Context, sm *mdb.SourceMaterial) 
 type exportManifest struct {
 	ExportedAt        time.Time            `json:"exportedAt"`
 	IncludeUpstream   bool                 `json:"includeUpstream"`
-	IncludeDownstream bool                 `json:"includeDownstream"` // 恒 false（#119 引入）
+	IncludeDownstream bool                 `json:"includeDownstream"` // #119：完整谱系开关如实记录
 	Items             []exportManifestItem `json:"items"`
-	Logs              []exportManifestLog  `json:"logs"` // #119 填充，本票恒空
+	Logs              []exportManifestLog  `json:"logs,omitempty"` // #119：随包日志清单（includeLogs 关且无显式 log 项时无该节）
 	Warnings          []string             `json:"warnings"`
 }
 
-// exportManifestLog 流程日志清单条目（#119 填充）。
+// exportManifestLog 流程日志清单条目（#119）：包内 JSONL 文件与所属源素材。
 type exportManifestLog struct {
 	File     string `json:"file"`
 	SourceID string `json:"sourceID"`
@@ -817,13 +1053,14 @@ func variantManifestFields(a *mdb.Asset, plan *exportPlan, sm *mdb.SourceMateria
 	}
 }
 
-// GetExport 查询导出包状态（pending|packing|ready|failed）。
+// GetExport 查询导出包状态（pending|packing|ready|failed）。Warnings 为打包
+// 警告（图片源归档失败等，票 #119：与 manifest.warnings 同步，其余项照常打包）。
 func (h *Handler) GetExport(ctx context.Context, req *dto.GetExportReq) (*dto.ExportRsp, error) {
 	exp, err := h.getExport(ctx, req.ExportID)
 	if err != nil {
 		return nil, err
 	}
-	return &dto.ExportRsp{ExportID: exp.Id_, Status: exp.Status}, nil
+	return &dto.ExportRsp{ExportID: exp.Id_, Status: exp.Status, Warnings: exp.Warnings}, nil
 }
 
 // getExport 按 ID 取导出包，不存在返回 NotFound。
