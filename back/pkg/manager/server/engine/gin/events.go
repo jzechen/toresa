@@ -19,7 +19,7 @@ import (
 // listMaterialEvents 流程日志查询（spec material-lineage §5，票 #116）。
 //
 //	@Summary		流程日志查询
-//	@Description	按谱系锚点（sourceID/taskID/assetID，至少一个）查询素材流程事件；stage 可选过滤，after 为 RFC3339 增量游标（返回 at > after 的事件，供任务进行中 3s 轮询增量），按 at 升序，limit ≤200。detail 为写入侧脱敏后的小对象（不含密钥/请求头/原始堆栈），业务端与管理端同形。
+//	@Description	按谱系锚点（sourceID/taskID/assetID，至少一个）查询素材流程事件，多锚点之间为 OR（同一素材的谱系事件分散在三个维度，详情页按谱系聚合一次取全）；stage 可选过滤，after 为 RFC3339 增量游标（返回 at > after 的事件，供任务进行中 3s 轮询增量），按 at 升序，limit ≤200。detail 为写入侧脱敏后的小对象（不含密钥/请求头/原始堆栈），业务端与管理端同形。
 //	@Tags			material
 //	@Produce		json
 //	@Param			sourceID	query		string							false	"按源素材 ID 过滤"

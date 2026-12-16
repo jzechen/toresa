@@ -463,9 +463,10 @@ type ExportFileRsp struct {
 }
 
 // ListMaterialEventsReq 流程事件查询（spec material-lineage §5，票 #116）：
-// 谱系锚点 sourceID/taskID/assetID 至少一个（避免全集合扫描）；stage 可选过滤；
-// after 为 RFC3339 增量游标（返回 at > after 的事件）；offset/limit 分页，
-// limit ≤200，按 at 升序。
+// 谱系锚点 sourceID/taskID/assetID 至少一个（避免全集合扫描），多锚点之间
+// 为 OR（同一素材的谱系事件分散在三个维度，详情页按谱系聚合一次取全）；
+// stage 可选过滤、after 为 RFC3339 增量游标（返回 at > after 的事件）与
+// 锚点取值为 AND；offset/limit 分页，limit ≤200，按 at 升序。
 type ListMaterialEventsReq struct {
 	SourceID string `form:"sourceID" binding:"omitempty,max=64"`
 	TaskID   string `form:"taskID" binding:"omitempty,max=64"`

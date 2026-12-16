@@ -162,6 +162,31 @@ func TestCollectTaskEvents(t *testing.T) {
 
 	// stage 过滤：archive 阶段在纯采集任务里无事件
 	require.Empty(t, listEvents(t, h, "taskID="+taskID+"&stage=archive"))
+
+	// 谱系聚合（多锚点 OR）：源维度 + 采集任务维度合并返回——任务级事件
+	//（started/page.done）只带 task_id，条目级事件带 source_id，详情页日志
+	// 页签一次拉全该源的完整故事（spec §5 按谱系聚合）
+	var savedSourceID string
+	for id := range savedBySource {
+		savedSourceID = id
+		break
+	}
+	merged := listEvents(t, h, "sourceID="+savedSourceID+"&taskID="+taskID+"&limit=200")
+	seenStarted := false
+	seenOwnSaved := false
+	for _, evt := range merged {
+		switch eventStr(evt, "event") {
+		case "collect.task.started", "collect.page.done":
+			seenStarted = true
+		case "collect.item.saved":
+			if eventStr(evt, "sourceID") == savedSourceID {
+				seenOwnSaved = true
+			}
+		}
+	}
+	require.True(t, seenStarted, "task 级事件应并入（OR 语义）")
+	require.True(t, seenOwnSaved, "该源条目级事件应并入")
+	require.Len(t, merged, len(events), "OR 结果 = task 全量事件（该源是此任务产物）")
 }
 
 // TestCollectTaskEventsFailureAndSkip 失败与跳过事件（#116 验收 1）：

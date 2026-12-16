@@ -411,8 +411,10 @@ const EVENTS_MAX_PAGES = 5
 const LOG_POLL_MS = 3000
 
 /** 流程日志页签：事件时间线（at 升序）+ 阶段筛选 + 增量轮询。
- * 阶段筛选走服务端参数（切换时重置游标重拉）；轮询只在采集/改造任务
- * 非终态时进行，以最后一条事件的 at 为 after 游标追加。 */
+ * 查询锚点 = sourceID + 该源的采集任务 ID（多锚点 OR）：任务级事件只带
+ * task_id，条目级事件带 source_id，一次拉全该源的谱系事件；阶段筛选走
+ * 服务端参数（切换时重置游标重拉）；轮询只在采集/改造任务非终态时进行，
+ * 以最后一条事件的 at 为 after 游标追加。 */
 function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialTraceRsp }) {
   const { t } = useTranslation()
   const [events, setEvents] = useState<MaterialEventRsp[]>([])
@@ -424,6 +426,9 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
   const taskActive =
     (trace.collect != null && !isCollectTerminal(trace.collect.status)) ||
     trace.refinements.some((r) => !isRefineTerminal(r.status))
+
+  /** 谱系锚点：源 + 其采集任务（collect 为 null 时仅源维度） */
+  const collectTaskID = trace.collect?.taskID
 
   /** 最后一条事件时间（增量游标）：ref 供轮询 tick 读取，避免重建定时器 */
   const cursorRef = useRef('')
@@ -440,7 +445,13 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
         let all: MaterialEventRsp[] = []
         let offset = 0
         for (let i = 0; i < EVENTS_MAX_PAGES; i++) {
-          const rsp = await listMaterialEvents({ sourceID, stage: stage || undefined, offset, limit: EVENTS_PAGE_LIMIT })
+          const rsp = await listMaterialEvents({
+            sourceID,
+            taskID: collectTaskID,
+            stage: stage || undefined,
+            offset,
+            limit: EVENTS_PAGE_LIMIT,
+          })
           all = all.concat(rsp.events)
           if (rsp.events.length < EVENTS_PAGE_LIMIT) break
           offset += rsp.events.length
@@ -455,7 +466,7 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
     return () => {
       cancelled = true
     }
-  }, [sourceID, stage])
+  }, [sourceID, collectTaskID, stage])
 
   // 任务非终态：3s 轮询增量（after=最后一条事件时间）
   useEffect(() => {
@@ -465,6 +476,7 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
         try {
           const rsp = await listMaterialEvents({
             sourceID,
+            taskID: collectTaskID,
             stage: stage || undefined,
             after: cursorRef.current || undefined,
             limit: EVENTS_PAGE_LIMIT,
@@ -476,7 +488,7 @@ function ProcessLogTab({ sourceID, trace }: { sourceID: string; trace: MaterialT
       })()
     }, LOG_POLL_MS)
     return () => clearInterval(timer)
-  }, [taskActive, sourceID, stage])
+  }, [taskActive, sourceID, collectTaskID, stage])
 
   return (
     <Card className="mb-4" data-testid="trace-log">
