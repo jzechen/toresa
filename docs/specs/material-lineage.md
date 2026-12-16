@@ -193,7 +193,7 @@ logs/<sourceID>.jsonl
 - 查询：`GET /material/events?sourceID=&taskID=&assetID=&stage=&after=<RFC3339>&offset=&limit=`，按 `at` 升序，`limit ≤200`。
 - 前端任务非终态时 3s 轮询增量（`after` = 最后一条事件时间）。
 - 日志随素材长期保留；`includeLogs` 时导出 JSONL，一行一事件。
-- 业务端只返回脱敏后的 `detail`；管理端 JWT 可见全量。
+- `detail` 白名单在写入侧保证脱敏（`mdb.EventDetail` 类型即边界：事件只能携带声明字段落库，密钥/请求头/原始堆栈进不了库），查询端点对业务端与管理端返回同形载荷（ADR-0013 §3 澄清）。
 
 ## 6. 终审审计
 
