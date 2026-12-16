@@ -50,41 +50,9 @@ func (h *Handler) emit(ctx context.Context, evt *mdb.MaterialEvent) {
 	}
 }
 
-// emitCollect 采集阶段事件（task_id 恒在，item 级事件带 source_id）。
-func (h *Handler) emitCollect(ctx context.Context, taskID, sourceID, event, level string, detail *mdb.EventDetail) {
-	evt := mdb.MaterialEvent{
-		TaskID: taskID,
-		Stage:  mdb.EventStageCollect,
-		Event:  event,
-		Level:  level,
-		Detail: mdb.EventDetail{},
-	}
-	if sourceID != "" {
-		evt.SourceID = sourceID
-	}
-	if detail != nil {
-		evt.Detail = *detail
-	}
-	h.emit(ctx, &evt)
-}
-
-// emitArchive 源文件归档事件（source_id 恒在）。
-func (h *Handler) emitArchive(ctx context.Context, sourceID, event, level string, detail *mdb.EventDetail) {
-	evt := mdb.MaterialEvent{
-		SourceID: sourceID,
-		Stage:    mdb.EventStageArchive,
-		Event:    event,
-		Level:    level,
-	}
-	if detail != nil {
-		evt.Detail = *detail
-	}
-	h.emit(ctx, &evt)
-}
-
 // emitCollectTaskStarted 采集任务开始（参数摘要：关键词/页数/类型/媒体类型）。
 func (h *Handler) emitCollectTaskStarted(ctx context.Context, task mdb.CollectTask) {
-	h.emitCollect(ctx, task.Id_, "", mdb.EventCollectTaskStarted, mdb.EventLevelInfo, &mdb.EventDetail{
+	h.emitLineage(ctx, mdb.EventStageCollect, task.Id_, "", "", 0, mdb.EventCollectTaskStarted, mdb.EventLevelInfo, &mdb.EventDetail{
 		Keyword:   task.Keyword,
 		Pages:     task.Pages,
 		MediaType: task.MediaType,
@@ -94,7 +62,7 @@ func (h *Handler) emitCollectTaskStarted(ctx context.Context, task mdb.CollectTa
 
 // emitCollectPageDone 一页采集完成（页内命中/入库数，非累计值）。
 func (h *Handler) emitCollectPageDone(ctx context.Context, taskID string, page, found, saved int32) {
-	h.emitCollect(ctx, taskID, "", mdb.EventCollectPageDone, mdb.EventLevelInfo, &mdb.EventDetail{
+	h.emitLineage(ctx, mdb.EventStageCollect, taskID, "", "", 0, mdb.EventCollectPageDone, mdb.EventLevelInfo, &mdb.EventDetail{
 		Page:  page,
 		Found: found,
 		Saved: saved,
@@ -103,7 +71,7 @@ func (h *Handler) emitCollectPageDone(ctx context.Context, taskID string, page, 
 
 // emitCollectItemSaved 单条源素材入库（source_id 落事件，详情页按源聚合可见）。
 func (h *Handler) emitCollectItemSaved(ctx context.Context, taskID, sourceID string) {
-	h.emitCollect(ctx, taskID, sourceID, mdb.EventCollectItemSaved, mdb.EventLevelInfo, nil)
+	h.emitLineage(ctx, mdb.EventStageCollect, taskID, sourceID, "", 0, mdb.EventCollectItemSaved, mdb.EventLevelInfo, nil)
 }
 
 // emitCollectItemSkipped 单条源素材未入库：reason 为短标识（duplicate/
@@ -115,17 +83,17 @@ func (h *Handler) emitCollectItemSkipped(ctx context.Context, taskID, sourceID, 
 		detail.Error = errMsg
 		level = mdb.EventLevelWarn
 	}
-	h.emitCollect(ctx, taskID, sourceID, mdb.EventCollectItemSkipped, level, &detail)
+	h.emitLineage(ctx, mdb.EventStageCollect, taskID, sourceID, "", 0, mdb.EventCollectItemSkipped, level, &detail)
 }
 
 // emitCollectTaskFailed 采集任务失败（错误消息，emit 内截断）。
 func (h *Handler) emitCollectTaskFailed(ctx context.Context, taskID, errMsg string) {
-	h.emitCollect(ctx, taskID, "", mdb.EventCollectTaskFailed, mdb.EventLevelError, &mdb.EventDetail{Error: errMsg})
+	h.emitLineage(ctx, mdb.EventStageCollect, taskID, "", "", 0, mdb.EventCollectTaskFailed, mdb.EventLevelError, &mdb.EventDetail{Error: errMsg})
 }
 
 // emitArchiveSucceeded 源文件归档成功（体积与耗时，spec §5 白名单内的摘要）。
 func (h *Handler) emitArchiveSucceeded(ctx context.Context, sourceID string, bytes int64, took time.Duration) {
-	h.emitArchive(ctx, sourceID, mdb.EventArchiveSourceSucceeded, mdb.EventLevelInfo, &mdb.EventDetail{
+	h.emitLineage(ctx, mdb.EventStageArchive, "", sourceID, "", 0, mdb.EventArchiveSourceSucceeded, mdb.EventLevelInfo, &mdb.EventDetail{
 		Bytes:      bytes,
 		DurationMs: took.Milliseconds(),
 	})
@@ -133,14 +101,16 @@ func (h *Handler) emitArchiveSucceeded(ctx context.Context, sourceID string, byt
 
 // emitArchiveFailed 源文件归档失败（error 级，错误消息经 emit 截断）。
 func (h *Handler) emitArchiveFailed(ctx context.Context, sourceID string, cause error) {
-	h.emitArchive(ctx, sourceID, mdb.EventArchiveSourceFailed, mdb.EventLevelError, &mdb.EventDetail{
+	h.emitLineage(ctx, mdb.EventStageArchive, "", sourceID, "", 0, mdb.EventArchiveSourceFailed, mdb.EventLevelError, &mdb.EventDetail{
 		Error: cause.Error(),
 	})
 }
 
-// emitLineage 谱系事件通用入口（#117 改造/初筛/终审阶段共用）：四级锚点
-// （task/source/asset/attempt）按需携带——任务级事件只带 task_id，条目级事件
-// 带 source_id(+attempt)，变体级事件再带 asset_id。
+// emitLineage 流程事件构造唯一入口（code-review S2：原 emitCollect/emitArchive/
+// emitExport 三个同形构造器并入，与 #117 的谱系事件同一形态）：stage 与四级
+// 锚点（task/source/asset/attempt）按需携带——任务级事件只带 task_id，条目级
+// 事件带 source_id(+attempt)，变体级事件再带 asset_id；锚点判空语义不变
+// （空串不携带，靠 bson omitempty 省略），detail 缺省为空对象。
 func (h *Handler) emitLineage(ctx context.Context, stage, taskID, sourceID, assetID string, attempt int32, event, level string, detail *mdb.EventDetail) {
 	evt := mdb.MaterialEvent{
 		TaskID:  taskID,
@@ -372,25 +342,11 @@ func materialEventToRsp(e *mdb.MaterialEvent) dto.MaterialEventRsp {
 	}
 }
 
-// emitExport 导出事件（spec §5 export 阶段，票 #118）：导出是跨源操作，按涉及
-// 的源素材各落一条（source_id 锚定，详情页时间线可见；一次导出涉及 N 个源即
-// N 条，事件量以导出条数上限为界）。失败以 error 级携带错误消息。
-func (h *Handler) emitExport(ctx context.Context, sourceID, event, level string, detail *mdb.EventDetail) {
-	evt := mdb.MaterialEvent{
-		SourceID: sourceID,
-		Stage:    mdb.EventStageExport,
-		Event:    event,
-		Level:    level,
-	}
-	if detail != nil {
-		evt.Detail = *detail
-	}
-	h.emit(ctx, &evt)
-}
-
-// emitExportPerSource 对导出涉及的每个源素材落一条导出事件。
+// emitExportPerSource 导出事件按涉及的源素材各落一条（spec §5 export 阶段，
+// 票 #118：source_id 锚定，详情页时间线可见；一次导出涉及 N 个源即 N 条，
+// 事件量以导出条数上限为界）。失败以 error 级携带错误消息。
 func (h *Handler) emitExportPerSource(ctx context.Context, sourceIDs []string, event, level string, detail *mdb.EventDetail) {
 	for _, sourceID := range sourceIDs {
-		h.emitExport(ctx, sourceID, event, level, detail)
+		h.emitLineage(ctx, mdb.EventStageExport, "", sourceID, "", 0, event, level, detail)
 	}
 }

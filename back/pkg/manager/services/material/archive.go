@@ -75,7 +75,7 @@ func (h *Handler) archiveSourceImage(ctx context.Context, sm *mdb.SourceMaterial
 	// 成功带体积与耗时；未配置存储/无远程 URL 属静态部署/数据问题，不发事件
 	//（每次预览都会重试，事件会被同一原因刷屏），仍由 klog 承载
 	startedAt := time.Now()
-	h.emitArchive(ctx, sm.Id_, mdb.EventArchiveSourceStarted, mdb.EventLevelInfo, nil)
+	h.emitLineage(ctx, mdb.EventStageArchive, "", sm.Id_, "", 0, mdb.EventArchiveSourceStarted, mdb.EventLevelInfo, nil)
 
 	data, contentType, err := downloadSourceFile(ctx, target)
 	if err != nil {
