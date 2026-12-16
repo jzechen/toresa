@@ -17,7 +17,10 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/jzechen/toresa/pkg/manager/config"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
+	managergin "github.com/jzechen/toresa/pkg/manager/server/engine/gin"
+	"github.com/jzechen/toresa/pkg/manager/services"
 	"github.com/stretchr/testify/require"
 )
 
@@ -174,4 +177,93 @@ func TestRefineFailureEvents(t *testing.T) {
 		require.NotContains(t, string(raw), "goroutine", "事件不得泄露堆栈")
 		require.NotContains(t, string(raw), "sk-", "事件不得泄露密钥")
 	}
+}
+
+// TestScreenVariantResultEvents 初筛结果事件（#117，spec §5 screen 阶段）：
+// 图像初筛逐变体落 screen.variant.result（分数/淘汰原因/级别），事件带
+// source/task/asset/attempt 四级锚点；评分调用序与变体处理序一致（确定性）。
+func TestScreenVariantResultEvents(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	// 评分按调用序循环取用：4 变体 → 2.5/7.5/2.5/7.5。wire 形状与音频评分
+	// 同款 OpenAI 兼容 chat/completions（parseScore 从回复提数字），复用假服务端
+	score := newFakeAudioScore(t, 2.5, 7.5)
+	mgo := startMongo(t)
+	cfg := newTestConfig(fakeOV.baseURL())
+	cfg.Generation = config.GenerationConfig{
+		Profiles: []config.ProviderProfile{
+			{Name: "vlm-caption", Type: "caption", BaseURL: fakeGen.server.URL, APIKey: "sk-cap", Model: "qwen-vl"},
+			{Name: "image-gen", Type: "generate", BaseURL: fakeGen.server.URL, APIKey: "sk-gen", Model: "wanx-v1"},
+			{Name: "image-score", Type: config.ProviderTypeScore, BaseURL: score.server.URL, APIKey: "sk-score", Model: "aesthetic-v1"},
+		},
+		Screening: config.ScreeningConfig{
+			Profile:            "image-score",
+			AestheticThreshold: 5,
+			DedupDistance:      10,
+		},
+	}
+	_, storageCfg := startMinIOStorage(t)
+	cfg.Storage = storageCfg
+	h := managergin.NewGinEngine(services.NewHandler(cfg, mgo)).CreateHandler()
+
+	sourceIDs := collectSomeSources(t, h, mgo, "dog", 1)
+	require.Len(t, sourceIDs, 2)
+	taskID := triggerImageRefinement(t, h, sourceIDs[:1], 4)
+
+	screened := listEvents(t, h, "taskID="+taskID+"&stage=screen&limit=200")
+	require.Len(t, screened, 4, "每变体一条初筛结果")
+	// 期望序列：低分淘汰 / 高分过筛 / 低分淘汰 / 与 v2 同图判重淘汰
+	wantScore := []float64{2.5, 7.5, 2.5, 7.5}
+	wantReason := []string{"score_below_threshold", "", "score_below_threshold", mdb.AssetRejectDuplicate}
+	wantLevel := []string{"warn", "info", "warn", "warn"}
+	for i, evt := range screened {
+		require.Equal(t, "screen", eventStr(evt, "stage"))
+		require.Equal(t, "screen.variant.result", eventStr(evt, "event"), "seq %d: %v", i, evt)
+		require.NotEmpty(t, eventStr(evt, "sourceID"))
+		require.NotEmpty(t, eventStr(evt, "assetID"), "初筛事件应带变体锚点")
+		require.Equal(t, float64(1), evt["attempt"])
+		detail := evt["detail"].(map[string]interface{})
+		require.Equal(t, wantScore[i], detail["score"], "seq %d", i)
+		require.Equal(t, wantLevel[i], eventStr(evt, "level"), "seq %d", i)
+		require.Equal(t, wantReason[i], detailStr(detail, "rejectReason"), "seq %d", i)
+	}
+}
+
+// detailStr 取事件 detail 字段字符串值（omitempty 缺省字段归空串）。
+func detailStr(detail map[string]interface{}, key string) string {
+	v, _ := detail[key].(string)
+	return v
+}
+
+// TestScreenVariantRuleEvent 初筛本地规则命中事件（#117：规则命中进事件，
+// 不止 klog）：超时长上限的音频变体被规则层淘汰，事件带 rule 短标识、
+// score_below_threshold 淘汰原因与 warn 级别。
+func TestScreenVariantRuleEvent(t *testing.T) {
+	ace := newFakeACEStep(t)
+	ace.payload = func(call int) []byte {
+		return screenWavTone(t, 8.0, screenToneAmp) // 8s，超过 4s 上限
+	}
+	score := newFakeAudioScore(t, 8)
+	h, mgo, store := audioScreeningEngine(t, ace, score, config.ScreeningConfig{
+		Audio: config.AudioScreeningConfig{
+			Profile:       "audio-score",
+			MaxDurationMs: 4000,
+		},
+	})
+
+	sourceID := insertWavAudioSource(t, mgo, store, "rule-evt", screenWavTone(t, 3.0, screenToneAmp))
+	terminal := triggerAudioRefinement(t, h, sourceID, 4)
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"])
+	taskID := terminal["taskID"].(string)
+
+	screened := listEvents(t, h, "taskID="+taskID+"&stage=screen&limit=200")
+	require.Len(t, screened, 4, "每变体一条初筛结果")
+	evt := screened[0]
+	require.Equal(t, "screen.variant.result", eventStr(evt, "event"))
+	require.Equal(t, "warn", eventStr(evt, "level"))
+	detail := evt["detail"].(map[string]interface{})
+	require.Equal(t, "max_duration", detail["rule"], "规则命中应进事件: %v", evt)
+	require.Equal(t, mdb.AssetRejectLowScore, detail["rejectReason"])
+	require.NotContains(t, detail, "score", "规则层淘汰不打分（0=无值哨兵，序列化省略）")
+	require.NotEmpty(t, eventStr(evt, "assetID"))
 }

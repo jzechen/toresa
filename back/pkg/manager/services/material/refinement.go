@@ -883,38 +883,44 @@ func (h *Handler) runAttempt(
 		// 4. 初筛：图像走美学评分 + 感知指纹判重，音频走三件套（#84：规则 +
 		//    云端打分 + chromaprint 判重），视频走容器规则 + 云端 vl 打分
 		//    （#74，指纹层 v1 缺席），3D 走规则 + 快照打分（#75，无指纹判重）；
-		//    未配置对应初筛时直接进入待审
+		//    未配置对应初筛时直接进入待审。命中规则记入流程事件（#117）。
 		status := mdb.AssetPendingReview
 		var score float64
 		var phash int64
 		var afp int64
 		var vfp int64
+		var rule string
 		var rejectReason string
+		screened := false
 		switch {
 		case legs.audioPolicy != nil:
 			var screenErr error
-			status, score, afp, rejectReason, screenErr = h.screenAudioVariant(ctx, legs.audioPolicy, imageData, variantFormat, sourceFP)
+			status, score, afp, rule, rejectReason, screenErr = h.screenAudioVariant(ctx, legs.audioPolicy, imageData, variantFormat, sourceFP)
 			if screenErr != nil {
 				return fmt.Errorf("screen variant %d: %w", i, screenErr)
 			}
+			screened = true
 		case legs.modelPolicy != nil:
 			var screenErr error
-			status, score, rejectReason, screenErr = h.screenModelVariant(ctx, legs.modelPolicy, imageData, snapshot)
+			status, score, rule, rejectReason, screenErr = h.screenModelVariant(ctx, legs.modelPolicy, imageData, snapshot)
 			if screenErr != nil {
 				return fmt.Errorf("screen variant %d: %w", i, screenErr)
 			}
+			screened = true
 		case legs.videoPolicy != nil:
 			var screenErr error
-			status, score, vfp, rejectReason, screenErr = h.screenVideoVariant(ctx, legs.videoPolicy, imageData, variantFormat)
+			status, score, vfp, rule, rejectReason, screenErr = h.screenVideoVariant(ctx, legs.videoPolicy, imageData, variantFormat)
 			if screenErr != nil {
 				return fmt.Errorf("screen variant %d: %w", i, screenErr)
 			}
+			screened = true
 		case legs.policy != nil:
 			var screenErr error
-			status, score, phash, rejectReason, screenErr = h.screenVariant(ctx, legs.policy, imageData)
+			status, score, phash, rule, rejectReason, screenErr = h.screenVariant(ctx, legs.policy, imageData)
 			if screenErr != nil {
 				return fmt.Errorf("screen variant %d: %w", i, screenErr)
 			}
+			screened = true
 		}
 
 		// 5. 变体入库：按 (source_id, attempt, variant_no) 幂等（重试不产生重复
@@ -946,8 +952,12 @@ func (h *Handler) runAttempt(
 		}
 
 		// 流程事件（#117）：变体生成入库（upsert 后发，asset_id 与落库记录一致
-		//——同尝试重试会复用旧 _id，事件锚点因此稳定）
+		//——同尝试重试会复用旧 _id，事件锚点因此稳定）；配置了初筛时随后发
+		// 初筛结果事件（同锚点，分数/规则命中/淘汰原因）
 		h.emitRefineVariantGenerated(ctx, task, sourceID, asset.Id_, attempt, i, seed, legs.generateProfile.Model)
+		if screened {
+			h.emitScreenVariantResult(ctx, task.Id_, sourceID, asset.Id_, attempt, i, score, rule, rejectReason)
+		}
 	}
 
 	// 6. 全部变体产出：源素材进入待审

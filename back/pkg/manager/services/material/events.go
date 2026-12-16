@@ -236,6 +236,21 @@ func (h *Handler) emitRefineVariantFailed(ctx context.Context, taskID, sourceID 
 	})
 }
 
+// emitScreenVariantResult 变体初筛结果（spec §5：分数/规则命中/淘汰原因）：
+// 过筛 info，被淘汰 warn；rule 为本地规则命中短标识（无本地规则层为空）。
+func (h *Handler) emitScreenVariantResult(ctx context.Context, taskID, sourceID, assetID string, attempt, variantNo int32, score float64, rule, rejectReason string) {
+	level := mdb.EventLevelInfo
+	if rejectReason != "" {
+		level = mdb.EventLevelWarn
+	}
+	h.emitLineage(ctx, mdb.EventStageScreen, taskID, sourceID, assetID, attempt, mdb.EventScreenVariantResult, level, &mdb.EventDetail{
+		VariantNo:    variantNo,
+		Score:        score,
+		Rule:         rule,
+		RejectReason: rejectReason,
+	})
+}
+
 // ListMaterialEvents 流程事件查询（spec §5）：按谱系锚点（sourceID/taskID/
 // assetID，至少一个）过滤，多锚点之间为 OR（同一素材的谱系事件分散在
 // source/task/asset 三个维度——任务级事件只带 task_id，条目级事件带
