@@ -13,6 +13,7 @@ package material_test
 // 复用 events_test.go 的 listEvents/eventStr 断言工具。
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -88,4 +89,89 @@ func TestRefineTaskEvents(t *testing.T) {
 	require.Equal(t, 2, captionOK)
 	require.Equal(t, 2, attemptStarted, "两源各一次 attempt.started")
 	require.Equal(t, 8, generated, "2 源 × 4 变体")
+}
+
+// TestRefineFailureEvents 失败路径事件（#117 验收 3：失败事件含错误消息、
+// 不泄露堆栈）：caption 故障 → caption.failed + attempt.failed + task.finished
+//（error 级收尾）；生成故障 → variant.failed（带变体序号与错误消息），
+// 两个失败链路都不出现 variant.generated。
+func TestRefineFailureEvents(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	fakeGen := newFakeGeneration(t)
+	_, storageCfg := startMinIOStorage(t)
+	h, mgo := newRefineTestEngine(t, fakeOV, fakeGen, storageCfg)
+
+	sourceIDs := collectSomeSources(t, h, mgo, "dog", 1)
+	require.Len(t, sourceIDs, 2)
+
+	// caption 故障：源素材改造失败（任务 1/1 失败）
+	fakeGen.setFailures(http.StatusInternalServerError, 0)
+	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
+		"sourceIDs":       sourceIDs[:1],
+		"captionProfile":  "vlm-caption",
+		"generateProfile": "image-gen",
+		"variantCount":    4,
+	})
+	taskID := data["taskID"].(string)
+	terminal := waitRefinementTerminal(t, h, taskID)
+	require.Equal(t, mdb.RefineTaskFailed, terminal["status"])
+
+	events := listEvents(t, h, "taskID="+taskID+"&limit=200")
+	require.NotEmpty(t, events)
+	last := events[len(events)-1]
+	require.Equal(t, "refine.task.finished", eventStr(last, "event"), "失败任务以 task.finished 收尾")
+	require.Equal(t, "error", eventStr(last, "level"))
+	require.NotEmpty(t, last["detail"].(map[string]interface{})["error"], "失败收尾应带错误消息")
+
+	captionFailed, attemptFailed := false, false
+	for _, evt := range events {
+		switch eventStr(evt, "event") {
+		case "caption.failed":
+			captionFailed = true
+			require.Equal(t, "error", eventStr(evt, "level"))
+			require.NotEmpty(t, evt["detail"].(map[string]interface{})["error"])
+		case "refine.attempt.failed":
+			attemptFailed = true
+			require.Equal(t, "error", eventStr(evt, "level"))
+		case "refine.variant.generated", "refine.variant.failed":
+			t.Fatalf("caption 未跑通不应有变体事件: %v", evt)
+		}
+	}
+	require.True(t, captionFailed, "应发 caption.failed")
+	require.True(t, attemptFailed, "应发 attempt.failed")
+
+	// 生成故障：新任务，caption 成功、变体 1 生成失败
+	fakeGen.setFailures(0, http.StatusInternalServerError)
+	data = doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/refinements", map[string]interface{}{
+		"sourceIDs":       sourceIDs[1:],
+		"captionProfile":  "vlm-caption",
+		"generateProfile": "image-gen",
+		"variantCount":    4,
+	})
+	taskID2 := data["taskID"].(string)
+	terminal2 := waitRefinementTerminal(t, h, taskID2)
+	require.Equal(t, mdb.RefineTaskFailed, terminal2["status"])
+
+	var variantFailed bool
+	for _, evt := range listEvents(t, h, "taskID="+taskID2+"&limit=200") {
+		switch eventStr(evt, "event") {
+		case "refine.variant.failed":
+			variantFailed = true
+			require.Equal(t, "error", eventStr(evt, "level"))
+			detail := evt["detail"].(map[string]interface{})
+			require.Equal(t, float64(1), detail["variantNo"], "首个变体即失败")
+			require.NotEmpty(t, detail["error"])
+		case "refine.variant.generated":
+			t.Fatalf("生成故障不应有 variant.generated: %v", evt)
+		}
+	}
+	require.True(t, variantFailed, "应发 refine.variant.failed")
+
+	// 脱敏（spec §5 / 验收 4）：错误消息入库，原始堆栈不入库
+	for _, evt := range append(listEvents(t, h, "taskID="+taskID+"&limit=200"), listEvents(t, h, "taskID="+taskID2+"&limit=200")...) {
+		raw, err := json.Marshal(evt)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "goroutine", "事件不得泄露堆栈")
+		require.NotContains(t, string(raw), "sk-", "事件不得泄露密钥")
+	}
 }
