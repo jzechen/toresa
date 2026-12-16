@@ -10,7 +10,8 @@ package agent
 // agent 工具集（spec §8，票 #13/#38/#87）：6 个业务端工具，管理端能力
 // （终审/settings/review-queue/单文件下载）不进工具集（ADR-0001 边界）。
 // 读工具直接执行；写工具一律先出示确认卡（pending_confirm），确认后才执行，
-// 结果回灌 loop 续跑。护栏：单条用户消息 ≤1 采集任务 + ≤1 批改造
+// 确认续跑经 ADK 原生 toolconfirmation（票 #107，见 adkturn.go）。护栏：
+// 单条用户消息 ≤1 采集任务 + ≤1 批改造
 //（图像与音频改造共用 refines 计数，#87），改造批 sourceIDs ≤ maxRefineSources；
 // 轮数上限由 loop 层强制。
 
@@ -370,7 +371,8 @@ func (s *turnState) dispatch(ctx context.Context, call agent.ToolCall) agent.Too
 	}
 }
 
-// executeConfirmed 执行已确认的写工具（确认卡流程：用户点确认后调用）。
+// executeConfirmed 执行已确认的写工具（确认卡流程：用户确认后，ADK 续跑
+// 重派原调用时经 adkTool.Run 转调，见 adkturn.go）。
 // 参数与护栏在暂停前已校验过，这里只做真正执行；失败以文本结果回灌，
 // 由模型向用户转述。
 func (s *turnState) executeConfirmed(ctx context.Context, tool, args string) string {
@@ -842,23 +844,28 @@ func firstNonEmpty(vals ...string) string {
 // ---- 确认卡持久化（agent_confirms）----
 
 // saveConfirm 落库待确认写工具调用，返回 confirmID。
-func (h *Handler) saveConfirm(ctx context.Context, chatID string, pause *agent.PendingWrite, msgs []agent.Message, state *turnState, roundsUsed int) (string, error) {
+// adk 会话锚点（sessionID/confirmCallID/windowLen）随卡保存：确认续跑
+// 以原生确认应答回灌挂起轮的 ADK 会话（见 ResolveConfirm / adkturn.go）。
+func (h *Handler) saveConfirm(ctx context.Context, chatID string, pause *agent.PendingWrite, msgs []agent.Message, state *turnState, roundsUsed int, adkSessionID, adkConfirmCallID string, windowLen int) (string, error) {
 	now := time.Now()
 	doc := mdb.AgentConfirm{
-		Id_:          primitive.NewObjectID().Hex(),
-		ChatID:       chatID,
-		Tool:         pause.Call.Function.Name,
-		Args:         pause.Call.Function.Arguments,
-		Summary:      pause.Summary,
-		CallID:       pause.Call.ID,
-		Messages:     agentMsgsToMdb(msgs, now),
-		ToolNames:    toolNames(),
-		CollectsUsed: state.collects,
-		RefinesUsed:  state.refines,
-		RoundsUsed:   roundsUsed,
-		Status:       mdb.AgentConfirmPending,
-		CreatedAt:    now,
-		ExpiresAt:    now.Add(contants.AgentConfirmTTL),
+		Id_:              primitive.NewObjectID().Hex(),
+		ChatID:           chatID,
+		Tool:             pause.Call.Function.Name,
+		Args:             pause.Call.Function.Arguments,
+		Summary:          pause.Summary,
+		CallID:           pause.Call.ID,
+		Messages:         agentMsgsToMdb(msgs, now),
+		ToolNames:        toolNames(),
+		AdkSessionID:     adkSessionID,
+		AdkConfirmCallID: adkConfirmCallID,
+		WindowLen:        windowLen,
+		CollectsUsed:     state.collects,
+		RefinesUsed:      state.refines,
+		RoundsUsed:       roundsUsed,
+		Status:           mdb.AgentConfirmPending,
+		CreatedAt:        now,
+		ExpiresAt:        now.Add(contants.AgentConfirmTTL),
 	}
 	if _, err := h.confirms.InsertOne(ctx, doc); err != nil {
 		return "", fmt.Errorf("save agent confirm failed with %w", err)

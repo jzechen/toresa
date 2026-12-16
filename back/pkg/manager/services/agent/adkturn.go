@@ -30,6 +30,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,6 +39,7 @@ import (
 	"github.com/jzechen/toresa/pkg/manager/agent/adk"
 	"github.com/jzechen/toresa/pkg/manager/config"
 	"github.com/jzechen/toresa/pkg/manager/dto"
+	"github.com/jzechen/toresa/pkg/manager/mdb"
 
 	adkagent "google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/agent/llmagent"
@@ -67,6 +69,13 @@ type adkTurnResult struct {
 	Text string
 	// Rounds 实际执行的 tool-call 轮数（含触发挂起的那轮）
 	Rounds int
+	// SessionID 本回合的 ADK 会话（挂起时保留，确认续跑复用）
+	SessionID string
+	// ConfirmCallID 挂起时 adk_request_confirmation 调用的 ID
+	// （确认续跑以此回灌应答，见 resumeAnchor）
+	ConfirmCallID string
+	// outcomeResult 续跑回合：确认调用重派的执行/取消结果（落链式确认卡快照）
+	outcomeResult string
 	// procMsgs 过程消息（assistant tool_calls / tool 结果），供入库与确认卡快照
 	procMsgs []agent.Message
 }
@@ -85,12 +94,27 @@ type adkTurn struct {
 	window []agent.Message // contextWindow 产物（[0]=系统提示词，勾选块紧随其后，末位为本条用户消息）
 	state  *turnState
 	emit   func(*dto.AgentEvent)
+	resume *resumeAnchor // 非 nil：确认续跑回合（票 #107）
 
-	rounds    int              // 已执行的 tool-call 轮数
-	procMsgs  []agent.Message  // 过程消息（assistant tool_calls / tool 结果），供入库与确认卡快照
-	lastText  string           // 最近一次模型轮文本（自然收尾即最终回复）
-	lastCalls []agent.ToolCall // 最近一次工具调用轮的调用序列（挂起批次过滤用）
-	pending   *agent.PendingWrite
+	rounds        int              // 已执行的 tool-call 轮数
+	procMsgs      []agent.Message  // 过程消息（assistant tool_calls / tool 结果），供入库与确认卡快照
+	lastText      string           // 最近一次模型轮文本（自然收尾即最终回复）
+	lastCalls     []agent.ToolCall // 最近一次工具调用轮的调用序列（挂起批次过滤用）
+	pending       *agent.PendingWrite
+	confirmCallID string // 挂起时 adk_request_confirmation 调用 ID（续跑应答锚点）
+	outcomeResult string // 续跑回合：确认调用重派的执行/取消结果（落确认卡快照，不落 agent_chats）
+}
+
+// resumeAnchor 确认续跑锚点（票 #107）：以 ADK 原生确认应答（对挂起轮
+// adk_request_confirmation 调用的 FunctionResponse）作为新回合输入回灌，
+// 框架据会话中的确认请求事件重派原调用——确认执行发生在框架内。
+type resumeAnchor struct {
+	// callID 挂起处原写工具调用的协议 ID（重派结果识别用）
+	callID string
+	// confirmCallID 挂起时 adk_request_confirmation 调用的 ID（应答回灌用）
+	confirmCallID string
+	// confirmed 用户决定：confirm=true / cancel=false
+	confirmed bool
 }
 
 // runADKTurn 用 ADK runner 执行一轮对话（读工具直执行、写工具挂起待确认）。
@@ -103,6 +127,55 @@ func (h *Handler) runADKTurn(
 	maxRounds int,
 	emit func(*dto.AgentEvent),
 ) (*adkTurnResult, error) {
+	return h.runADK(ctx, &adkTurnReq{window: window, state: state, maxRounds: maxRounds, emit: emit})
+}
+
+// resumeADKTurn 确认续跑回合（票 #107）：复用挂起轮的 ADK 会话，以确认应答
+// 回灌触发框架重派原写工具调用（confirm 执行 / cancel 回灌取消文本），
+// 后续模型轮经同一 runner 继续（链式确认卡在此自然产生）。
+// doc 为已领取的确认卡；remaining 为续跑模型调用预算（总预算 - 暂停前已用）。
+func (h *Handler) resumeADKTurn(
+	ctx context.Context,
+	doc *mdb.AgentConfirm,
+	state *turnState,
+	remaining int,
+	confirmed bool,
+	emit func(*dto.AgentEvent),
+) (*adkTurnResult, error) {
+	// 防御：窗口长度越界（历史遗留卡/损坏数据）直接失败，走 error 帧
+	if doc.WindowLen < 0 || doc.WindowLen > len(doc.Messages) {
+		return nil, fmt.Errorf("agent confirm %s window length %d out of bounds (%d messages)",
+			doc.Id_, doc.WindowLen, len(doc.Messages))
+	}
+	return h.runADK(ctx, &adkTurnReq{
+		// 窗口 = 快照中的对话窗口部分（前缀注入切片用；本条用户消息与
+		// 挂起轮过程消息由会话事件承载，不重复注入）
+		window:    mdbMsgsToAgent(doc.Messages[:doc.WindowLen]),
+		state:     state,
+		maxRounds: remaining,
+		emit:      emit,
+		sessionID: doc.AdkSessionID,
+		resume: &resumeAnchor{
+			callID:        doc.CallID,
+			confirmCallID: doc.AdkConfirmCallID,
+			confirmed:     confirmed,
+		},
+	})
+}
+
+// adkTurnReq 一轮 ADK 执行的输入（新回合 / 确认续跑共用装配）。
+type adkTurnReq struct {
+	window    []agent.Message
+	state     *turnState
+	maxRounds int
+	emit      func(*dto.AgentEvent)
+	// sessionID 非空表示确认续跑，复用挂起轮会话；空则新建单轮临时会话
+	sessionID string
+	resume    *resumeAnchor
+}
+
+// runADK 装配 ADK runner 并消费事件流（新回合与确认续跑的公共实现）。
+func (h *Handler) runADK(ctx context.Context, req *adkTurnReq) (*adkTurnResult, error) {
 	snap := h.conf.AgentSnapshot()
 	primary, err := adk.NewOpenAIModel(toADKEndpoint(snap.Primary))
 	if err != nil {
@@ -113,7 +186,7 @@ func (h *Handler) runADKTurn(
 		return nil, err
 	}
 
-	turn := &adkTurn{window: window, state: state, emit: emit}
+	turn := &adkTurn{window: req.window, state: req.state, emit: req.emit, resume: req.resume}
 	a, err := llmagent.New(llmagent.Config{
 		Name:                 "toresa-assistant",
 		Model:                adk.NewFailover(primary, fallback),
@@ -125,11 +198,13 @@ func (h *Handler) runADKTurn(
 		return nil, err
 	}
 
+	// 续跑必须复用挂起轮会话（确认请求事件在其中），缺失即失败；
+	// 新回合建单轮临时会话。
 	r, err := runner.New(runner.Config{
 		AppName:           adkAppName,
 		Agent:             a,
 		SessionService:    h.adkSessionService(),
-		AutoCreateSession: true,
+		AutoCreateSession: req.resume == nil,
 	})
 	if err != nil {
 		return nil, err
@@ -145,17 +220,46 @@ func (h *Handler) runADKTurn(
 
 	cfg := &adkagent.RunConfig{
 		StreamingMode: adkagent.StreamingModeSSE,
-		MaxLLMCalls:   maxRounds,
+		MaxLLMCalls:   req.maxRounds,
 		HTTPOptions:   &genai.HTTPOptions{Timeout: durPtr(agent.DefaultTimeout)},
 	}
-	sessionID := uuid.NewString()
-	defer h.cleanupSession(sessionID)
-	for ev, err := range r.Run(ctx, adkAppName, sessionID, genai.NewContentFromText(turn.userText(), genai.RoleUser), *cfg) {
+	sessionID := req.sessionID
+	if sessionID == "" {
+		sessionID = uuid.NewString()
+	}
+	res, err := h.consumeADKRun(ctx, r, sessionID, turn, cfg)
+	if err != nil {
+		// 回合失败（含续跑会话缺失）：会话状态已不可靠，清理
+		h.cleanupSession(sessionID)
+		return nil, err
+	}
+	if res.Paused {
+		// 挂起（含链式确认卡）：会话保留，确认续跑复用（锚点随确认卡落库）
+		return res, nil
+	}
+	// 终态：单轮临时会话用完即清（对话历史由 agent_chats 承载）
+	h.cleanupSession(sessionID)
+	return res, nil
+}
+
+// consumeADKRun 消费一次 invocation 的 ADK 事件流并聚合回合终态。
+func (h *Handler) consumeADKRun(
+	ctx context.Context,
+	r *runner.Runner,
+	sessionID string,
+	turn *adkTurn,
+	cfg *adkagent.RunConfig,
+) (*adkTurnResult, error) {
+	for ev, err := range r.Run(ctx, adkAppName, sessionID, turn.inputContent(), *cfg) {
 		if err != nil {
 			if errors.Is(err, adkagent.ErrLLMCallsLimitExceeded) {
 				// 轮数预算耗尽：模型调用数已等于 maxRounds（全部为工具轮），
 				// 不再调用模型，固定文案强制收尾（与原 loop 语义一致）
-				return &adkTurnResult{ForcedFinish: true, Rounds: turn.rounds, procMsgs: turn.procMsgs}, nil
+				return &adkTurnResult{
+					ForcedFinish: true, Rounds: turn.rounds, procMsgs: turn.procMsgs,
+					SessionID: sessionID, ConfirmCallID: turn.confirmCallID,
+					outcomeResult: turn.outcomeResult,
+				}, nil
 			}
 			return nil, err
 		}
@@ -165,9 +269,16 @@ func (h *Handler) runADKTurn(
 	}
 
 	if turn.pending != nil {
-		return &adkTurnResult{Paused: true, Pause: turn.pending, Rounds: turn.rounds, procMsgs: turn.procMsgs}, nil
+		return &adkTurnResult{
+			Paused: true, Pause: turn.pending, Rounds: turn.rounds, procMsgs: turn.procMsgs,
+			SessionID: sessionID, ConfirmCallID: turn.confirmCallID,
+			outcomeResult: turn.outcomeResult,
+		}, nil
 	}
-	return &adkTurnResult{Text: turn.lastText, Rounds: turn.rounds, procMsgs: turn.procMsgs}, nil
+	return &adkTurnResult{
+		Text: turn.lastText, Rounds: turn.rounds, procMsgs: turn.procMsgs,
+		SessionID: sessionID, outcomeResult: turn.outcomeResult,
+	}, nil
 }
 
 // adkSessionService ADK 会话服务（agent_adk_sessions 集合格式由
@@ -196,13 +307,35 @@ func (t *adkTurn) userText() string {
 	return ""
 }
 
+// inputContent 本回合的 runner 输入：新回合为本条用户消息；确认续跑为
+// ADK 原生确认应答（对挂起轮 adk_request_confirmation 调用的 FunctionResponse，
+// 框架据此重派原调用，见 resumeAnchor）。
+func (t *adkTurn) inputContent() *genai.Content {
+	if t.resume == nil {
+		return genai.NewContentFromText(t.userText(), genai.RoleUser)
+	}
+	return &genai.Content{Role: genai.RoleUser, Parts: []*genai.Part{{
+		FunctionResponse: &genai.FunctionResponse{
+			ID:       t.resume.confirmCallID,
+			Name:     toolconfirmation.FunctionCallName,
+			Response: map[string]any{"confirmed": t.resume.confirmed},
+		},
+	}}}
+}
+
 // consume 消费一个 ADK 事件：返回 true 表示回合已到终态（挂起），消费方停止。
 func (t *adkTurn) consume(ev *session.Event) bool {
 	if ev == nil {
 		return false
 	}
 	if isConfirmationRequestEvent(ev) {
-		// 写工具挂起：工具侧已记录 pending，事件流到此为终态
+		// 写工具挂起：记录确认请求调用 ID（确认续跑的应答锚点，随确认卡
+		// 落库），事件流到此为终态
+		for _, fc := range functionCallsOf(ev) {
+			if fc.Name == toolconfirmation.FunctionCallName {
+				t.confirmCallID = fc.ID
+			}
+		}
 		if t.pending == nil {
 			klog.Warningf("agent confirmation event without pending write tool")
 		}
@@ -226,6 +359,25 @@ func (t *adkTurn) consume(ev *session.Event) bool {
 		return false
 	}
 	if frs := functionResponsesOf(ev); len(frs) > 0 {
+		if t.resume != nil {
+			// 确认续跑回合（票 #107）：确认调用重派的执行/取消结果单独捕获
+			// ——只落确认卡快照、不落 agent_chats（与原续跑语义一致，快照
+			// 之外的对话重建由 ADK 会话承载）；确认应答本身的回显防御性跳过。
+			var rest []*genai.FunctionResponse
+			for _, fr := range frs {
+				switch {
+				case fr.Name == toolconfirmation.FunctionCallName:
+				case fr.ID == t.resume.callID:
+					t.outcomeResult = functionResponseText(fr)
+				default:
+					rest = append(rest, fr)
+				}
+			}
+			frs = rest
+			if len(frs) == 0 {
+				return false
+			}
+		}
 		// 工具结果事件：入库保全过程。挂起后，挂起调用本身与其后同批次的
 		// 调用结果不入库——确认续跑由快照重建对话，缺失结果由上层
 		// skippedToolResults 补「未执行」（与原 loop 语义一致）。
@@ -249,7 +401,8 @@ func (t *adkTurn) consume(ev *session.Event) bool {
 		return false
 	}
 	if fcs := functionCallsOf(ev); len(fcs) > 0 {
-		// 工具调用轮：计 1 轮，assistant 消息（复述文本 + 调用）入库
+		// 工具调用轮：计 1 轮，assistant 消息（复述文本 + 调用）入库。
+		// （确认续跑的框架重派不产独立调用事件，重派结果走上方 outcome 捕获。）
 		t.rounds++
 		t.lastText = contentText(ev.Content)
 		t.lastCalls = toolCallsFromGenai(fcs)
@@ -353,11 +506,22 @@ func (t *adkTool) ProcessRequest(ctx adkagent.Context, req *model.LLMRequest) er
 // Run 执行工具：读工具直执行回灌；写工具护栏通过后经 ADK 原生
 // toolconfirmation 挂起（PendingWrite 由回合记录，确认卡由上层落库出帧）。
 // 挂起建立失败时回灌明确错误文本，绝不静默执行或静默丢弃。
+// 确认续跑（票 #107）：确认应答回灌后框架重派原调用，按用户决定执行
+// （executeConfirmed，护栏与参数在挂起前已校验）或回灌取消文本。
 func (t *adkTool) Run(ctx adkagent.Context, args any) (map[string]any, error) {
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return map[string]any{"error": "参数序列化失败：" + err.Error()}, nil
 	}
+
+	// 确认续跑的框架重派：ToolConfirmation 非空即本次调用带用户决定。
+	if conf := ctx.ToolConfirmation(); conf != nil {
+		if !conf.Confirmed {
+			return map[string]any{"result": userCancelledWriteText}, nil
+		}
+		return toolResultToMap(t.turn.state.executeConfirmed(ctx, t.Name(), string(raw))), nil
+	}
+
 	call := agent.ToolCall{
 		ID:   ctx.FunctionCallID(),
 		Type: "function",
@@ -368,8 +532,8 @@ func (t *adkTool) Run(ctx adkagent.Context, args any) (map[string]any, error) {
 	}
 
 	// 挂起后同批次剩余调用（顺序执行器下排在本写工具之后）：不再执行、
-	// 不再出卡，以「未执行」结果回灌；确认续跑时由上层 skippedToolResults
-	// 补齐同样的文本（协议配对完整，与原 loop 语义一致）。
+	// 不再出卡，以「未执行」结果回灌；确认续跑时结果已随挂起轮会话保留
+	// （协议配对完整，与原 loop 语义一致）。
 	if t.turn.pending != nil {
 		return map[string]any{"result": skippedWriteText}, nil
 	}
@@ -395,6 +559,9 @@ func (t *adkTool) Run(ctx adkagent.Context, args any) (map[string]any, error) {
 // skippedWriteText 挂起后同批次剩余写工具调用的回灌文本（与 ResolveConfirm
 // 的 skippedToolResults 文案一致，见 tools.go）。
 const skippedWriteText = "（未执行）该调用随前一个写操作进入用户确认流程被中断，未执行；如需执行请重新发起。"
+
+// userCancelledWriteText 用户取消写操作的回灌文本（ADK 确认续跑的重派分支）。
+const userCancelledWriteText = "用户取消了该操作，未执行。请自然收尾：简要说明已取消、数据未变更，不要再次发起同样的写操作。"
 
 // adkTools 领域工具面 → ADK 工具列表（声明顺序 = 请求工具顺序，契约锁定）。
 func (t *adkTurn) adkTools() []tool.Tool {

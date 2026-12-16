@@ -29,9 +29,9 @@ type Interface interface {
 	// 返回 error 仅表示流开始前的失败（会话不存在/用户消息落库失败）；
 	// 流开始后的失败（模型双端失败/落库失败）经 error 帧吐出并返回 nil。
 	AppendAgentMessage(ctx context.Context, req *dto.SendAgentMessageReq, emit func(*dto.AgentEvent)) error
-	// ResolveConfirm 确认卡确认/取消（spec §7.5）：确认 → 执行写工具 →
-	// 结果回灌 loop 续跑（SSE 续流，可能再出下一张确认卡）；
-	// cancel → 以「用户取消」结果回灌，agent 收尾不执行。
+	// ResolveConfirm 确认卡确认/取消（spec §7.5）：确认/取消以 ADK 原生
+	// 确认应答回灌挂起轮会话，框架重派原写工具调用（确认执行/取消不执行）
+	// 并续跑（SSE 续流，可能再出下一张链式确认卡）。
 	// 返回 error 仅表示流开始前的失败（卡不存在/已处理→NotFound、过期→参数错误）。
 	ResolveConfirm(ctx context.Context, req *dto.ConfirmAgentReq, emit func(*dto.AgentEvent)) error
 }
