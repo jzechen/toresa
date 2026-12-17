@@ -5,19 +5,16 @@
  * 批量导出（spec §7.4，票 #36）：勾选多件 → 底部操作条发起导出 →
  * 轮询打包状态 → 就绪后触发 zip 下载。
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
-import {
-  BrowseAssetsRsp,
-  PublishedAsset,
-  assetFileURL,
-  browseAssets,
-} from '../../api/assets'
-import { EXPORT_COUNT_LIMIT, createExport, pollExportUntilDone } from '../../api/exports'
+import { PublishedAsset, assetFileURL } from '../../api/assets'
+import { EXPORT_COUNT_LIMIT } from '../../api/exports'
 import { resolveAPIURL } from '../../api/client'
-import { AgentSelectionItem, setAgentSelection } from '../../state/agentSelection'
-import { openAgentDrawer } from '../../state/agentDrawer'
+import { useBrowseAssetsQuery } from '@/queries/assets'
+import { useExportJob } from '@/hooks/useExportJob'
+import { errorMessage } from '@/lib/errors'
+import { AgentSelectionItem, setAgentSelection, openAgentDrawer } from '../../state/agent'
 import { MediaPreview } from '@/components/library/MediaPreview'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -56,55 +53,43 @@ export default function PublishedGridPage() {
   const [sortBy, setSortBy] = useState<'createdAt' | 'score'>('createdAt')
   const [order, setOrder] = useState<'asc' | 'desc'>('desc')
   const [offset, setOffset] = useState(0)
-
-  const [rsp, setRsp] = useState<BrowseAssetsRsp | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
   const [selected, setSelected] = useState<PublishedAsset | null>(null)
 
-  // 批量导出（票 #36）：勾选集合 + 打包进度
+  // 已上架浏览（服务端状态）：过滤/排序变化即重查并回到第一页
+  const query = useBrowseAssetsQuery({
+    keyword,
+    mediaType,
+    license: licenses.join(','),
+    sortBy,
+    order,
+    offset,
+    limit: PAGE_SIZE,
+  })
+  const rsp = query.data ?? null
+  const loading = query.isFetching
+  const error = errorMessage(query.error, t('published.errLoad'))
+
+  // 批量导出（票 #36）：勾选集合 + 打包进度（共享导出流程）
   const [checked, setChecked] = useState<Set<string>>(new Set())
-  const [exporting, setExporting] = useState(false)
-  const [exportMsg, setExportMsg] = useState('')
-  const [exportMsgIsError, setExportMsgIsError] = useState(false)
-
-
-  const load = useCallback(async (reqOffset: number) => {
-    setLoading(true)
-    setError('')
-    try {
-      const data = await browseAssets({
-        keyword,
-        mediaType,
-        license: licenses.join(','),
-        sortBy,
-        order,
-        offset: reqOffset,
-        limit: PAGE_SIZE,
-      })
-      setRsp(data)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('published.errLoad'))
-    } finally {
-      setLoading(false)
-    }
-  }, [keyword, mediaType, licenses, sortBy, order, t])
-
-  // 过滤/排序变化即重查并回到第一页
-  useEffect(() => {
-    setOffset(0)
-    load(0)
-  }, [load])
+  const {
+    exporting,
+    message: exportMsg,
+    messageIsError: exportMsgIsError,
+    runExport,
+    clearMessage,
+  } = useExportJob()
 
   const submitKeyword = (e: React.FormEvent) => {
     e.preventDefault()
     setKeyword(keywordInput.trim())
+    setOffset(0)
   }
 
   const toggleLicense = (code: string) => {
     setLicenses((prev) =>
       prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code],
     )
+    setOffset(0)
   }
 
   const toggleCheck = (assetID: string) => {
@@ -126,40 +111,16 @@ export default function PublishedGridPage() {
 
   const clearChecked = () => {
     setChecked(new Set())
-    setExportMsg('')
+    clearMessage()
   }
 
   /** 发起导出 → 轮询打包状态 → 就绪后触发 zip 下载（票 #36）。 */
   const startExport = async () => {
     if (exporting || checked.size === 0) return
-    setExporting(true)
-    setExportMsg(t('published.exportCreating'))
-    setExportMsgIsError(false)
-    try {
-      const { exportID } = await createExport({ assetIDs: [...checked] })
-      setExportMsg(t('published.exportPacking'))
-      const done = await pollExportUntilDone(exportID)
-      if (done.status === 'failed') {
-        setExportMsgIsError(true)
-        setExportMsg(t('published.exportFailed'))
-        return
-      }
-      // 就绪：借助隐藏 <a> 触发浏览器下载 zip
-      // （downloadURL 为后端下发的相对路径，先按 API_BASE 解析成绝对地址）
-      const link = document.createElement('a')
-      link.href = resolveAPIURL(done.downloadURL)
-      link.download = `toresa-export-${exportID}.zip`
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      setExportMsg(t('published.exportReady'))
-      setChecked(new Set())
-    } catch (err) {
-      setExportMsgIsError(true)
-      setExportMsg(err instanceof Error ? err.message : t('published.exportError'))
-    } finally {
-      setExporting(false)
-    }
+    await runExport(
+      { assetIDs: [...checked] },
+      { onSuccess: () => setChecked(new Set()) },
+    )
   }
 
   /** 勾选素材发给 agent（票 #38）：selection（id+title+prompt）随消息带入对话上下文 */
@@ -195,16 +156,37 @@ export default function PublishedGridPage() {
           </form>
           <div className="flex flex-wrap items-center gap-2">
             <Label className="text-xs font-normal text-muted-foreground">{t('published.mediaType')}</Label>
-            <select className={SELECT_CLS} value={mediaType} onChange={(e) => setMediaType(e.target.value)}>
+            <select
+              className={SELECT_CLS}
+              value={mediaType}
+              onChange={(e) => {
+                setMediaType(e.target.value)
+                setOffset(0)
+              }}
+            >
               <option value="">{t('common.all')}</option>
               <option value="image">{t('common.image')}</option>
             </select>
             <Label className="text-xs font-normal text-muted-foreground">{t('common.sort')}</Label>
-            <select className={SELECT_CLS} value={sortBy} onChange={(e) => setSortBy(e.target.value as 'createdAt' | 'score')}>
+            <select
+              className={SELECT_CLS}
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value as 'createdAt' | 'score')
+                setOffset(0)
+              }}
+            >
               <option value="createdAt">{t('published.sortCreatedAt')}</option>
               <option value="score">{t('published.sortScore')}</option>
             </select>
-            <select className={SELECT_CLS} value={order} onChange={(e) => setOrder(e.target.value as 'asc' | 'desc')}>
+            <select
+              className={SELECT_CLS}
+              value={order}
+              onChange={(e) => {
+                setOrder(e.target.value as 'asc' | 'desc')
+                setOffset(0)
+              }}
+            >
               <option value="desc">{t('common.desc')}</option>
               <option value="asc">{t('common.asc')}</option>
             </select>
@@ -326,7 +308,7 @@ export default function PublishedGridPage() {
             variant="outline"
             size="sm"
             disabled={offset === 0 || loading}
-            onClick={() => { const next = Math.max(0, offset - PAGE_SIZE); setOffset(next); load(next) }}
+            onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
           >
             {t('common.prevPage')}
           </Button>
@@ -337,7 +319,7 @@ export default function PublishedGridPage() {
             variant="outline"
             size="sm"
             disabled={offset + PAGE_SIZE >= total || loading}
-            onClick={() => { const next = offset + PAGE_SIZE; setOffset(next); load(next) }}
+            onClick={() => setOffset(offset + PAGE_SIZE)}
           >
             {t('common.nextPage')}
           </Button>

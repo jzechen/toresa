@@ -4,10 +4,10 @@
  * 阶段/级别筛选与服务端取值为 AND；offset 向后翻页；事件行由详情页同款
  * EventTimeline 组件渲染，带 source_id 的事件可跳回素材详情。
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { MaterialEventRsp, listMaterialEvents } from '../../api/library'
+import { useGlobalEventsQuery } from '@/queries/library'
 import { EVENT_LEVELS, EVENT_STAGES, EventRow, StageChip } from '@/components/library/EventTimeline'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -19,30 +19,12 @@ export function EventsPage() {
   const { t } = useTranslation()
   const [stage, setStage] = useState('')
   const [level, setLevel] = useState('')
-  const [events, setEvents] = useState<MaterialEventRsp[] | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(false)
 
-  const load = useCallback(
-    async (offset: number, replace: boolean) => {
-      setLoading(true)
-      setError(false)
-      try {
-        const rsp = await listMaterialEvents({ stage: stage || undefined, level: level || undefined, order: 'desc', offset, limit: PAGE_LIMIT })
-        setEvents((prev) => (replace ? rsp.events : (prev ?? []).concat(rsp.events)))
-      } catch {
-        setError(true)
-      } finally {
-        setLoading(false)
-      }
-    },
-    [stage, level],
-  )
-
-  // 初次加载与筛选变化：重拉首页（最新在前）
-  useEffect(() => {
-    void load(0, true)
-  }, [load])
+  // 初次加载与筛选变化：重拉首页（最新在前）；「加载更多」按 offset 续页
+  const query = useGlobalEventsQuery(stage, level, PAGE_LIMIT)
+  const events = query.data ? query.data.pages.flatMap((p) => p.events) : null
+  const loading = query.isFetching
+  const error = query.isError
 
   const loadedCount = events?.length ?? 0
 
@@ -91,9 +73,9 @@ export function EventsPage() {
             </ol>
           )}
           {/* 加载更多：offset 向后翻页（服务端 limit ≤200） */}
-          {!loading && !error && events !== null && loadedCount > 0 && loadedCount % PAGE_LIMIT === 0 && (
+          {!loading && !error && events !== null && loadedCount > 0 && query.hasNextPage && (
             <div className="pt-3 text-center">
-              <Button variant="outline" onClick={() => void load(loadedCount, false)} data-testid="events-load-more">
+              <Button variant="outline" onClick={() => void query.fetchNextPage()} data-testid="events-load-more">
                 {t('events.loadMore')}
               </Button>
             </div>

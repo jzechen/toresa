@@ -356,7 +356,7 @@ export interface UploadAudioSourceRsp {
 
 /** 上传自有音频源素材（multipart，管理端 JWT 门禁）：落 MinIO，挂虚拟来源
  * 「自有素材」，与采集素材同列可查、可取流试听、可被改造任务选中。
- * 未登录时 client 统一抛 401 并广播会话事件。 */
+ * 未登录时 client 统一抛 401 并清除 auth store 会话。 */
 export function uploadAudioSource(file: File, title?: string): Promise<UploadAudioSourceRsp> {
   const form = new FormData()
   form.append('file', file)

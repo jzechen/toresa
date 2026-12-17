@@ -11,28 +11,30 @@
  * 回复气泡经 Markdown 渲染（components/markdown.tsx）；用户气泡保持纯文本。
  * 流式期间发送键变「停止」：AbortController 中断 SSE，已收到的部分保留为普通消息。
  * 自动滚动只在接近底部时跟随，上翻历史不被拽回。
+ *
+ * 状态分层：会话列表/消息历史走 TanStack Query（queries/agent）；抽屉开关与
+ * 勾选素材走全局 agent store；流式气泡、输入、发送态为组件本地状态。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import {
   AgentChatMessage,
-  AgentChatSummary,
   AgentStreamAbortedError,
   AgentStreamEvent,
   PendingConfirm,
-  createChat,
-  getChatMessages,
-  listChats,
   streamAgentMessage,
   streamConfirm,
 } from '../../api/agent'
 import { ApiError } from '../../api/client'
-import { useAgentSelection } from '../../state/agentSelection'
+import { agentKeys, useChatMessagesQuery, useChatsQuery, useCreateChatMutation } from '@/queries/agent'
+import { useAgentSelection, useAgentStore } from '../../state/agent'
 import { Markdown } from '@/components/markdown'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { errorMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 
 interface Bubble {
@@ -65,19 +67,18 @@ const TOOL_KEYS: Record<string, string> = {
   trigger_refinement: 'agent.toolTriggerRefinement',
 }
 
-interface AgentDrawerProps {
-  /** 抽屉开合状态：由 AppShell 持有；关闭=平移出屏隐藏，组件不卸载（会话状态保留） */
-  open: boolean
-  /** 关闭抽屉（票 #50：抽屉由 AppShell 全局唤起，头部提供关闭按钮）。 */
-  onClose: () => void
-}
-
 /** 距底部小于该像素视为「贴底」，流式追加时才自动跟随滚动 */
 const PIN_THRESHOLD_PX = 80
 
-export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
+export default function AgentDrawer() {
   const { t } = useTranslation()
-  const [chats, setChats] = useState<AgentChatSummary[]>([])
+  const queryClient = useQueryClient()
+  // 抽屉开合由全局 agent store 持有：关闭=平移出屏隐藏，组件不卸载（会话状态保留）
+  const open = useAgentStore((s) => s.drawerOpen)
+  const onClose = useAgentStore((s) => s.closeDrawer)
+  const chatsQuery = useChatsQuery()
+  const chats = chatsQuery.data ?? []
+  const createChatMutation = useCreateChatMutation()
   const [chatID, setChatID] = useState<string>('')
   const [bubbles, setBubbles] = useState<Bubble[]>([])
   const [input, setInput] = useState('')
@@ -91,17 +92,31 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
   const pinnedRef = useRef(true)
   /** 本轮流式的中断器：停止生成用 */
   const abortRef = useRef<AbortController | null>(null)
+  const messagesQuery = useChatMessagesQuery(chatID)
+  const { refetch: refetchMessages, data: messagesData } = messagesQuery
+  /** 已同步到本地气泡的消息数据：避免同一份查询数据重复覆盖流式本地状态 */
+  const appliedMessagesRef = useRef<{ chatID: string; data: AgentChatMessage[] } | null>(null)
 
-  const refreshChats = useCallback(async () => {
-    try {
-      const rsp = await listChats(0, 50)
-      setChats(rsp.chats)
-      return rsp.chats
-    } catch (e) {
-      setListError(e instanceof Error ? e.message : t('agent.errList'))
-      return []
-    }
-  }, [t])
+  const chatsError = errorMessage(chatsQuery.error, t('agent.errList'))
+  const messagesError = errorMessage(messagesQuery.error, t('agent.errLoadChat'))
+  const shownError = listError || messagesError || chatsError
+
+  const refreshChats = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: agentKeys.chats() })
+  }, [queryClient])
+
+  // 服务端消息历史同步为本地气泡（流式增量仍由 consumeStream 本地维护）
+  useEffect(() => {
+    if (!chatID || !messagesData) return
+    const applied = appliedMessagesRef.current
+    if (applied && applied.chatID === chatID && applied.data === messagesData) return
+    appliedMessagesRef.current = { chatID, data: messagesData }
+    setBubbles(
+      messagesData
+        .filter((m) => m.role !== 'system')
+        .map((m) => ({ uid: m.id, role: m.role, content: m.content, id: m.id })),
+    )
+  }, [chatID, messagesData])
 
   // 消息流追加时贴底跟随（用户上翻后不再拽回，见 pinnedRef）
   useEffect(() => {
@@ -111,50 +126,45 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
   }, [bubbles])
 
   const switchChat = useCallback(
-    async (id: string) => {
+    (id: string) => {
       if (sending) return
       pinnedRef.current = true
+      if (id === chatID) {
+        // 点当前会话：等价于重新拉取历史消息
+        appliedMessagesRef.current = null
+        if (id) void refetchMessages()
+      }
       setChatID(id)
       setBubbles([])
-      if (!id) return
-      try {
-        const rsp = await getChatMessages(id)
-        setBubbles(
-          rsp.messages
-            .filter((m) => m.role !== 'system')
-            .map((m) => ({ uid: m.id, role: m.role, content: m.content, id: m.id })),
-        )
-      } catch (e) {
-        setListError(e instanceof Error ? e.message : t('agent.errLoadChat'))
-      }
     },
-    [t, sending],
+    [sending, chatID, refetchMessages],
   )
 
   // 首次进入：拉会话列表，选中最近会话；没有则不预建（点「新建会话」才建）。
-  // 定义在 switchChat 之后：effect 引用后声明的变量会在初始化前触达。
+  const autoSelectedRef = useRef(false)
   useEffect(() => {
-    void (async () => {
-      const chats = await refreshChats()
-      if (chats.length > 0) void switchChat(chats[0].chatID)
-    })()
-  }, [refreshChats, switchChat])
+    if (autoSelectedRef.current || chatsQuery.data === undefined) return
+    autoSelectedRef.current = true
+    if (chatsQuery.data.length > 0) {
+      pinnedRef.current = true
+      appliedMessagesRef.current = null
+      setChatID(chatsQuery.data[0].chatID)
+      setBubbles([])
+    }
+  }, [chatsQuery.data])
 
   const newChat = useCallback(async () => {
     if (sending) return
     try {
-      const rsp = await createChat()
+      const rsp = await createChatMutation.mutateAsync()
       setListError('')
-      setChats((prev) => [
-        { chatID: rsp.chatID, summary: '', updatedAt: new Date().toISOString() },
-        ...prev,
-      ])
+      appliedMessagesRef.current = null
       setChatID(rsp.chatID)
       setBubbles([])
     } catch (e) {
-      setListError(e instanceof Error ? e.message : t('agent.errNewChat'))
+      setListError(errorMessage(e, t('agent.errNewChat')))
     }
-  }, [t, sending])
+  }, [t, sending, createChatMutation])
 
   /** 是否有待操作的确认卡（此时禁用输入，先处理卡片） */
   const hasPendingConfirm = bubbles.some((b) => b.confirm?.status === 'pending')
@@ -215,7 +225,7 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
     } finally {
       abortRef.current = null
       setSending(false)
-      void refreshChats()
+      refreshChats()
     }
   }
 
@@ -310,8 +320,8 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
           </div>
           {historyOpen && (
             <div className="flex flex-1 flex-col gap-1 overflow-auto p-2">
-              {listError && <p className="text-xs text-muted-foreground">{listError}</p>}
-              {chats.length === 0 && !listError && (
+              {shownError && <p className="text-xs text-muted-foreground">{shownError}</p>}
+              {chats.length === 0 && !shownError && (
                 <p className="text-xs text-muted-foreground">{t('agent.noChats')}</p>
               )}
               {chats.map((c) => (
@@ -321,7 +331,7 @@ export default function AgentDrawer({ open, onClose }: AgentDrawerProps) {
                     'flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-accent disabled:cursor-default',
                     c.chatID === chatID && 'bg-accent font-semibold text-primary',
                   )}
-                  onClick={() => void switchChat(c.chatID)}
+                  onClick={() => switchChat(c.chatID)}
                   disabled={sending}
                   title={c.summary || t('agent.emptyChat')}
                   aria-current={c.chatID === chatID || undefined}

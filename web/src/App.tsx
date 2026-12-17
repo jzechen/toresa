@@ -7,7 +7,6 @@
  *   未登录 / 会话过期 / 任意 API 401 → 回登录页。
  * - 不再「未匹配路由兜底到采集页」：未知路径显式 404（票 #50）。
  */
-import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, Navigate, Route, Routes } from 'react-router-dom'
 import CollectPage from './pages/collect/CollectPage'
@@ -21,7 +20,7 @@ import ApiCataloguePage from './pages/admin/ApiCataloguePage'
 import { AppShell } from './components/layout/AppShell'
 import { LoginPage } from './pages/LoginPage'
 import { Card, CardContent } from '@/components/ui/card'
-import { SESSION_EXPIRED_EVENT, getToken, sessionExpired } from './api/client'
+import { selectLoggedIn, useAuthStore } from './state/auth'
 
 /** 管理区门控（ADR-0006）：未登录访问 → 回登录页，登录后回跳由登录页落入管理区。
  *  定义在模块层：组件若在 App 渲染期内创建，每次渲染都会得到新组件类型导致整树重挂载。 */
@@ -30,16 +29,7 @@ function RequireLogin({ loggedIn, children }: { loggedIn: boolean; children: Rea
 }
 
 export default function App() {
-  const [loggedIn, setLoggedIn] = useState(
-    () => getToken() !== null && !sessionExpired(),
-  )
-
-  // 任意 API 返回 401（会话过期）时切回登录页
-  useEffect(() => {
-    const onExpired = () => setLoggedIn(false)
-    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired)
-    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired)
-  }, [])
+  const loggedIn = useAuthStore(selectLoggedIn)
 
   return (
     <Routes>
@@ -49,12 +39,12 @@ export default function App() {
           loggedIn ? (
             <Navigate to="/admin/review" replace />
           ) : (
-            <LoginPage onLoggedIn={() => setLoggedIn(true)} />
+            <LoginPage />
           )
         }
       />
       <Route
-        element={<AppShell loggedIn={loggedIn} onLoggedOut={() => setLoggedIn(false)} />}
+        element={<AppShell />}
       >
         {/* 业务区：匿名可达 */}
         <Route index element={<LibraryPage />} />

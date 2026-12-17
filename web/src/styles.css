@@ -2,7 +2,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-/* 深色判定走 .dark 类（由 ThemeProvider / index.html 内联脚本控制），
+/* 深色判定走 .dark 类（由 state/preferences 主题 store / index.html 内联脚本控制），
    覆盖 Tailwind 默认的 prefers-color-scheme 变体 */
 @custom-variant dark (&:is(.dark *));
 

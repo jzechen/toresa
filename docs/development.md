@@ -21,7 +21,7 @@ MVP 集成测试（`back/pkg/manager/services/material` 等）基于 testcontain
 make test-one PKG=./pkg/manager/services/material/
 ```
 
-**完整门禁是 `make check`** = `fmt`（gofmt 检查）+ `test` + `test-web`（前端构建）一条命令跑完，推送/合并前用它，勿只跑 `test`。
+**完整门禁是 `make check`** = `fmt`（gofmt 检查）+ `test` + `test-web`（前端构建）一条命令跑完，推送/合入 main 前用它，勿只跑 `test`。**纯 `web/` 改动**的逐票/合并前门禁用 `make check-web`（= `fmt` + `test-web`），避免白等全量 Go 测试；改过后端或并网时仍跑完整 `make check`。
 
 手动等价命令（Windows/Podman 等无 make 环境用这个）：
 
@@ -64,6 +64,22 @@ go test -p 1 ./...
 
 **新增测试不得硬编码机器特定路径或主机地址**（docs/CODING_STANDARDS.md 规则），用 testcontainers 或上述环境变量开关。
 
+## 前端本地冒烟
+
+前端行为回归目前没有单测框架，真机验证用仓库内冒烟脚本 `web/scripts/smoke.py`（Playwright Python headless；本机未装时按开发机 Playwright 路径通过 `PYTHON=...` 覆盖）：
+
+```bash
+make dev                    # manager（9302），日志 tee 到 /tmp/toresa-manager.log
+cd web && bun run dev       # vite dev（5173，直连 9302，无 proxy）
+# 另一个终端，仓库根：
+make smoke-web              # 等价于 cd web && $(PYTHON) scripts/smoke.py
+```
+
+- 覆盖：素材库（勾选/翻页清选/重查）、采集（空关键词校验）、已上架、全局流程日志、溯源详情与各页签、Agent 抽屉会话列表（只读）、登录→终审、设置与 API 目录（只读）。
+- 管理区检查的账号密码缺省从 `back/cmd/manager/config.local.yaml` 的 `admin` 段读取，也可用 `TORESA_ADMIN_USER` / `TORESA_ADMIN_PASSWORD` 覆盖；缺省无凭据时跳过管理区。
+- **只读约束**：脚本不保存任何设置（严禁 PUT agent settings，否则会覆盖已配置密钥）、不发送 agent 消息、不发起导出。需要看非法空态/错误态的场景另行手动验证。
+- 冒烟不是 CI 门禁（CI 无浏览器依赖）；改 `web/src` 的自动检查仍是 `make test-web`，涉及交互/查询/轮询行为时补跑 `make smoke-web`。
+
 ## 长命令与测试锁（agent 会话经验）
 
 - **前台命令约 180s 会被会话层强转后台**（显式设大 timeout 也不能完全避免）；后台任务的完成通知对子代理不触发，等待它必然停摆。标准恢复：停掉后台任务，**前台重跑**同一命令——`make test` / `make test-one` 的目录锁会让重跑排队等旧运行释放，幂等安全，不会双跑。
@@ -99,6 +115,8 @@ devllm 的 tool_call 参数分片形态已用 openai-go v3 流式探针验证：
 
 ## 代码陷阱备忘
 
+- **TanStack Query 的 `placeholderData` / `keepPreviousData` 只在 `pending` 阶段生效**：新 query key 请求失败时 `data` 会变成 `undefined`，旧列表/网格会瞬间清空。需要「查询失败保留上次成功数据」时用 `web/src/queries/keepLastData.ts` 包装（错误仍由 `query.error` 呈现），不要只依赖 `keepPreviousData`。
+- **轮询的「终态即停」依赖数据刷新**：`refetchInterval` 的停止条件读的是当前查询缓存；若终态来自上游查询（如溯源页日志轮询依赖 trace 里的任务状态），上游查询也必须随任务进行中刷新，否则轮询永远停不下来。
 - **mongo-driver 全局设置了 `BSONOptions{UseJSONStructTags: true}`**：缺 bson tag 时回退 json tag；但 `mdb/items.go` 的模型一律显式写 bson tag，新模型照做（`_id` 字段命名 `Id_`）
 - **内联（inline）bson 结构体中不得出现与被内联结构体重复的 key**：驱动静默取外层字段，另一方永远是零值（见 docs/CODING_STANDARDS.md）
 - **errcode**：新增错误码后运行 `go -C back generate ./...` 重新生成 stringer；service 返回的错误必须是 `errcode.ErrCode` 才能被 gin 中间件映射为对应 HTTP 状态码。errcode 常量**不要写 linecomment 充当文案**（会改变 `String()` 输出、漂移翻译键）；新增错误码须同步补 `back/pkg/manager/utils/lang/locales/{zh,en}.json`（有单测覆盖强制），用户文案见 ADR-0009

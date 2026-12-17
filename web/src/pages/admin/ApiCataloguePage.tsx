@@ -7,7 +7,7 @@
  */
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useTheme } from '@/components/theme-provider'
+import { useTheme } from '@/state/preferences'
 import { MANAGER_BASE } from '@/api/client'
 
 /** 从主题 token 解析 --primary（oklch 值，rapidoc 原生吃 CSS 颜色），跟随明暗切换 */

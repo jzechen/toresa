@@ -14,10 +14,22 @@ endif
 # 不经此处，不受影响。
 TORESA_TEST_LOCK := /tmp/toresa-go-test.lock
 
-.PHONY: test test-one test-web fmt check openapi dev
+.PHONY: test test-one test-web fmt check check-web smoke-web openapi dev
 
 # 完整门禁 = fmt + test + test-web，一条命令（推送/合并前用这个，勿只跑 test）
 check: fmt test test-web
+
+# 纯 web 改动的逐票/合并前门禁：gofmt + 前端全套（locales/lint/tsc/build）。
+# 全量 Go 测试（make test / make check）留给并网或后端改动，避免纯前端改动白等 2-10 分钟。
+# 完整并网门禁仍以 make check 为准。
+check-web: fmt test-web
+
+# 前端本地冒烟（Playwright Python，headless）：需先起 manager（make dev）与
+# web dev（cd web && bun run dev）。只读检查，不保存设置、不发消息、不导出。
+# 本机 Playwright 装在特定 Python 下时可覆盖：PYTHON=/path/to/python3 make smoke-web
+PYTHON ?= python3
+smoke-web:
+	cd web && $(PYTHON) scripts/smoke.py
 
 # 定向单包测试：与 make test 共用同一把目录锁与 -p 1（多 agent 会话并发跑
 # 定向测试同样会 OOM 互杀，与全量并发时亦然；裸 go test 绕过锁是踩过坑的）。

@@ -3,15 +3,19 @@ import ReactDOM from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import '@/lib/i18n'
 import App from './App'
-import { ThemeProvider } from './components/theme-provider'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { queryClient } from './queries/client'
+import { initTheme } from './state/preferences'
 import './styles.css'
+
+initTheme()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <ThemeProvider>
+    <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <App />
       </BrowserRouter>
-    </ThemeProvider>
+    </QueryClientProvider>
   </React.StrictMode>,
 )
