@@ -233,21 +233,19 @@ func (h *Handler) emitReviewDecision(ctx context.Context, asset *mdb.Asset, deci
 }
 
 // ListMaterialEvents 流程事件查询（spec §5）：按谱系锚点（sourceID/taskID/
-// assetID，至少一个）过滤，多锚点之间为 OR（同一素材的谱系事件分散在
+// assetID）过滤，多锚点之间为 OR（同一素材的谱系事件分散在
 // source/task/asset 三个维度——任务级事件只带 task_id，条目级事件带
 // source_id——详情页按谱系聚合需一次取全）；taskID 可重复传（#117：采集
 // 任务与历次改造任务一并纳入）；stage/level/after 与锚点取值为 AND
 // （level 过滤对应验收「按阶段与级别筛选」，#117）。
-// after 为 RFC3339 增量游标（at > after），按 at 升序（同毫秒按 _id 即插入序）。
+// 锚点全省略 = 全局事件流（审计日志页），不带 $or、直接吃 stage/level/after。
+// after 为 RFC3339 增量游标（at > after）；order 缺省 asc 按 at 升序（同毫秒
+// 按 _id 即插入序），desc 供全局页最新在前（同毫秒按 _id 倒序）。
 // limit 缺省 100、上限 200（绑定层与服务层双保险）。
 // 已知边界：游标为毫秒精度，同毫秒内后写入的事件会被 $gt 排除——事件突发
 // （毫秒级）远小于轮询间隔（3s），实际轮询总是整批取到，不构成增量丢失。
 func (h *Handler) ListMaterialEvents(ctx context.Context, req *dto.ListMaterialEventsReq) (*dto.ListMaterialEventsRsp, error) {
-	if req.SourceID == "" && len(req.TaskIDs) == 0 && req.AssetID == "" {
-		return nil, errcode.InvalidArgument
-	}
-
-	// 锚点维度取 OR，其余条件（stage/after）在 OR 结果上取 AND
+	// 锚点维度取 OR（全省略则无 $or，即全局流），其余条件取 AND
 	anchors := bson.A{}
 	if req.SourceID != "" {
 		anchors = append(anchors, bson.D{{Key: "source_id", Value: req.SourceID}})
@@ -260,7 +258,10 @@ func (h *Handler) ListMaterialEvents(ctx context.Context, req *dto.ListMaterialE
 	if req.AssetID != "" {
 		anchors = append(anchors, bson.D{{Key: "asset_id", Value: req.AssetID}})
 	}
-	filter := bson.D{{Key: "$or", Value: anchors}}
+	filter := bson.D{}
+	if len(anchors) > 0 {
+		filter = append(filter, bson.E{Key: "$or", Value: anchors})
+	}
 	if req.Stage != "" {
 		filter = append(filter, bson.E{Key: "stage", Value: req.Stage})
 	}
@@ -282,8 +283,12 @@ func (h *Handler) ListMaterialEvents(ctx context.Context, req *dto.ListMaterialE
 	if limit > maxEventsLimit {
 		limit = maxEventsLimit
 	}
+	sortDir := 1
+	if req.Order == "desc" {
+		sortDir = -1
+	}
 	opts := options.Find().
-		SetSort(bson.D{{Key: "at", Value: 1}, {Key: "_id", Value: 1}}).
+		SetSort(bson.D{{Key: "at", Value: sortDir}, {Key: "_id", Value: sortDir}}).
 		SetSkip(req.Offset).
 		SetLimit(limit)
 

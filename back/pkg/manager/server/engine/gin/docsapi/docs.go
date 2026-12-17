@@ -1201,6 +1201,16 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
+                        "enum": [
+                            "asc",
+                            "desc"
+                        ],
+                        "type": "string",
+                        "description": "排序：asc（缺省，轮询游标语义）/ desc（全局页最新在前）",
+                        "name": "order",
+                        "in": "query"
+                    },
+                    {
                         "type": "integer",
                         "default": 0,
                         "description": "跳过条数",
@@ -1217,7 +1227,7 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "流程事件列表（at 升序）",
+                        "description": "流程事件列表（at 升序或 desc 降序）",
                         "schema": {
                             "allOf": [
                                 {
@@ -1235,7 +1245,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "参数校验失败（缺锚点 / limit 超限 / after 非 RFC3339）",
+                        "description": "参数校验失败（limit 超限 / after 非 RFC3339 / order 非法）",
                         "schema": {
                             "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
                         }

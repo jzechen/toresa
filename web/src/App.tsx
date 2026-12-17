@@ -15,6 +15,7 @@ import LibraryPage from './pages/library/LibraryPage'
 import PublishedGridPage from './pages/library/PublishedGridPage'
 import SourceTracePage from './pages/library/SourceTracePage'
 import ReviewQueuePage from './pages/admin/ReviewQueuePage'
+import { EventsPage } from './pages/library/EventsPage'
 import SettingsPage from './pages/settings/SettingsPage'
 import ApiCataloguePage from './pages/admin/ApiCataloguePage'
 import { AppShell } from './components/layout/AppShell'
@@ -59,6 +60,7 @@ export default function App() {
         <Route index element={<LibraryPage />} />
         <Route path="collect" element={<CollectPage />} />
         <Route path="lib/published" element={<PublishedGridPage />} />
+        <Route path="lib/events" element={<EventsPage />} />
         <Route path="lib/trace/:sourceID?" element={<SourceTracePage />} />
         {/* 旧路径兼容：素材库已上移到 / */}
         <Route path="lib" element={<Navigate to="/" replace />} />

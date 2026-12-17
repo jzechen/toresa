@@ -274,6 +274,7 @@ export interface MaterialEventRsp {
 }
 
 export interface ListMaterialEventsReq {
+  /** 按源素材过滤；省略（连同 taskIDs/assetID）= 全局事件流（审计日志页） */
   sourceID?: string
   /** 按任务 ID 过滤（可多个，服务端多锚点 OR——采集任务与历次改造任务一起取全） */
   taskIDs?: string[]
@@ -282,6 +283,8 @@ export interface ListMaterialEventsReq {
   stage?: string
   /** 按级别过滤（info/warn/error），缺省全部（#117） */
   level?: string
+  /** 排序：asc（缺省，游标轮询语义）/ desc（全局页最新在前） */
+  order?: 'asc' | 'desc'
   /** 增量游标（RFC3339）：只返回 at > after 的事件 */
   after?: string
   offset?: number
@@ -293,7 +296,7 @@ export interface ListMaterialEventsRsp {
   events: MaterialEventRsp[]
 }
 
-/** 流程事件查询：按 at 升序；after 游标供任务进行中 3s 轮询增量 */
+/** 流程事件查询：缺省按 at 升序（order=desc 最新在前）；after 游标供任务进行中 3s 轮询增量 */
 export function listMaterialEvents(req: ListMaterialEventsReq): Promise<ListMaterialEventsRsp> {
   const q = new URLSearchParams()
   if (req.sourceID) q.set('sourceID', req.sourceID)
@@ -301,6 +304,7 @@ export function listMaterialEvents(req: ListMaterialEventsReq): Promise<ListMate
   if (req.assetID) q.set('assetID', req.assetID)
   if (req.stage) q.set('stage', req.stage)
   if (req.level) q.set('level', req.level)
+  if (req.order) q.set('order', req.order)
   if (req.after) q.set('after', req.after)
   if (req.offset) q.set('offset', String(req.offset))
   if (req.limit) q.set('limit', String(req.limit))
