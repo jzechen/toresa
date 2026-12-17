@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ListSourcesRsp,
@@ -5,6 +6,7 @@ import {
   isRefineFailed,
   sourceThumbnailURL,
 } from '@/api/library'
+import { MediaThumbnailPlaceholder } from '@/components/media/MediaThumbnailPlaceholder'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -111,10 +113,14 @@ function SourceRow({
   onOpen: () => void
 }) {
   const { t } = useTranslation()
+  const [thumbFailed, setThumbFailed] = useState(false)
   const statusKey = STATUS_KEYS[source.status]
   const label = statusKey ? t(statusKey) : source.status
   const pendingReview = source.status === 'pending_review'
   const failed = isRefineFailed(source)
+  // 只有图片素材有图片缩略图；音频/视频/3D 的 file 端点是媒体本体，
+  // 用 <img> 加载必然破图，统一渲染占位缩略图（图片加载失败同样回退占位）
+  const showPlaceholder = source.mediaType !== 'image' || thumbFailed
   return (
     <tr className={`border-b border-border/50 align-top ${failed ? 'bg-destructive/5' : ''}`}>
       <td className="px-1.5 py-2">
@@ -127,13 +133,22 @@ function SourceRow({
         />
       </td>
       <td className="px-1.5 py-2">
-        <img
-          className="block h-[54px] w-[72px] cursor-pointer rounded object-cover bg-muted"
-          src={sourceThumbnailURL(source.sourceID)}
-          alt={source.title}
-          loading="lazy"
-          onClick={onOpen}
-        />
+        {showPlaceholder ? (
+          <MediaThumbnailPlaceholder
+            mediaType={source.mediaType}
+            className="h-[54px] w-[72px] rounded"
+            onClick={onOpen}
+          />
+        ) : (
+          <img
+            className="block h-[54px] w-[72px] cursor-pointer rounded object-cover bg-muted"
+            src={sourceThumbnailURL(source.sourceID)}
+            alt={source.title}
+            loading="lazy"
+            onClick={onOpen}
+            onError={() => setThumbFailed(true)}
+          />
+        )}
       </td>
       <td className="px-1.5 py-2">
         <div

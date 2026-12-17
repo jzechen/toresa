@@ -16,6 +16,7 @@ import { useExportJob } from '@/hooks/useExportJob'
 import { errorMessage } from '@/lib/errors'
 import { AgentSelectionItem, setAgentSelection, openAgentDrawer } from '../../state/agent'
 import { MediaPreview } from '@/components/library/MediaPreview'
+import { MediaThumbnailPlaceholder } from '@/components/media/MediaThumbnailPlaceholder'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -243,7 +244,10 @@ export default function PublishedGridPage() {
               onClick={() => setSelected(a)}
               title={a.caption || a.prompt}
             >
-              {a.mediaType === 'video' ? (
+              {a.mediaType === 'audio' ? (
+                // 音频没有画面：网格卡片渲染占位缩略图（详情弹窗内为播放器）
+                <MediaThumbnailPlaceholder mediaType="audio" className="aspect-square w-full" />
+              ) : a.mediaType === 'video' ? (
                 <video
                   src={assetFileURL(a.assetID)}
                   className="block aspect-square w-full bg-muted object-cover"
