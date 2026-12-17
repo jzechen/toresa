@@ -7,45 +7,20 @@ import { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Link, useNavigate } from 'react-router-dom'
-import {
-  ListSourcesReq,
-  RefinementRsp,
-  SourceMaterialListRsp,
-  isRefineFailed,
-  isRefineTerminal,
-  sourceThumbnailURL,
-} from '../../api/library'
-import { ApiError } from '../../api/client'
-import { useSourcesQuery, useRefineTasksQuery, useTriggerRefinementMutation, useUploadAudioSourceMutation, libraryKeys } from '@/queries/library'
+import { ListSourcesReq, RefinementRsp, isRefineTerminal } from '@/api/library'
+import { ApiError } from '@/api/client'
+import { useSourcesQuery, useRefineTasksQuery, useTriggerRefinementMutation, libraryKeys } from '@/queries/library'
 import { useExportJob } from '@/hooks/useExportJob'
-import { AgentSelectionItem, setAgentSelection, openAgentDrawer } from '../../state/agent'
-import {
-  RefineMode,
-  RefineMediaType,
-  RefineParams,
-  useRefineParamsStore,
-} from '../../state/preferences'
-import { ProgressBar } from '@/components/progress-bar'
-import { Badge } from '@/components/ui/badge'
+import { errorMessage } from '@/lib/errors'
+import { AgentSelectionItem, setAgentSelection, openAgentDrawer } from '@/state/agent'
+import { RefineParams, useRefineParamsStore } from '@/state/preferences'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { LibraryFilterCard } from './LibraryFilterCard'
+import { LibraryUploadCard } from './LibraryUploadCard'
+import { LibraryRefineBar, LibraryRefineTaskList } from './LibraryRefinePanel'
+import { LibrarySourceTable } from './LibrarySourceTable'
 
 const PAGE_SIZE = 20
-
-const STATUS_KEYS: Record<string, string> = {
-  collected: 'status.source.collected',
-  refining: 'status.source.refining',
-  pending_review: 'status.source.pending_review',
-}
-
-/** 下拉框统一观感（原生 select + token 化边框/圆角，shadcn 暂未引入 Select 组件） */
-const SELECT_CLS =
-  'h-9 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50'
-
-/** 复选框统一观感 */
-const CHECK_CLS = 'size-4 cursor-pointer accent-[var(--primary)]'
 
 export default function LibraryPage() {
   const navigate = useNavigate()
@@ -59,17 +34,20 @@ export default function LibraryPage() {
   const sourceQuery = useSourcesQuery({ ...appliedReq, offset, limit: PAGE_SIZE })
   const list = sourceQuery.data ?? { total: 0, sources: [] }
   const loading = sourceQuery.isFetching
-  const loadError = sourceQuery.error
-    ? sourceQuery.error instanceof Error
-      ? sourceQuery.error.message
-      : t('library.errLoad')
-    : ''
+  const loadError = errorMessage(sourceQuery.error, t('library.errLoad'))
 
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const refineParams = useRefineParamsStore((s) => s.params)
   const setRefineParams = useRefineParamsStore((s) => s.setParams)
   const saveRefineParams = useRefineParamsStore((s) => s.saveParams)
+  const reloadRefineParams = useRefineParamsStore((s) => s.reloadParams)
   const [triggerError, setTriggerError] = useState('')
+
+  // 与原页面读写时机一致：进入时从 localStorage 重读，离开时丢弃未保存草稿
+  useEffect(() => {
+    reloadRefineParams()
+    return () => reloadRefineParams()
+  }, [reloadRefineParams])
 
   // 翻页/筛选成功后清掉已不在当前页的选择，避免幽灵勾选
   const sourceUpdatedAt = sourceQuery.dataUpdatedAt
@@ -81,11 +59,7 @@ export default function LibraryPage() {
   const refTasksQuery = useRefineTasksQuery()
   const refTasks = refTasksQuery.data?.refinements ?? null
   // 单次轮询失败（网络抖动/限流）不清空已有列表，下一轮继续
-  const refListError = refTasksQuery.error
-    ? refTasksQuery.error instanceof Error
-      ? refTasksQuery.error.message
-      : t('library.errPoll')
-    : ''
+  const refListError = errorMessage(refTasksQuery.error, t('library.errPoll'))
 
   /** 各任务上次状态：用于侦测「进入终态」→ 刷新源素材列表（refining → pending_review） */
   const prevStatusesRef = useRef<Map<string, string>>(new Map())
@@ -103,7 +77,6 @@ export default function LibraryPage() {
   }, [refTasks, queryClient])
 
   const triggerMutation = useTriggerRefinementMutation()
-  const uploadMutation = useUploadAudioSourceMutation()
   const {
     exporting,
     message: exportStatus,
@@ -112,12 +85,6 @@ export default function LibraryPage() {
 
   // 自有音频上传（#79，POST /sources/upload，管理端 JWT 门禁）
   const [uploadOpen, setUploadOpen] = useState(false)
-  const [uploadFile, setUploadFile] = useState<File | null>(null)
-  const [uploadTitle, setUploadTitle] = useState('')
-  const [uploading, setUploading] = useState(false)
-  const [uploadMsg, setUploadMsg] = useState('')
-  const [uploadWarning, setUploadWarning] = useState('')
-  const [uploadNeedLogin, setUploadNeedLogin] = useState(false)
 
   const applyFilters = () => {
     // 条件与页码未变时重复点「查询」也刷新（与旧 fetchList 显式重拉一致）
@@ -222,30 +189,6 @@ export default function LibraryPage() {
     })
   }
 
-  /** 提交自有音频上传：未登录（401）时给出登录引导，成功后刷新列表 */
-  const submitUpload = async () => {
-    if (!uploadFile || uploading) return
-    setUploading(true)
-    setUploadMsg('')
-    setUploadWarning('')
-    setUploadNeedLogin(false)
-    try {
-      const rsp = await uploadMutation.mutateAsync({ file: uploadFile, title: uploadTitle })
-      setUploadMsg(t('library.uploadDone', { id: rsp.sourceID }))
-      if (rsp.warning) setUploadWarning(rsp.warning)
-      setUploadFile(null)
-      setUploadTitle('')
-    } catch (err) {
-      if (err instanceof ApiError && err.code === 401) {
-        setUploadNeedLogin(true)
-      } else {
-        setUploadMsg(err instanceof Error ? err.message : t('library.uploadErr'))
-      }
-    } finally {
-      setUploading(false)
-    }
-  }
-
   const pageCount = Math.max(1, Math.ceil(list.total / PAGE_SIZE))
   const curPage = Math.floor(offset / PAGE_SIZE) + 1
 
@@ -270,447 +213,42 @@ export default function LibraryPage() {
         </Link>
       </div>
 
-      <FilterCard filters={filters} setFilters={setFilters} onApply={applyFilters} loading={loading} />
+      <LibraryFilterCard filters={filters} setFilters={setFilters} onApply={applyFilters} loading={loading} />
 
-      {uploadOpen && (
-        <Card className="mb-4" data-testid="upload-card">
-          <CardContent className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Label className="whitespace-nowrap text-muted-foreground">
-                {t('library.uploadFile')}{' '}
-                <input
-                  type="file"
-                  className="text-sm"
-                  accept=".mp3,.wav,.ogg,.opus,.m4a,.flac,.aac,.weba,audio/*"
-                  onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
-                />
-              </Label>
-              <Label className="whitespace-nowrap text-muted-foreground">
-                {t('library.uploadTitleLabel')}{' '}
-                <Input
-                  className="w-48"
-                  value={uploadTitle}
-                  placeholder={t('library.uploadTitlePlaceholder')}
-                  onChange={(e) => setUploadTitle(e.target.value)}
-                />
-              </Label>
-              <Button size="sm" onClick={submitUpload} disabled={!uploadFile || uploading}>
-                {uploading ? t('library.uploadSubmitting') : t('library.uploadSubmit')}
-              </Button>
-              <span className="flex-1" />
-              <Button variant="ghost" size="sm" onClick={() => setUploadOpen(false)}>
-                {t('library.uploadClose')}
-              </Button>
-            </div>
-            <p className="text-xs text-muted-foreground">{t('library.uploadFileHint')}</p>
-            {uploadMsg && (
-              <p className="text-sm text-emerald-600 dark:text-emerald-400" role="status">
-                {uploadMsg}
-              </p>
-            )}
-            {uploadWarning && (
-              <p className="text-sm text-amber-600 dark:text-amber-400" role="status">
-                {t('library.uploadWarning', { msg: uploadWarning })}
-              </p>
-            )}
-            {uploadNeedLogin && (
-              <p className="text-sm text-destructive" role="alert">
-                {t('library.uploadNeedLogin')}{' '}
-                <Link to="/login" className="text-primary hover:underline">
-                  {t('library.uploadGoLogin')}
-                </Link>
-              </p>
-            )}
-          </CardContent>
-        </Card>
-      )}
+      <LibraryUploadCard open={uploadOpen} onClose={() => setUploadOpen(false)} />
 
-      <Card className="mb-4" data-testid="refine-bar">
-        <CardContent className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm" data-testid="selected-count">
-            {t('library.selectedCount', { count: selected.size })}
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={toggleSelectAll}
-            disabled={list.sources.length === 0}
-          >
-            {t('library.selectAllEligible')}
-          </Button>
-          <span className="flex-1" />
-          <Label className="whitespace-nowrap text-muted-foreground">
-            {t('library.refineMediaType')}{' '}
-            <select
-              className={SELECT_CLS}
-              value={refineParams.mediaType}
-              onChange={(e) =>
-                setRefineParams((p) => ({ ...p, mediaType: e.target.value as RefineMediaType }))
-              }
-            >
-              <option value="image">{t('common.image')}</option>
-              <option value="audio">{t('common.audio')}</option>
-              <option value="video">{t('common.video')}</option>
-              <option value="model">{t('common.model3d')}</option>
-            </select>
-          </Label>
-          <Label className="whitespace-nowrap text-muted-foreground">
-            {t('library.refineMode')}{' '}
-            <select
-              className={SELECT_CLS}
-              value={refineParams.mode}
-              onChange={(e) =>
-                setRefineParams((p) => ({ ...p, mode: e.target.value as RefineMode }))
-              }
-            >
-              <option value="regeneration">{t('library.modeRegeneration')}</option>
-              <option value="transform">{t('library.modeTransform')}</option>
-            </select>
-          </Label>
-          <Label className="whitespace-nowrap text-muted-foreground">
-            Caption Profile{' '}
-            <Input
-              className="w-40"
-              value={refineParams.captionProfile}
-              placeholder={t('library.captionProfilePlaceholder')}
-              onChange={(e) => setRefineParams((p) => ({ ...p, captionProfile: e.target.value }))}
-            />
-          </Label>
-          <Label className="whitespace-nowrap text-muted-foreground">
-            {t('library.generateProfile')}{' '}
-            <Input
-              className="w-40"
-              value={refineParams.generateProfile}
-              placeholder={t('library.generateProfilePlaceholder')}
-              onChange={(e) => setRefineParams((p) => ({ ...p, generateProfile: e.target.value }))}
-            />
-          </Label>
-          <Label className="whitespace-nowrap text-muted-foreground">
-            {t('library.variantCount')}{' '}
-            <Input
-              type="number"
-              min={4}
-              max={8}
-              className="w-16"
-              value={refineParams.variantCount}
-              onChange={(e) =>
-                setRefineParams((p) => ({ ...p, variantCount: Number(e.target.value) }))
-              }
-            />
-          </Label>
-          <Button onClick={triggerSelected} disabled={selected.size === 0}>
-            {t('library.refineSelected')}
-          </Button>
-          <Button variant="outline" onClick={sendToAgent} disabled={selected.size === 0} data-testid="send-to-agent">
-            {t('common.sendToAgent')}
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => void exportLineage()}
-            disabled={selected.size === 0 || exporting}
-            data-testid="export-lineage"
-          >
-            {t('trace.exportFullLineage')}
-          </Button>
-        </div>
-        {triggerError && (
-          <p className="text-sm text-destructive" role="alert">
-            {triggerError}
-          </p>
-        )}
-        {/* 导出状态与警告（图片源归档失败等，spec §4.3）就地展示，不打断操作 */}
-        {exportStatus && (
-          <p className="text-xs text-muted-foreground" role="status" data-testid="export-lineage-status">
-            {exportStatus}
-          </p>
-        )}
-        <p className="text-xs text-muted-foreground">
-          {t('library.refineHint')}
-        </p>
-        </CardContent>
-      </Card>
+      <LibraryRefineBar
+        selectedCount={selected.size}
+        hasSources={list.sources.length > 0}
+        refineParams={refineParams}
+        setRefineParams={setRefineParams}
+        onToggleSelectAll={toggleSelectAll}
+        onTriggerSelected={() => void triggerSelected()}
+        onSendToAgent={sendToAgent}
+        onExportLineage={() => void exportLineage()}
+        exporting={exporting}
+        triggerError={triggerError}
+        exportStatus={exportStatus}
+      />
 
-      {refTasks !== null && refTasks.length > 0 && (
-        <div className="mb-4 flex flex-col gap-3" data-testid="refine-task-list">
-          <h3 className="text-sm font-semibold text-muted-foreground">
-            {t('library.refineTaskListTitle')}
-          </h3>
-          {refListError && (
-            <p className="text-sm text-destructive" role="alert">
-              {refListError}
-            </p>
-          )}
-          {refTasks.map((rt) => (
-            <RefineProgress
-              key={rt.taskID}
-              task={rt}
-              pollError=""
-              onRetryFailed={() => void retryTask(rt)}
-            />
-          ))}
-        </div>
-      )}
+      <LibraryRefineTaskList
+        refTasks={refTasks}
+        refListError={refListError}
+        onRetry={(task) => void retryTask(task)}
+      />
 
-      <Card>
-        <CardContent className="flex flex-col gap-3">
-        {loadError && (
-          <p className="text-sm text-destructive" role="alert">
-            {loadError}
-          </p>
-        )}
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm" data-testid="source-table">
-            <thead>
-              <tr className="border-b text-left text-muted-foreground">
-                <th className="px-1.5 py-2 font-medium" />
-                <th className="px-1.5 py-2 font-medium">{t('library.thThumbnail')}</th>
-                <th className="px-1.5 py-2 font-medium">{t('library.thTitleAuthor')}</th>
-                <th className="px-1.5 py-2 font-medium">{t('library.thStatus')}</th>
-                <th className="px-1.5 py-2 font-medium">{t('library.thLicense')}</th>
-                <th className="px-1.5 py-2 font-medium">{t('library.thKeyword')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.sources.map((s) => (
-                <SourceRow
-                  key={s.sourceID}
-                  source={s}
-                  picked={selected.has(s.sourceID)}
-                  onToggle={() => toggleSelect(s.sourceID)}
-                  onOpen={() => navigate(`/lib/trace/${encodeURIComponent(s.sourceID)}`)}
-                />
-              ))}
-              {list.sources.length === 0 && !loading && (
-                <tr>
-                  <td colSpan={6} className="py-6 text-center text-muted-foreground">
-                    {t('library.empty')}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-        <div className="mt-3 flex items-center justify-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => gotoPage(curPage - 1)} disabled={curPage <= 1 || loading}>
-            {t('common.prevPage')}
-          </Button>
-          <span className="text-xs text-muted-foreground">
-            {t('library.pageInfo', { total: list.total, page: curPage, pages: pageCount })}
-          </span>
-          <Button variant="outline" size="sm" onClick={() => gotoPage(curPage + 1)} disabled={curPage >= pageCount || loading}>
-            {t('common.nextPage')}
-          </Button>
-        </div>
-        </CardContent>
-      </Card>
+      <LibrarySourceTable
+        list={list}
+        selected={selected}
+        loading={loading}
+        loadError={loadError}
+        curPage={curPage}
+        pageCount={pageCount}
+        onToggle={toggleSelect}
+        onOpen={(sourceID) => navigate(`/lib/trace/${encodeURIComponent(sourceID)}`)}
+        onPrev={() => gotoPage(curPage - 1)}
+        onNext={() => gotoPage(curPage + 1)}
+      />
     </div>
-  )
-}
-
-function FilterCard({
-  filters,
-  setFilters,
-  onApply,
-  loading,
-}: {
-  filters: ListSourcesReq
-  setFilters: (f: ListSourcesReq) => void
-  onApply: () => void
-  loading: boolean
-}) {
-  const { t } = useTranslation()
-  return (
-    <Card className="mb-4">
-      <CardContent>
-      <div className="flex flex-wrap items-center gap-3">
-        <Label className="whitespace-nowrap text-muted-foreground">
-          {t('library.filterTaskID')}
-          <Input
-            className="w-44"
-            value={filters.taskID ?? ''}
-            placeholder={t('library.filterTaskIDPlaceholder')}
-            onChange={(e) => setFilters({ ...filters, taskID: e.target.value })}
-          />
-        </Label>
-        <Label className="whitespace-nowrap text-muted-foreground">
-          {t('library.filterKeyword')}
-          <Input
-            className="w-44"
-            value={filters.keyword ?? ''}
-            placeholder={t('library.filterKeywordPlaceholder')}
-            onChange={(e) => setFilters({ ...filters, keyword: e.target.value })}
-          />
-        </Label>
-        <Label className="whitespace-nowrap text-muted-foreground">
-          {t('library.filterStatus')}
-          <select
-            className={SELECT_CLS}
-            value={filters.status ?? ''}
-            onChange={(e) => setFilters({ ...filters, status: e.target.value })}
-          >
-            <option value="">{t('common.all')}</option>
-            <option value="collected">{t('status.source.collected')}</option>
-            <option value="refining">{t('status.source.refining')}</option>
-            <option value="pending_review">{t('status.source.pending_review')}</option>
-          </select>
-        </Label>
-        <Label className="whitespace-nowrap text-muted-foreground">
-          {t('library.filterType')}
-          <select
-            className={SELECT_CLS}
-            value={filters.mediaType ?? ''}
-            onChange={(e) => setFilters({ ...filters, mediaType: e.target.value })}
-          >
-            <option value="">{t('common.all')}</option>
-            <option value="image">{t('common.image')}</option>
-          </select>
-        </Label>
-        <Label className="whitespace-nowrap text-muted-foreground">
-          {t('common.sort')}
-          <select
-            className={SELECT_CLS}
-            value={filters.order ?? 'desc'}
-            onChange={(e) => setFilters({ ...filters, order: e.target.value })}
-          >
-            <option value="desc">{t('library.sortNewest')}</option>
-            <option value="asc">{t('library.sortOldest')}</option>
-          </select>
-        </Label>
-        <Button onClick={onApply} disabled={loading}>
-          {loading ? t('library.querying') : t('library.query')}
-        </Button>
-      </div>
-      </CardContent>
-    </Card>
-  )
-}
-
-function SourceRow({
-  source,
-  picked,
-  onToggle,
-  onOpen,
-}: {
-  source: SourceMaterialListRsp
-  picked: boolean
-  onToggle: () => void
-  onOpen: () => void
-}) {
-  const { t } = useTranslation()
-  const statusKey = STATUS_KEYS[source.status]
-  const label = statusKey ? t(statusKey) : source.status
-  const pendingReview = source.status === 'pending_review'
-  const failed = isRefineFailed(source)
-  return (
-    <tr className={`border-b border-border/50 align-top ${failed ? 'bg-destructive/5' : ''}`}>
-      <td className="px-1.5 py-2">
-        <input
-          type="checkbox"
-          className={CHECK_CLS}
-          checked={picked}
-          onChange={onToggle}
-          aria-label={t('library.selectAria', { title: source.title })}
-        />
-      </td>
-      <td className="px-1.5 py-2">
-        <img
-          className="block h-[54px] w-[72px] cursor-pointer rounded object-cover bg-muted"
-          src={sourceThumbnailURL(source.sourceID)}
-          alt={source.title}
-          loading="lazy"
-          onClick={onOpen}
-        />
-      </td>
-      <td className="px-1.5 py-2">
-        <div
-          className="max-w-72 cursor-pointer truncate hover:text-primary"
-          title={source.title}
-          onClick={onOpen}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') onOpen()
-          }}
-        >
-          {source.title || t('common.untitled')}
-        </div>
-        <div className="text-xs text-muted-foreground">{source.creator}</div>
-      </td>
-      <td className="px-1.5 py-2">
-        <Badge variant={pendingReview ? 'default' : 'outline'}>{label}</Badge>
-        {failed && (
-          <div className="mt-0.5 max-w-64 truncate text-xs text-destructive" title={source.refineError}>
-            {source.refineError}
-          </div>
-        )}
-      </td>
-      <td className="px-1.5 py-2 text-xs text-muted-foreground">{source.license}</td>
-      <td className="px-1.5 py-2 text-xs text-muted-foreground">{source.keyword}</td>
-    </tr>
-  )
-}
-
-function RefineProgress({
-  task,
-  pollError,
-  onRetryFailed,
-}: {
-  task: RefinementRsp
-  pollError: string
-  onRetryFailed: () => void
-}) {
-  const done = isRefineTerminal(task.status)
-  const percent = task.total > 0 ? Math.min(100, Math.round((task.doneCount / task.total) * 100)) : 0
-  const { t } = useTranslation()
-  const refineStatusKeys = ['pending', 'running', 'succeeded', 'failed']
-  const label = refineStatusKeys.includes(task.status)
-    ? t(`status.refine.${task.status}`)
-    : task.status
-
-  return (
-    <Card className="mb-4" data-testid="refine-progress">
-      <CardContent className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
-        <b>{t('library.refineTask', { id: task.taskID })}</b>
-        <Badge variant={task.status === 'succeeded' ? 'default' : task.status === 'failed' ? 'destructive' : 'outline'}>
-          {label}
-        </Badge>
-        <span className="flex-1" />
-        <span className="text-xs text-muted-foreground">
-          {t('library.refineMeta', {
-            type: t(`common.${task.mediaType === 'model' ? 'model3d' : task.mediaType}`),
-            mode: t(task.mode === 'transform' ? 'library.modeTransform' : 'library.modeRegeneration'),
-            caption: task.captionProfile,
-            generate: task.generateProfile,
-            variants: task.variantCount,
-          })}
-        </span>
-      </div>
-      <ProgressBar percent={percent} className="my-3" />
-      <div className="flex flex-wrap items-center gap-4 text-sm">
-        <span>{t('common.progressCount', { done: task.doneCount, total: task.total })}</span>
-        <span className="text-emerald-600 dark:text-emerald-400">
-          {t('common.succeededCount', { n: task.succeededCount })}
-        </span>
-        <span className={task.failedCount > 0 ? 'text-destructive' : ''}>
-          {t('common.failedCount', { n: task.failedCount })}
-        </span>
-        <span className="flex-1" />
-        {done && task.failedCount > 0 && (
-          <Button size="sm" onClick={onRetryFailed}>
-            {t('library.retryFailed')}
-          </Button>
-        )}
-      </div>
-      {done && task.status === 'succeeded' && (
-        <p className="text-sm text-emerald-600 dark:text-emerald-400">{t('library.doneMsg')}</p>
-      )}
-      {done && task.status === 'failed' && (
-        <p className="text-sm text-destructive">{task.error ?? t('library.partialFailMsg')}</p>
-      )}
-      {pollError && <p className="text-xs text-muted-foreground">{t('common.pollError', { msg: pollError })}</p>}
-      </CardContent>
-    </Card>
   )
 }

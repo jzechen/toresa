@@ -4,8 +4,6 @@
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  AgentSettings,
-  GenerationSettings,
   getAgentSettings,
   getGenerationSettings,
   putAgentSettings,
@@ -32,28 +30,35 @@ export function useAgentSettingsQuery() {
   })
 }
 
-export function useSaveGenerationSettingsMutation() {
+function useSaveSettingsMutation<TSettings>(opts: {
+  put: (settings: TSettings) => Promise<unknown>
+  get: () => Promise<TSettings>
+  queryKey: readonly unknown[]
+}) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async (settings: GenerationSettings) => {
-      await putGenerationSettings(settings)
-      return getGenerationSettings()
+    mutationFn: async (settings: TSettings) => {
+      await opts.put(settings)
+      return opts.get()
     },
     onSuccess: (fresh) => {
-      queryClient.setQueryData(settingsKeys.generation(), fresh)
+      queryClient.setQueryData(opts.queryKey, fresh)
     },
   })
 }
 
+export function useSaveGenerationSettingsMutation() {
+  return useSaveSettingsMutation({
+    put: putGenerationSettings,
+    get: getGenerationSettings,
+    queryKey: settingsKeys.generation(),
+  })
+}
+
 export function useSaveAgentSettingsMutation() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: async (settings: AgentSettings) => {
-      await putAgentSettings(settings)
-      return getAgentSettings()
-    },
-    onSuccess: (fresh) => {
-      queryClient.setQueryData(settingsKeys.agent(), fresh)
-    },
+  return useSaveSettingsMutation({
+    put: putAgentSettings,
+    get: getAgentSettings,
+    queryKey: settingsKeys.agent(),
   })
 }

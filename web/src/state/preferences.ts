@@ -20,7 +20,7 @@ function systemPrefersDark(): boolean {
   return window.matchMedia('(prefers-color-scheme: dark)').matches
 }
 
-export function resolveTheme(theme: Theme): ResolvedTheme {
+function resolveTheme(theme: Theme): ResolvedTheme {
   if (theme === 'system') return systemPrefersDark() ? 'dark' : 'light'
   return theme
 }
@@ -155,6 +155,8 @@ interface RefineParamsState {
   setParams: (updater: (prev: RefineParams) => RefineParams) => void
   /** 触发成功后的持久化（与原 saveParams 时机一致） */
   saveParams: (params: RefineParams) => void
+  /** 重新从 localStorage 读取（素材库页挂载/卸载时还原未保存草稿） */
+  reloadParams: () => void
 }
 
 export const useRefineParamsStore = create<RefineParamsState>((set) => ({
@@ -168,4 +170,5 @@ export const useRefineParamsStore = create<RefineParamsState>((set) => ({
     }
     set({ params })
   },
+  reloadParams: () => set({ params: loadRefineParams() }),
 }))

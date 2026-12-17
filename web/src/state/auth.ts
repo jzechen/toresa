@@ -25,7 +25,7 @@ function readExpiresAt(): string | null {
 }
 
 /** 会话是否已过期（前端粗判，后端 401 仍是最终裁决）。 */
-export function sessionExpiredAt(expiresAt: string | null): boolean {
+function sessionExpiredAt(expiresAt: string | null): boolean {
   if (!expiresAt) return true
   const t = Date.parse(expiresAt)
   return Number.isNaN(t) || t <= Date.now()

@@ -19,6 +19,7 @@ import {
   useSaveAgentSettingsMutation,
   useSaveGenerationSettingsMutation,
 } from '@/queries/settings'
+import { errorMessage } from '@/lib/errors'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -38,17 +39,12 @@ export default function SettingsPage() {
   const agentQuery = useAgentSettingsQuery()
   const gen = genQuery.data ?? null
   const agent = agentQuery.data ?? null
+  // isPending 即无数据；isFetching && !data 同时覆盖失败后重试的加载态
   const loading =
-    genQuery.isPending ||
-    agentQuery.isPending ||
     (genQuery.isFetching && !genQuery.data) ||
     (agentQuery.isFetching && !agentQuery.data)
   const errorObj = genQuery.error ?? agentQuery.error
-  const loadError = errorObj
-    ? errorObj instanceof Error
-      ? errorObj.message
-      : t('settings.errLoad')
-    : ''
+  const loadError = errorMessage(errorObj, t('settings.errLoad'))
 
   const reload = () => {
     void genQuery.refetch()
@@ -112,7 +108,7 @@ function GenerationSection({ initial }: { initial: GenerationSettings }) {
       setProfiles(fresh.profiles)
       setScreening(fresh.screening)
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('settings.errSave'))
+      setError(errorMessage(err, t('settings.errSave')))
     } finally {
       setSaving(false)
     }
@@ -256,7 +252,7 @@ function AgentSection({ initial }: { initial: AgentSettings }) {
       setMaxToolRounds(fresh.maxToolRounds)
       setMaxRefineSources(fresh.maxRefineSources)
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('settings.errSave'))
+      setError(errorMessage(err, t('settings.errSave')))
     } finally {
       setSaving(false)
     }

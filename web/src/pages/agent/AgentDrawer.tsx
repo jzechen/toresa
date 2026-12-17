@@ -34,6 +34,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { errorMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 
 interface Bubble {
@@ -96,16 +97,8 @@ export default function AgentDrawer() {
   /** 已同步到本地气泡的消息数据：避免同一份查询数据重复覆盖流式本地状态 */
   const appliedMessagesRef = useRef<{ chatID: string; data: AgentChatMessage[] } | null>(null)
 
-  const chatsError = chatsQuery.error
-    ? chatsQuery.error instanceof Error
-      ? chatsQuery.error.message
-      : t('agent.errList')
-    : ''
-  const messagesError = messagesQuery.error
-    ? messagesQuery.error instanceof Error
-      ? messagesQuery.error.message
-      : t('agent.errLoadChat')
-    : ''
+  const chatsError = errorMessage(chatsQuery.error, t('agent.errList'))
+  const messagesError = errorMessage(messagesQuery.error, t('agent.errLoadChat'))
   const shownError = listError || messagesError || chatsError
 
   const refreshChats = useCallback(() => {
@@ -169,7 +162,7 @@ export default function AgentDrawer() {
       setChatID(rsp.chatID)
       setBubbles([])
     } catch (e) {
-      setListError(e instanceof Error ? e.message : t('agent.errNewChat'))
+      setListError(errorMessage(e, t('agent.errNewChat')))
     }
   }, [t, sending, createChatMutation])
 

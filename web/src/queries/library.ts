@@ -28,10 +28,13 @@ import {
   triggerRefinement,
   uploadAudioSource,
 } from '@/api/library'
+import { useKeepLastQueryData } from './keepLastData'
 
 export const REFINE_LIST_POLL_MS = 3000
 /** 任务非终态时的增量轮询间隔（spec §5：沿用现有 3s 轮询，不引入 SSE） */
 export const LOG_POLL_MS = 3000
+/** trace 聚合刷新间隔：任务进行中刷新以感知终态，停止流程日志轮询 */
+const TRACE_POLL_MS = 3000
 /** 单页拉取条数（端点上限）与初始加载的向后翻页上限 */
 export const EVENTS_PAGE_LIMIT = 200
 export const EVENTS_MAX_PAGES = 5
@@ -54,14 +57,14 @@ export const libraryKeys = {
 
 /* ---------------- 源素材列表 ---------------- */
 
-export function useSourcesQuery(req: ListSourcesReq, enabled = true) {
-  return useQuery({
+export function useSourcesQuery(req: ListSourcesReq) {
+  const query = useQuery({
     queryKey: libraryKeys.sources(req),
     queryFn: () => listSources(req),
-    enabled,
     // 翻页/筛选切换时保留旧列表直到新响应返回（与原页面列表不清空一致）
     placeholderData: keepPreviousData,
   })
+  return useKeepLastQueryData(query)
 }
 
 export function useTriggerRefinementMutation() {
@@ -70,6 +73,7 @@ export function useTriggerRefinementMutation() {
     mutationFn: (req: TriggerRefinementReq) => triggerRefinement(req),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: libraryKeys.refinements() })
+      void queryClient.invalidateQueries({ queryKey: libraryKeys.sourcesRoot() })
     },
   })
 }
@@ -81,6 +85,7 @@ export function useUploadAudioSourceMutation() {
       uploadAudioSource(file, title),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: libraryKeys.sourcesRoot() })
+      void queryClient.invalidateQueries({ queryKey: libraryKeys.refinements() })
     },
   })
 }
@@ -153,6 +158,9 @@ export function useMaterialTraceQuery(sourceID: string) {
     queryKey: libraryKeys.trace(sourceID),
     queryFn: () => fetchTracePageData(sourceID),
     enabled: !!sourceID,
+    // 任务进行中刷新 trace，进入终态后 taskActive 翻转、流程日志停止轮询
+    refetchInterval: (query) =>
+      traceHasActiveTask(query.state.data?.trace ?? null) ? TRACE_POLL_MS : false,
   })
 }
 

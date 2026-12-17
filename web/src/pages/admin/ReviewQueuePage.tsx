@@ -12,6 +12,7 @@ import {
   assetFileURL,
 } from '../../api/review'
 import { useDecideAssetMutation, useReviewQueueQuery } from '@/queries/review'
+import { errorMessage } from '@/lib/errors'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -26,11 +27,7 @@ export default function ReviewQueuePage() {
   const items = queueQuery.data?.items ?? []
   const total = queueQuery.data?.total ?? 0
   const loading = queueQuery.isFetching
-  const loadError = queueQuery.error
-    ? queueQuery.error instanceof Error
-      ? queueQuery.error.message
-      : t('review.errLoad')
-    : ''
+  const loadError = errorMessage(queueQuery.error, t('review.errLoad'))
   /** 正在裁决中的素材（按钮禁用，防重复提交） */
   const [deciding, setDeciding] = useState<string | null>(null)
   const [decideError, setDecideError] = useState('')
@@ -52,7 +49,7 @@ export default function ReviewQueuePage() {
       setDecideError(
         t('review.decideError', {
           action: decision === 'publish' ? t('common.publish') : t('common.reject'),
-          msg: err instanceof Error ? err.message : t('common.unknownError'),
+          msg: errorMessage(err, t('common.unknownError')),
         }),
       )
     } finally {
