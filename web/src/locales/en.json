@@ -39,6 +39,7 @@
     "collect": "Collect",
     "published": "Published",
     "trace": "Trace",
+    "events": "Process Log",
     "review": "Review",
     "apiCatalogue": "API Endpoints",
     "settings": "Settings",
@@ -502,5 +503,11 @@
   "apiCatalogue": {
     "title": "Endpoint Catalogue",
     "desc": "All HTTP endpoints the backend currently serves (rendered live from the manager OpenAPI spec). Spec content is shown verbatim, untranslated."
+  },
+  "events": {
+    "title": "Process Log",
+    "empty": "No process events yet",
+    "loadMore": "Load more",
+    "openSource": "Open source"
   }
 }

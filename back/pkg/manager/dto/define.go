@@ -532,18 +532,20 @@ type ExportFileRsp struct {
 }
 
 // ListMaterialEventsReq 流程事件查询（spec material-lineage §5，票 #116/#117）：
-// 谱系锚点 sourceID/taskID/assetID 至少一个（避免全集合扫描），多锚点之间
-// 为 OR（同一素材的谱系事件分散在三个维度，详情页按谱系聚合一次取全）；
-// taskID 可重复传（?taskID=a&taskID=b，#117：日志页签把采集任务与历次改造
-// 任务一并纳入，任务级事件只落 task_id）；stage 可选过滤、after 为 RFC3339
-// 增量游标（返回 at > after 的事件）与锚点取值为 AND；offset/limit 分页，
-// limit ≤200，按 at 升序。
+// 谱系锚点 sourceID/taskID/assetID 均可省略——全省略即全局事件流（审计日志
+// 页，最新在前）；给锚点时多锚点之间为 OR（同一素材的谱系事件分散在三个
+// 维度，详情页按谱系聚合一次取全）；taskID 可重复传（?taskID=a&taskID=b，
+// #117：日志页签把采集任务与历次改造任务一并纳入，任务级事件只落 task_id）；
+// stage 可选过滤、after 为 RFC3339 增量游标（返回 at > after 的事件）与锚点
+// 取值为 AND；order 缺省 asc（游标轮询语义），desc 供全局页最新在前；
+// offset/limit 分页，limit ≤200。
 type ListMaterialEventsReq struct {
 	SourceID string   `form:"sourceID" binding:"omitempty,max=64"`
 	TaskIDs  []string `form:"taskID" binding:"omitempty,max=64,dive,max=64"`
 	AssetID  string   `form:"assetID" binding:"omitempty,max=64"`
 	Stage    string   `form:"stage" binding:"omitempty,oneof=collect archive caption refine screen review export"`
 	Level    string   `form:"level" binding:"omitempty,oneof=info warn error"`
+	Order    string   `form:"order" binding:"omitempty,oneof=asc desc"`
 	After    string   `form:"after" binding:"omitempty,max=64"` // RFC3339，服务端解析
 	Offset   int64    `form:"offset" binding:"omitempty,min=0"`
 	Limit    int      `form:"limit" binding:"omitempty,min=1,max=200"`

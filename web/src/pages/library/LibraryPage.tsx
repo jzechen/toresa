@@ -20,6 +20,7 @@ import {
   uploadAudioSource,
 } from '../../api/library'
 import { ApiError } from '../../api/client'
+import { createExport, pollExportUntilDone } from '../../api/exports'
 import { AgentSelectionItem, setAgentSelection } from '../../state/agentSelection'
 import { openAgentDrawer } from '../../state/agentDrawer'
 import { ProgressBar } from '@/components/progress-bar'
@@ -108,6 +109,8 @@ export default function LibraryPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [refineParams, setRefineParams] = useState<RefineParams>(loadRefineParams)
   const [triggerError, setTriggerError] = useState('')
+  const [exporting, setExporting] = useState(false)
+  const [exportStatus, setExportStatus] = useState('')
 
   // 改造任务面板：近期任务列表（含历史与 agent 触发的任务），有进行中任务时轮询
   const [refTasks, setRefTasks] = useState<RefinementRsp[] | null>(null)
@@ -254,6 +257,44 @@ export default function LibraryPage() {
       .map((s) => ({ id: s.sourceID, title: s.title, prompt: s.keyword }))
     setAgentSelection({ sources: items, assets: [] })
     openAgentDrawer()
+  }
+
+  /** 勾选源素材导出完整谱系（spec material-lineage §4）：每源一个 source 项 +
+   * includeDownstream（该源全部尝试的变体/快照/caption/日志随包），打包轮询
+   * 与下载复用 #36 流程；状态与警告就地展示 */
+  const exportLineage = async () => {
+    if (selected.size === 0 || exporting) return
+    setExporting(true)
+    setExportStatus(t('published.exportCreating'))
+    try {
+      const { exportID } = await createExport({
+        items: [...selected].map((id) => ({ kind: 'source' as const, id })),
+        includeUpstream: true,
+        includeDownstream: true,
+        includeLogs: true,
+      })
+      setExportStatus(t('published.exportPacking'))
+      const done = await pollExportUntilDone(exportID)
+      if (done.status === 'failed') {
+        setExportStatus(t('published.exportFailed'))
+        return
+      }
+      setExportStatus(
+        done.warnings && done.warnings.length > 0
+          ? t('published.exportReadyWithWarnings', { warnings: done.warnings.join('；') })
+          : t('published.exportReady'),
+      )
+      const a = document.createElement('a')
+      a.href = done.downloadURL
+      a.download = `toresa-export-${exportID}.zip`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+    } catch (e) {
+      setExportStatus(e instanceof ApiError && e.message ? e.message : t('published.exportError'))
+    } finally {
+      setExporting(false)
+    }
   }
 
   /** 列表项失败同参重发：复用该任务的 sourceIDs 与参数——已成功的源素材
@@ -452,10 +493,24 @@ export default function LibraryPage() {
           <Button variant="outline" onClick={sendToAgent} disabled={selected.size === 0} data-testid="send-to-agent">
             {t('common.sendToAgent')}
           </Button>
+          <Button
+            variant="outline"
+            onClick={() => void exportLineage()}
+            disabled={selected.size === 0 || exporting}
+            data-testid="export-lineage"
+          >
+            {t('trace.exportFullLineage')}
+          </Button>
         </div>
         {triggerError && (
           <p className="text-sm text-destructive" role="alert">
             {triggerError}
+          </p>
+        )}
+        {/* 导出状态与警告（图片源归档失败等，spec §4.3）就地展示，不打断操作 */}
+        {exportStatus && (
+          <p className="text-xs text-muted-foreground" role="status" data-testid="export-lineage-status">
+            {exportStatus}
           </p>
         )}
         <p className="text-xs text-muted-foreground">

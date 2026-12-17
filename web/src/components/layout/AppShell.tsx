@@ -28,6 +28,7 @@ const BUSINESS_NAV = [
   { to: '/collect', labelKey: 'nav.collect' },
   { to: '/lib/published', labelKey: 'nav.published' },
   { to: '/lib/trace', labelKey: 'nav.trace' },
+  { to: '/lib/events', labelKey: 'nav.events' },
 ]
 
 const ADMIN_NAV = [

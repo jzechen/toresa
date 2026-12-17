@@ -39,6 +39,7 @@
     "collect": "采集",
     "published": "已上架",
     "trace": "溯源",
+    "events": "流程日志",
     "review": "终审",
     "apiCatalogue": "API 端点",
     "settings": "设置",
@@ -502,5 +503,11 @@
   "apiCatalogue": {
     "title": "端点目录",
     "desc": "后端当前支持的全部 HTTP 端点（由 manager 的 OpenAPI spec 实时渲染）。spec 内容不翻译，为数据原文。"
+  },
+  "events": {
+    "title": "流程日志",
+    "empty": "暂无流程事件",
+    "loadMore": "加载更多",
+    "openSource": "查看素材"
   }
 }

@@ -44,28 +44,35 @@ type eventsData struct {
 }
 
 // TestMaterialEventsQueryValidation 查询参数校验（#116，spec §5）：
-// 谱系锚点（sourceID/taskID/assetID）至少一个；limit 上限 200；after 须为 RFC3339。
+// limit 上限 200；after 须为 RFC3339；order 限定 asc/desc。锚点全省略已合法
+// （全局事件流，审计日志页），无锚点 400 的旧约束随全局页放开。
 func TestMaterialEventsQueryValidation(t *testing.T) {
 	fake := newFakeOpenverse(t)
 	mgo := startMongo(t)
 	h := newTestEngine(t, newTestConfig(fake.baseURL()), mgo)
 
-	// 无任何锚点：400
-	code, _ := doEventsReq(t, h, "/v1/collector/manager/material/events")
-	require.Equal(t, http.StatusBadRequest, code)
-
 	// limit 超上限（200）：400
-	code, _ = doEventsReq(t, h, "/v1/collector/manager/material/events?taskID=t1&limit=201")
+	code, _ := doEventsReq(t, h, "/v1/collector/manager/material/events?taskID=t1&limit=201")
 	require.Equal(t, http.StatusBadRequest, code)
 
 	// after 非 RFC3339：400
 	code, _ = doEventsReq(t, h, "/v1/collector/manager/material/events?taskID=t1&after=not-a-time")
 	require.Equal(t, http.StatusBadRequest, code)
 
+	// order 非法：400（oneof=asc desc）
+	code, _ = doEventsReq(t, h, "/v1/collector/manager/material/events?taskID=t1&order=newest")
+	require.Equal(t, http.StatusBadRequest, code)
+
 	// 合法锚点（任务尚无事件）：200 + 空列表
 	code, env := doEventsReq(t, h, "/v1/collector/manager/material/events?taskID=no-such-task")
 	require.Equal(t, http.StatusOK, code)
 	var data eventsData
+	require.NoError(t, json.Unmarshal(env.Data, &data))
+	require.Empty(t, data.Events)
+
+	// 全局流（无锚点，集合为空）：200 + 空列表（不 400）
+	code, env = doEventsReq(t, h, "/v1/collector/manager/material/events")
+	require.Equal(t, http.StatusOK, code)
 	require.NoError(t, json.Unmarshal(env.Data, &data))
 	require.Empty(t, data.Events)
 }
@@ -318,4 +325,50 @@ func TestArchiveSourceEvents(t *testing.T) {
 	require.Equal(t, "error", eventStr(lastEvt, "level"))
 	failDetail := lastEvt["detail"].(map[string]interface{})
 	require.NotEmpty(t, failDetail["error"], "失败事件应带错误消息")
+}
+
+// TestMaterialEventsGlobalFeed 全局事件流（审计日志页数据源）：
+// 锚点全省略返回全集合（无 $or），order=desc 最新在前（同毫秒按 _id 倒序），
+// stage 过滤与全局流取 AND。
+func TestMaterialEventsGlobalFeed(t *testing.T) {
+	fake := newFakeOpenverse(t)
+	mgo := startMongo(t)
+	h := newTestEngine(t, newTestConfig(fake.baseURL()), mgo)
+
+	data := doJSON(t, h, http.MethodPost, "/v1/collector/manager/material/collections", map[string]interface{}{
+		"keyword": "cat",
+		"pages":   2,
+	})
+	taskID, _ := data["taskID"].(string)
+	require.NotEmpty(t, taskID)
+	waitTaskDone(t, h, taskID)
+
+	asc := listEvents(t, h, "limit=200")
+	require.NotEmpty(t, asc)
+	require.Equal(t, "collect.task.started", eventStr(asc[0], "event"), "升序首条=任务开始")
+
+	// 全局流 = 该任务全量事件（测试库仅此一个任务）
+	byTask := listEvents(t, h, "taskID="+taskID+"&limit=200")
+	require.Len(t, asc, len(byTask))
+
+	// desc：首条 = 升序末条（同批事件 id 对得上），at 非升序
+	desc := listEvents(t, h, "order=desc&limit=200")
+	require.Len(t, desc, len(asc))
+	require.Equal(t, asc[len(asc)-1]["id"], desc[0]["id"], "desc 首条=最新事件")
+	var last time.Time
+	for i, evt := range desc {
+		at := mustParseRFC3339(t, eventStr(evt, "at"))
+		if i > 0 {
+			require.False(t, at.After(last), "desc 应按 at 降序")
+		}
+		last = at
+	}
+
+	// 无锚点 + stage 过滤：纯采集任务无 review 事件
+	require.Empty(t, listEvents(t, h, "stage=review&limit=200"))
+
+	// offset 分页在 desc 下同样生效
+	paged := listEvents(t, h, "order=desc&offset=1&limit=200")
+	require.Len(t, paged, len(desc)-1)
+	require.NotEqual(t, desc[0]["id"], paged[0]["id"])
 }
