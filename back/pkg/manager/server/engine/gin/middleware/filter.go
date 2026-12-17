@@ -9,6 +9,7 @@ package middleware
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -23,16 +24,37 @@ func InitCORS(origins []string) {
 }
 
 // allowOrigin 返回该请求来源是否在白名单内。
+// 白名单项支持端口通配后缀 ":*"（如 http://localhost:*）：多 worktree 并行
+// 开发时 vite 端口被占会自动递增（5174/5175…），通配避免每次换端口都改配置。
+// 通配只接受纯数字端口，http://localhost:evil.example 之类不会命中。
 func allowOrigin(origin string) bool {
 	for _, o := range corsOrigins {
 		if o == origin {
+			return true
+		}
+		prefix, ok := strings.CutSuffix(o, "*")
+		if !ok || !strings.HasPrefix(origin, prefix) {
+			continue
+		}
+		port := origin[len(prefix):]
+		if port == "" {
+			continue
+		}
+		digits := true
+		for _, c := range port {
+			if c < '0' || c > '9' {
+				digits = false
+				break
+			}
+		}
+		if digits {
 			return true
 		}
 	}
 	return false
 }
 
-// CORS 跨域过滤器：开发期放行 vite dev（http://localhost:5173），
+// CORS 跨域过滤器：开发期放行 vite dev（如 http://localhost:5173），
 // 允许携带 Authorization / Content-Type 头，预检 OPTIONS 直接 204。
 // 白名单为空时不产生任何 CORS 头（生产同源托管）。
 func CORS() gin.HandlerFunc {

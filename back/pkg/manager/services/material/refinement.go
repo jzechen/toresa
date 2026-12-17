@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jzechen/toresa/pkg/manager/config"
+	"github.com/jzechen/toresa/pkg/manager/contants"
 	"github.com/jzechen/toresa/pkg/manager/dto"
 	"github.com/jzechen/toresa/pkg/manager/generation"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
@@ -986,6 +987,8 @@ func (h *Handler) sourceImage(ctx context.Context, sm *mdb.SourceMaterial) ([]by
 	if err != nil {
 		return nil, fmt.Errorf("build source image request failed with %w", err)
 	}
+	// 同 downloadSourceFile：默认 Go UA 会被 Flickr（Fastly）502
+	httpReq.Header.Set("User-Agent", contants.DefaultSourcesUserAgent)
 	resp, err := sourceFileClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("fetch source image failed with %w", err)

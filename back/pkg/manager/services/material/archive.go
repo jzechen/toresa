@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jzechen/toresa/pkg/manager/contants"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	"go.mongodb.org/mongo-driver/bson"
 	"k8s.io/klog/v2"
@@ -186,6 +187,9 @@ func downloadSourceFile(ctx context.Context, url string) ([]byte, string, error)
 	if err != nil {
 		return nil, "", fmt.Errorf("build source file request failed with %w", err)
 	}
+	// 必须带可识别 UA：Go 默认 Go-http-client/1.1 会被 live.staticflickr.com
+	// （Fastly）直接 502，Flickr 源按需归档/导出全部失败（实测 2026-12-17）
+	req.Header.Set("User-Agent", contants.DefaultSourcesUserAgent)
 	resp, err := sourceFileClient.Do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("fetch source file failed with %w", err)

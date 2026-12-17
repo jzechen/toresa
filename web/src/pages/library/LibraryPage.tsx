@@ -19,7 +19,7 @@ import {
   triggerRefinement,
   uploadAudioSource,
 } from '../../api/library'
-import { ApiError } from '../../api/client'
+import { ApiError, resolveAPIURL } from '../../api/client'
 import { createExport, pollExportUntilDone } from '../../api/exports'
 import { AgentSelectionItem, setAgentSelection } from '../../state/agentSelection'
 import { openAgentDrawer } from '../../state/agentDrawer'
@@ -285,7 +285,9 @@ export default function LibraryPage() {
           : t('published.exportReady'),
       )
       const a = document.createElement('a')
-      a.href = done.downloadURL
+      // downloadURL 为后端下发的相对路径，dev 下须解析到 manager 源（否则落到
+      // vite dev 源拿到 index.html，下载的 zip 无法解压）；生产同源为空串不变
+      a.href = resolveAPIURL(done.downloadURL)
       a.download = `toresa-export-${exportID}.zip`
       document.body.appendChild(a)
       a.click()

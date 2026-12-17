@@ -61,7 +61,7 @@ type ServerConfig struct {
 	Burst          int           `yaml:"burst"`
 	RequestTimeout time.Duration `yaml:"requestTimeout"`
 	// CORSOrigins 跨域白名单：为空时不启用 CORS（生产同源托管）；
-	// 开发期配置 vite dev 来源（如 http://localhost:5173）
+	// 开发期配置 vite dev 来源（如 http://localhost:5173 或端口通配 http://localhost:*）
 	CORSOrigins []string `yaml:"corsOrigins"`
 	// WebRoot 前端构建产物目录（如 web/dist）：非空时 gin 同进程托管前端并
 	// 提供 SPA fallback（深链/刷新不 404，票 #54）；留空 = API-only
