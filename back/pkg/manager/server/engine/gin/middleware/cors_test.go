@@ -85,6 +85,24 @@ func TestCORSDisallowedOrigin(t *testing.T) {
 	require.NotEqual(t, http.StatusNoContent, w.Code)
 }
 
+// 端口通配项（http://localhost:*）放行任意数字端口的本地 vite dev，
+// 但不放行非数字端口或其他主机。
+func TestCORSWildcardPortOrigin(t *testing.T) {
+	InitCORS([]string{"http://localhost:*"})
+	t.Cleanup(func() { InitCORS(nil) })
+
+	r := newCORSTestEngine()
+	for _, origin := range []string{"http://localhost:5173", "http://localhost:5174", "http://localhost:5175"} {
+		w := do(r, http.MethodGet, origin, false)
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(t, origin, w.Header().Get("Access-Control-Allow-Origin"), origin)
+	}
+	for _, origin := range []string{"http://localhost.evil.example:5173", "http://localhost:abc", "http://localhost:", "http://evil.example:5173"} {
+		w := do(r, http.MethodGet, origin, false)
+		require.Empty(t, w.Header().Get("Access-Control-Allow-Origin"), origin)
+	}
+}
+
 // 白名单内来源的简单请求：放行并带 Allow-Origin，业务 handler 正常执行。
 func TestCORSSimpleRequestAllowedOrigin(t *testing.T) {
 	InitCORS([]string{"http://localhost:5173"})
