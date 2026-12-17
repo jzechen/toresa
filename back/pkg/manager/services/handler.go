@@ -109,6 +109,10 @@ func (h *Handler) GetSourceMaterialFile(ctx context.Context, req *dto.GetSourceM
 	return h.Material.GetSourceMaterialFile(ctx, req)
 }
 
+func (h *Handler) GetSourceZipEntry(ctx context.Context, req *dto.GetSourceZipEntryReq) (*dto.SourceZipEntryRsp, error) {
+	return h.Material.GetSourceZipEntry(ctx, req)
+}
+
 func (h *Handler) UploadAudioSource(ctx context.Context, req *dto.UploadAudioSourceReq) (*dto.UploadAudioSourceRsp, error) {
 	return h.Material.UploadAudioSource(ctx, req)
 }
@@ -119,6 +123,10 @@ func (h *Handler) ListVariants(ctx context.Context, req *dto.ListVariantsReq) (*
 
 func (h *Handler) GetMaterialTrace(ctx context.Context, req *dto.GetMaterialTraceReq) (*dto.MaterialTraceRsp, error) {
 	return h.Material.GetMaterialTrace(ctx, req)
+}
+
+func (h *Handler) ListMaterialEvents(ctx context.Context, req *dto.ListMaterialEventsReq) (*dto.ListMaterialEventsRsp, error) {
+	return h.Material.ListMaterialEvents(ctx, req)
 }
 
 func (h *Handler) ListReviewQueue(ctx context.Context, req *dto.GetReviewQueueReq) (*dto.ReviewQueueRsp, error) {
@@ -137,7 +145,11 @@ func (h *Handler) GetAssetFile(ctx context.Context, req *dto.GetAssetFileReq) (*
 	return h.Material.GetAssetFile(ctx, req)
 }
 
-func (h *Handler) DownloadAsset(ctx context.Context, req *dto.GetAssetFileReq) (*dto.DownloadAssetRsp, error) {
+func (h *Handler) GetAssetSnapshot(ctx context.Context, req *dto.AssetURIReq) (*dto.AssetFileRsp, error) {
+	return h.Material.GetAssetSnapshot(ctx, req)
+}
+
+func (h *Handler) DownloadAsset(ctx context.Context, req *dto.AssetURIReq) (*dto.DownloadAssetRsp, error) {
 	return h.Material.DownloadAsset(ctx, req)
 }
 

@@ -17,6 +17,9 @@ const (
 	RefineTaskCollection = "refine_task"
 	// AssetCollection 素材（变体）集合
 	AssetCollection = "asset"
+	// SourceAttemptCollection 改造尝试集合（spec material-lineage §2.2，票 #115）：
+	// 同一源素材每次改造的尝试记录（caption/参数/状态按尝试留存），只增不覆盖
+	SourceAttemptCollection = "source_attempt"
 	// SettingsCollection 运行时配置集合（ADR-0006）：一配置节一文档，
 	// `_id` 为节名（"admin" / "generation" / "agent" / "openverse"）
 	SettingsCollection = "settings"
@@ -35,4 +38,7 @@ const (
 	// ExportCollection 导出包集合（spec §7.4，票 #36）：异步打包任务的状态记录，
 	// zip 产物在 MinIO（ADR-0004），这里只存元数据
 	ExportCollection = "exports"
+	// MaterialEventCollection 流程事件集合（spec material-lineage §2.2/§5，票 #116）：
+	// 素材谱系各环节的只增事件日志，随素材长期保留（无 TTL），随包导出（#119）
+	MaterialEventCollection = "material_events"
 )

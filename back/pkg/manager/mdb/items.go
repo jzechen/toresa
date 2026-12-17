@@ -52,6 +52,19 @@ const (
 	AssetPendingReview = "pending_review" // 待审（通过初筛）
 	AssetPublished     = "published"      // 上架（终审通过）
 	AssetRejected      = "rejected"       // 淘汰（初筛低分/感知指纹判重，或终审不通过），保留记录但不进入待审队列
+	// AssetSuperseded 已被取代（GLOSSARY）：旧改造尝试中未上架的变体，因新尝试
+	// 产出而不再作为当前结果（票 #115 不再删除而是标记留史）；不进入待审队列
+	// 与浏览网格，可预览（spec §3.1）
+	AssetSuperseded = "superseded"
+)
+
+// 改造尝试状态（spec material-lineage §2.2，票 #115）：尝试随执行推进，
+// 终态 succeeded/failed；pending 为文档创建与执行解耦时的初值（当前分配即执行）
+const (
+	AttemptPending   = "pending"   // 已分配待执行
+	AttemptRunning   = "running"   // 执行中
+	AttemptSucceeded = "succeeded" // 变体全部产出
+	AttemptFailed    = "failed"    // 执行失败，错误已记录
 )
 
 // 淘汰原因（初筛阶段）
@@ -115,13 +128,20 @@ type SourceMaterial struct {
 	Source            string    `bson:"source"`
 	Width             int32     `bson:"width"`
 	Height            int32     `bson:"height"`
-	Duration          int32     `bson:"duration"`     // 音频时长（毫秒，#63）；图像恒为 0
-	Filetype          string    `bson:"filetype"`     // 容器格式：音频 mp3/ogg/wav…（#63）、视频 mp4/webm、3D 打包 zip（#73）
-	Caption           string    `bson:"caption"`      // 特征描述：改造阶段生成（ADR-0003）
-	RefineError       string    `bson:"refine_error"` // 最近一次改造失败的错误，成功后清空
-	Status            string    `bson:"status"`
-	CollectedAt       time.Time `bson:"collected_at"`
-	UpdatedAt         time.Time `bson:"updated_at"`
+	Duration          int32     `bson:"duration"`                // 音频时长（毫秒，#63）；图像恒为 0
+	Filetype          string    `bson:"filetype"`                // 容器格式：音频 mp3/ogg/wav…（#63）、视频 mp4/webm、3D 打包 zip（#73）
+	Caption           string    `bson:"caption"`                 // 特征描述：改造阶段生成（ADR-0003）
+	RefineError       string    `bson:"refine_error"`            // 最近一次改造失败的错误，成功后清空
+	ArchivedAt        time.Time `bson:"archived_at,omitempty"`   // 图片源按需归档完成时间（#114）；未归档为零值
+	ArchiveError      string    `bson:"archive_error,omitempty"` // 最近一次按需归档失败原因（#114）；成功后清空
+	// ArchiveExt 归档对象扩展名（#114）：首次派生（URL 扩展名白名单 → 响应
+	// Content-Type 回退）后即持久化，重试复用同一扩展名复写同一对象——派生
+	// 依赖响应 Content-Type，不持久化则重试时类型变化会换对象 key 留孤儿
+	// （CODING_STANDARDS 规则 5）
+	ArchiveExt  string    `bson:"archive_ext,omitempty"`
+	Status      string    `bson:"status"`
+	CollectedAt time.Time `bson:"collected_at"`
+	UpdatedAt   time.Time `bson:"updated_at"`
 }
 
 // RefineTask 改造任务：对一批源素材执行 Caption → 再生成 的配置与进度。
@@ -148,11 +168,14 @@ type RefineTask struct {
 // 变体保留完整记录（含分数与淘汰原因），但不出现在待审队列。
 // 文件在 MinIO，这里只存元数据（ADR-0004）。
 type Asset struct {
-	Id_          string  `bson:"_id"`
-	MediaType    string  `bson:"media_type"` // image（音频/视频/3D 预留）
-	SourceID     string  `bson:"source_id"`  // 所属源素材
-	TaskID       string  `bson:"task_id"`    // 产出该变体的改造任务
-	VariantNo    int32   `bson:"variant_no"` // 同源素材内的序号（1 起）
+	Id_       string `bson:"_id"`
+	MediaType string `bson:"media_type"` // image（音频/视频/3D 预留）
+	SourceID  string `bson:"source_id"`  // 所属源素材
+	TaskID    string `bson:"task_id"`    // 产出该变体的改造任务
+	VariantNo int32  `bson:"variant_no"` // 同源素材同一尝试内的序号（1 起）
+	// Attempt 所属改造尝试（票 #115，spec material-lineage §2.1）：变体唯一键
+	// (source_id, attempt, variant_no) 的一维；存量数据回填 1
+	Attempt      int32   `bson:"attempt"`
 	Status       string  `bson:"status"`
 	StorageKey   string  `bson:"storage_key"`             // MinIO 对象 key
 	Profile      string  `bson:"profile"`                 // 生成 profile 名
@@ -167,8 +190,36 @@ type Asset struct {
 	// SnapshotKey 3D 变体的快照对象 key（#75，assets/{src}/v{n}.snapshot.png）：
 	// 生成工作流顺带产出的预览帧，仅作 3D 初筛 vl 打分输入与备查，UI 不消费
 	//（#71 定稿）；非 3D 变体为空
-	SnapshotKey string    `bson:"snapshot_key,omitempty"`
-	CreatedAt   time.Time `bson:"created_at"`
+	SnapshotKey string `bson:"snapshot_key,omitempty"`
+	// 终审审计三件套（票 #120，spec material-lineage §2.2/§6）：审核人取管理端
+	// JWT username，ReviewedAt 为裁决时间，ReviewNote 为可空裁决理由（旧调用
+	// 不传 = 无理由）。待审素材三字段均为零值。
+	ReviewedBy string    `bson:"reviewed_by,omitempty"`
+	ReviewedAt time.Time `bson:"reviewed_at,omitempty"`
+	ReviewNote string    `bson:"review_note,omitempty"`
+	CreatedAt  time.Time `bson:"created_at"`
+}
+
+// SourceAttempt 改造尝试（票 #115，spec material-lineage §2.2 / ADR-0013 §2）：
+// 同一源素材的每次改造是一次尝试，只增不覆盖。特征描述（caption）按尝试留存
+// 于本文档；source_material.caption 继续保存最新值，供列表与再次改造复用。
+// 唯一约束 (source_id, attempt)（并发触发由唯一索引兜底，CODING_STANDARDS 规则 5）。
+// task_id 记录产出该尝试的改造任务（#117 事件按 source/task/attempt 关联）。
+type SourceAttempt struct {
+	Id_             string    `bson:"_id"`
+	SourceID        string    `bson:"source_id"`        // 所属源素材
+	Attempt         int32     `bson:"attempt"`          // 尝试序号（1 起，该源内递增）
+	TaskID          string    `bson:"task_id"`          // 产出该尝试的改造任务
+	MediaType       string    `bson:"media_type"`       // 素材类型：image/audio/video/model
+	Mode            string    `bson:"mode"`             // 改造方式：regeneration/transform
+	CaptionProfile  string    `bson:"caption_profile"`  // 视觉理解 profile 名（model 任务为空）
+	GenerateProfile string    `bson:"generate_profile"` // 生成 profile 名
+	Model           string    `bson:"model"`            // 生成模型（profile 快照解析值）
+	Caption         string    `bson:"caption"`          // 本次尝试的特征描述/转写（成功后写入）
+	Status          string    `bson:"status"`           // pending/running/succeeded/failed
+	Error           string    `bson:"error"`            // 失败原因（failed 时有效，成功为空）
+	StartedAt       time.Time `bson:"started_at"`       // 尝试开始时间
+	FinishedAt      time.Time `bson:"finished_at"`      // 尝试终态时间（未终态为零值）
 }
 
 // CollectTask 采集任务：一次 Openverse / 专用开放许可源（#73）采集的配置与进度。
@@ -188,17 +239,69 @@ type CollectTask struct {
 	UpdatedAt  time.Time `bson:"updated_at"`
 }
 
-// Export 导出包：一次批量导出（勾选的已上架素材）的异步打包任务。
+// 导出选择项类别（票 #118，spec material-lineage §4.1）：谱系上的阶段产物。
+// log 类别随 #119（流程日志）加入。
+const (
+	ExportKindSource   = "source"   // 源素材原文件
+	ExportKindCaption  = "caption"  // 某次尝试的特征描述
+	ExportKindVariant  = "variant"  // 改造变体
+	ExportKindSnapshot = "snapshot" // 3D 变体快照
+	ExportKindLog      = "log"      // 源素材流程日志（JSONL，#119）
+)
+
+// ExportItem 导出选择项（票 #118，spec §4.1）：勾选的谱系阶段产物，
+// 归一化后落库于 exports.items。attempt 仅 caption 语义必需（第几次尝试的
+// 特征描述，缺省取最新）；variant/snapshot 的 id 为全局唯一 assetID，
+// attempt 随文档，请求值仅作提示不参与寻址。
+type ExportItem struct {
+	Kind    string `bson:"kind"`
+	ID      string `bson:"id"`
+	Attempt int32  `bson:"attempt,omitempty"`
+}
+
+// Export 导出包：一次批量导出（勾选的谱系阶段产物）的异步打包任务。
 // 素材文件与 zip 产物都在 MinIO，这里只存任务状态与产物指针（ADR-0004）。
 type Export struct {
-	Id_       string    `bson:"_id"`
-	AssetIDs  []string  `bson:"asset_ids"` // 本次导出的素材（已上架）
-	Status    string    `bson:"status"`
-	ObjectKey string    `bson:"object_key,omitempty"` // zip 产物的 MinIO key（ready 后有效）
-	SizeBytes int64     `bson:"size_bytes"`           // zip 字节数（ready 后有效）
-	Error     string    `bson:"error,omitempty"`      // 失败原因（failed 时有效）
-	CreatedAt time.Time `bson:"created_at"`
-	UpdatedAt time.Time `bson:"updated_at"`
+	Id_ string `bson:"_id"`
+	// AssetIDs 兼容字段：本次导出的变体素材 id（去重保序）。items 契约（票 #118）
+	// 下由归一化的 variant 项回填，旧 assetIDs 请求原样保留，旧查询不破坏。
+	AssetIDs []string `bson:"asset_ids,omitempty"`
+	// Items 归一化后的选择项（票 #118，spec §4.1）：assetIDs 旧契约折算为
+	// variant 项后与显式 items 合并去重，打包只消费本字段
+	Items []ExportItem `bson:"items,omitempty"`
+	// includeUpstream/includeLogs 打包开关（spec §4.1，缺省均 true）：
+	// upstream 补全选中项的源文件与对应尝试 caption；logs 随包每源一份
+	// JSONL 谱系日志（#119）
+	IncludeUpstream bool `bson:"include_upstream"`
+	IncludeLogs     bool `bson:"include_logs"`
+	// IncludeDownstream 完整谱系开关（spec §4.1，缺省 false，#119）：选中
+	// source 时带入该源全部尝试的变体/快照/caption/日志（含 superseded 与
+	// rejected，状态如实标注）
+	IncludeDownstream bool `bson:"include_downstream"`
+	// Warnings 打包警告（图片源归档失败等，票 #118）：非致命、同步进 manifest
+	Warnings []string `bson:"warnings,omitempty"`
+	// Summary 展开后的清单摘要（spec §2.2，票 #119）：打包完成时按 manifest
+	// 实际打包条目按 kind 计数（includeUpstream/includeDownstream 补全后的
+	// 全量，非请求侧 items），供状态查询回读；完整清单以包内 manifest.json 为准
+	Summary   *ExportSummary `bson:"summary,omitempty"`
+	Status    string         `bson:"status"`
+	ObjectKey string         `bson:"object_key,omitempty"` // zip 产物的 MinIO key（ready 后有效）
+	SizeBytes int64          `bson:"size_bytes"`           // zip 字节数（ready 后有效）
+	Error     string         `bson:"error,omitempty"`      // 失败原因（failed 时有效）
+	CreatedAt time.Time      `bson:"created_at"`
+	UpdatedAt time.Time      `bson:"updated_at"`
+}
+
+// ExportSummary 导出包展开后的清单摘要（票 #118/#119，spec §2.2「存储展开后
+// 的清单摘要与 warnings，供状态查询回读」）：打包完成时按 manifest 实际打包
+// 条目按 kind 计数；warnings 与 zip 字节数在 Export 顶层（warnings/size_bytes），
+// 完整清单以包内 manifest.json 为准，这里只留轻量计数。
+type ExportSummary struct {
+	SourceCount   int32 `bson:"source_count"`
+	CaptionCount  int32 `bson:"caption_count"`
+	VariantCount  int32 `bson:"variant_count"`
+	SnapshotCount int32 `bson:"snapshot_count"`
+	LogCount      int32 `bson:"log_count"`
 }
 
 // AdminAccount 管理端管理员账号（ADR-0006）：settings 集合中 `_id` 固定为

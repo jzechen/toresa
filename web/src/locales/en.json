@@ -176,6 +176,7 @@
     "exportPacking": "Packaging, please wait…",
     "exportFailed": "Packaging failed. Please retry or select fewer items",
     "exportReady": "Export package download started",
+    "exportReadyWithWarnings": "Export package download started, but some content has warnings: {{warnings}}",
     "exportError": "Export failed. Please try again later",
     "pageInfo": "Page {{page}} of {{pages}}",
     "errLoad": "Failed to load published assets",
@@ -185,11 +186,16 @@
     "creatorLink": "Creator profile",
     "sourceLanding": "Source landing page",
     "licenseText": "License text",
-    "publishedAt": "Published at"
+    "publishedAt": "Published at",
+    "viewLineage": "View lineage"
+  },
+  "preview": {
+    "snapshotFallback": "3D failed to load — showing snapshot",
+    "unavailable": "Preview unavailable"
   },
   "trace": {
     "back": "← Back to library",
-    "title": "Material Lifecycle",
+    "title": "Material Details / Lineage",
     "notFound": "Source material not found.",
     "intro": "Open a source material from the library to view its full collect → refine → publish lifecycle.",
     "detailFallback": "The lifecycle aggregation is temporarily unavailable. Showing the single source-material detail below.",
@@ -199,6 +205,7 @@
     "collectedAt": "Collected at {{time}}",
     "licenseStatement": "License deed",
     "captionPending": "Not generated yet",
+    "captionProfiles": "Caption profiles",
     "refineError": "Refinement failed: {{msg}}",
     "collectTask": "Collect Task",
     "collectMissing": "Collect task record is missing.",
@@ -213,11 +220,157 @@
     "noVariants": "No variants yet.",
     "batch": "Batch {{id}}",
     "variantAlt": "Variant {{no}}",
-    "hiddenTitle": "Rejected variants do not expose files",
-    "hidden": "Hidden",
+    "variantNo": "Variant #{{no}}",
+    "previewHint": "Click to preview",
+    "audioThumb": "Audio variant",
+    "modelThumb": "3D variant",
+    "modelSourcePending": "3D sources ship as a bundle; interactive preview arrives in a later release.",
     "score": "Aesthetic score {{score}}",
     "rejectReason": "Reject reason: {{reason}}",
-    "taskTime": "Task {{id}} · {{time}}"
+    "taskTime": "Task {{id}} · {{time}}",
+    "audit": "Review audit",
+    "reviewedBy": "Reviewer {{reviewer}} · {{time}}",
+    "reviewNote": "Reason: {{note}}",
+    "attempt": "Attempt {{n}}",
+    "attemptSelector": "Attempt",
+    "attemptHistoryHint": "Viewing a historical attempt; its artifacts are for preview and comparison.",
+    "attemptNoCaption": "No caption was generated for this attempt",
+    "sourcePreview": "Source material",
+    "archiveErrorHint": "Source file not archived yet; previewing via external link: {{msg}}",
+    "modelFallbackAlt": "3D preview unavailable, showing source thumbnail",
+    "previewUnavailable": "Nothing to preview",
+    "exportSelectedCount": "{{count}} item(s) selected",
+    "exportSelected": "Export selected",
+    "exportIncludeUpstream": "Include upstream",
+    "exportIncludeLogs": "Include process log",
+    "exportSelectSource": "Export source",
+    "exportFullLineage": "Export full lineage",
+    "exportConfirmLineage": "The full lineage includes {{count}} non-published item(s) across all attempts (rejected or superseded). Their status will be recorded as-is in the manifest. Continue?",
+    "exportSelectCaption": "Export this caption",
+    "exportSelectVariant": "Export variant #{{no}}",
+    "exportConfirmTitle": "Confirm export of non-published items",
+    "exportConfirmNonPublic": "The selection includes {{count}} non-published item(s) (rejected or superseded). Their status will be recorded as-is in the manifest. Continue?",
+    "exportConfirmGo": "Continue export",
+    "tab": {
+      "overview": "Overview",
+      "source": "Source",
+      "caption": "Caption",
+      "variants": "Variants",
+      "log": "Process log"
+    },
+    "stage": {
+      "collect": "Collect",
+      "caption": "Caption",
+      "refine": "Refine",
+      "screen": "Screening",
+      "review": "Final review",
+      "published": "Published",
+      "archive": "Archive",
+      "export": "Export"
+    },
+    "stageState": {
+      "done": "Done",
+      "running": "In progress",
+      "failed": "Failed",
+      "pending": "Not started",
+      "missing": "Missing"
+    },
+    "log": {
+      "filter": "Filter by stage",
+      "levelFilter": "Filter by level",
+      "filterAll": "All",
+      "empty": "No events yet.",
+      "loadFailed": "Failed to load process log",
+      "level": {
+        "info": "Info",
+        "warn": "Warn",
+        "error": "Error"
+      },
+      "reason": {
+        "duplicate": "duplicate",
+        "license_excluded": "license not allowed",
+        "no_file": "no usable file",
+        "download_failed": "download failed",
+        "oversize": "over size limit",
+        "save_failed": "save failed",
+        "score_below_threshold": "score below threshold"
+      },
+      "score": "score {{score}}",
+      "rule": {
+        "min_duration": "duration below minimum",
+        "max_duration": "duration above maximum",
+        "silence_ratio": "silence ratio above maximum",
+        "clip_ratio": "clipping ratio above maximum",
+        "payload_limit": "payload exceeds scoring limit",
+        "max_width": "width above maximum",
+        "max_height": "height above maximum",
+        "container": "container not decodable",
+        "file_size": "file size above limit",
+        "glb_parse": "glb unparseable",
+        "min_triangles": "triangle count below minimum",
+        "max_triangles": "triangle count above maximum"
+      },
+      "decision": {
+        "publish": "Published",
+        "reject": "Rejected"
+      },
+      "reviewer": "Reviewer {{reviewer}}",
+      "note": "Reason: {{note}}",
+      "event": {
+        "collect": {
+          "task": {
+            "started": "Collect task started: {{keyword}} · {{pages}} pages · {{source}}",
+            "failed": "Collect task failed: {{error}}"
+          },
+          "page": {
+            "done": "Page {{page}} done: found {{found}} · saved {{saved}}"
+          },
+          "item": {
+            "saved": "Source material saved",
+            "skipped": "Source material skipped"
+          }
+        },
+        "archive": {
+          "source": {
+            "started": "Source file archive started",
+            "succeeded": "Source file archived ({{bytes}} bytes · {{durationMs}}ms)",
+            "failed": "Source file archive failed: {{error}}"
+          }
+        },
+        "caption": {
+          "started": "Caption started ({{profile}})",
+          "succeeded": "Caption completed",
+          "failed": "Caption failed: {{error}}"
+        },
+        "refine": {
+          "task": {
+            "started": "Refine task started ({{profile}})",
+            "finished": "Refine task finished"
+          },
+          "attempt": {
+            "started": "Refine attempt #{{attempt}} started ({{model}})",
+            "failed": "Refine attempt #{{attempt}} failed: {{error}}"
+          },
+          "variant": {
+            "generated": "Variant {{variantNo}} generated",
+            "failed": "Variant {{variantNo}} generation failed: {{error}}"
+          }
+        },
+        "screen": {
+          "variant": {
+            "result": "Variant {{variantNo}} screening"
+          }
+        },
+        "review": {
+          "decision": "Review decision: {{decision}}"
+        },
+        "export": {
+          "created": "Export package created",
+          "ready": "Export package ready to download",
+          "failed": "Export packing failed: {{error}}"
+        }
+      }
+    }
   },
   "review": {
     "title": "Review Queue",
@@ -235,7 +388,9 @@
     "sourceAlt": "Source material",
     "sourceLanding": "Source landing page",
     "processing": "Processing…",
-    "approve": "Approve (publish)"
+    "approve": "Approve (publish)",
+    "noteLabel": "Decision reason",
+    "notePlaceholder": "Reason (optional, recorded with the decision)"
   },
   "settings": {
     "title": "Keys & Profiles",
@@ -325,10 +480,17 @@
       "succeeded": "Completed",
       "failed": "Partial failures"
     },
+    "attempt": {
+      "pending": "Pending",
+      "running": "Running",
+      "succeeded": "Succeeded",
+      "failed": "Failed"
+    },
     "asset": {
       "pending_review": "Pending review",
       "published": "Published",
-      "rejected": "Rejected"
+      "rejected": "Rejected",
+      "superseded": "Superseded"
     }
   },
   "error": {

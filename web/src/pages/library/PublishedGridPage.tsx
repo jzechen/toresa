@@ -7,6 +7,7 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router-dom'
 import {
   BrowseAssetsRsp,
   PublishedAsset,
@@ -17,6 +18,7 @@ import { EXPORT_COUNT_LIMIT, createExport, pollExportUntilDone } from '../../api
 import { resolveAPIURL } from '../../api/client'
 import { AgentSelectionItem, setAgentSelection } from '../../state/agentSelection'
 import { openAgentDrawer } from '../../state/agentDrawer'
+import { MediaPreview } from '@/components/library/MediaPreview'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -134,7 +136,7 @@ export default function PublishedGridPage() {
     setExportMsg(t('published.exportCreating'))
     setExportMsgIsError(false)
     try {
-      const { exportID } = await createExport([...checked])
+      const { exportID } = await createExport({ assetIDs: [...checked] })
       setExportMsg(t('published.exportPacking'))
       const done = await pollExportUntilDone(exportID)
       if (done.status === 'failed') {
@@ -352,7 +354,8 @@ export default function PublishedGridPage() {
   )
 }
 
-/** 单张详情：大图 + Caption + 署名 + 生成参数（Dialog 原语承载，关闭由 Dialog 处理） */
+/** 单张详情：全模态播放器（3D 失败回退快照，票 #113）+ Caption + 署名 +
+ * 生成参数 + 谱系入口（Dialog 原语承载，关闭由 Dialog 处理） */
 function AssetDetail({ asset }: { asset: PublishedAsset }) {
   const { t } = useTranslation()
   return (
@@ -365,29 +368,12 @@ function AssetDetail({ asset }: { asset: PublishedAsset }) {
           {asset.licenseVersion ? ` ${asset.licenseVersion}` : ''}
         </Badge>
       </div>
-      {asset.mediaType === 'video' ? (
-        <video
-          className="max-h-[420px] w-full max-w-full rounded-md bg-muted object-contain"
-          controls
-          src={assetFileURL(asset.assetID)}
-        />
-      ) : asset.mediaType === 'model' ? (
-        // 3D 变体（#75）：model-viewer 交互式加载 glb
-        <model-viewer
-          className="h-[420px] w-full rounded-md bg-muted"
-          src={assetFileURL(asset.assetID)}
-          alt={asset.caption || asset.prompt}
-          camera-controls
-          auto-rotate
-          shadow-intensity="1"
-        />
-      ) : (
-        <img
-          className="max-h-[420px] w-full max-w-full rounded-md bg-muted object-contain"
-          src={assetFileURL(asset.assetID)}
-          alt={asset.caption || asset.prompt}
-        />
-      )}
+      <MediaPreview
+        mediaType={asset.mediaType}
+        fileURL={resolveAPIURL(asset.fileURL || assetFileURL(asset.assetID))}
+        snapshotURL={asset.snapshotURL ? resolveAPIURL(asset.snapshotURL) : undefined}
+        alt={asset.caption || asset.prompt}
+      />
       <dl className="text-sm">
         {asset.caption && (
           <>
@@ -441,6 +427,12 @@ function AssetDetail({ asset }: { asset: PublishedAsset }) {
           <a href={resolveAPIURL(asset.downloadURL)} download>
             {t('common.download')}
           </a>
+        </Button>
+        {/* 谱系入口（票 #113）：从上架素材跳回源素材的详情/谱系页 */}
+        <Button asChild variant="outline">
+          <Link to={`/lib/trace/${encodeURIComponent(asset.sourceID)}`} data-testid="view-lineage">
+            {t('published.viewLineage')}
+          </Link>
         </Button>
       </div>
     </CardContent>

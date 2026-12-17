@@ -64,6 +64,14 @@ go test -p 1 ./...
 
 **新增测试不得硬编码机器特定路径或主机地址**（docs/CODING_STANDARDS.md 规则），用 testcontainers 或上述环境变量开关。
 
+## 长命令与测试锁（agent 会话经验）
+
+- **前台命令约 180s 会被会话层强转后台**（显式设大 timeout 也不能完全避免）；后台任务的完成通知对子代理不触发，等待它必然停摆。标准恢复：停掉后台任务，**前台重跑**同一命令——`make test` / `make test-one` 的目录锁会让重跑排队等旧运行释放，幂等安全，不会双跑。
+- **裸 `go test` 绕过目录锁**：与并发测试互杀（`-p 1` 与 Colima 资源见上文）；一律走 `make test` / `make test-one PKG=...`。
+- **碰 `web/src` 的门禁含 eslint**：`cd web && bun run lint`（已并入 `make test-web`）。本地漏跑 lint 而只在 CI 红（如渲染期写 ref，`react-hooks/refs`）会白拖一轮——本地门禁与 CI web-build 保持同款。
+- **收工前清场**：agent 会话结束前停掉自己布的监视器/后台任务（残留会反复吐空通知，干扰主会话）。
+- **已知偶发 flake**（容器/资源竞争类，`-p 1` 下偶发 60s 级超时；单跑绿 = 环境抖动，重跑确认即可、不修；清单 2026-12-16）：`TestRefinementFailureAndRetry`、`TestRefinementValidation`、`TestDecisionPublishAndBrowse`、`TestRefinementAudioRegenerationWithACEStep`、`TestTriggerRefinementMediaTypeDefaults`、`TestCollectAudioPartialDownloadFailure`、`services/admin` 包偶发。429 类根因（测试装配共享限流桶）已由 #118 解耦根治，不再复发。
+
 ## AI 助手真实端点冒烟
 
 自动化测试用 httptest 假服务驱动 agent 循环（行为平价验收，见 ADR-0008）；真实模型端点的手动冒烟按此清单执行（合并 agent 协议层改动后做一次）：

@@ -16,6 +16,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
 
 const QUEUE_LIMIT = 100
 
@@ -47,11 +48,12 @@ export default function ReviewQueuePage() {
     void reload()
   }, [reload])
 
-  const judge = async (item: ReviewItem, decision: ReviewDecision) => {
+  const judge = async (item: ReviewItem, decision: ReviewDecision, note: string) => {
     setDeciding(item.assetID)
     setDecideError('')
     try {
-      await decideAsset(item.assetID, decision)
+      // 裁决理由可空（票 #120，spec material-lineage §6）：空串按无理由提交
+      await decideAsset(item.assetID, decision, note.trim() || undefined)
       // 队列实时前进：以服务端为准重新拉取
       await reload()
     } catch (err) {
@@ -102,9 +104,11 @@ function ReviewCard({
 }: {
   item: ReviewItem
   busy: boolean
-  onJudge: (item: ReviewItem, decision: ReviewDecision) => Promise<void>
+  onJudge: (item: ReviewItem, decision: ReviewDecision, note: string) => Promise<void>
 }) {
   const { t } = useTranslation()
+  // 裁决理由（可空，票 #120）：随本次裁决提交，裁决后卡片离开队列即弃
+  const [note, setNote] = useState('')
   return (
     <Card className="gap-3 py-4" data-testid="review-card">
       <CardContent className="flex flex-col gap-2">
@@ -183,8 +187,17 @@ function ReviewCard({
             )}
           </tbody>
         </table>
+        <Input
+          className="h-8 text-xs"
+          value={note}
+          maxLength={500}
+          placeholder={t('review.notePlaceholder')}
+          aria-label={t('review.noteLabel')}
+          disabled={busy}
+          onChange={(e) => setNote(e.target.value)}
+        />
         <div className="mt-2 flex items-center gap-2">
-          <Button size="sm" disabled={busy} onClick={() => void onJudge(item, 'publish')}>
+          <Button size="sm" disabled={busy} onClick={() => void onJudge(item, 'publish', note)}>
             {busy ? t('review.processing') : t('review.approve')}
           </Button>
           <Button
@@ -192,7 +205,7 @@ function ReviewCard({
             variant="outline"
             className="border-destructive/50 text-destructive hover:text-destructive dark:hover:text-destructive"
             disabled={busy}
-            onClick={() => void onJudge(item, 'reject')}
+            onClick={() => void onJudge(item, 'reject', note)}
           >
             {t('common.reject')}
           </Button>

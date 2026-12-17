@@ -99,9 +99,22 @@ export function listSources(req: ListSourcesReq): Promise<ListSourcesRsp> {
   return getJSON<ListSourcesRsp>(`${MATERIAL_BASE}/sources?${q.toString()}`)
 }
 
-/** 源素材缩略图地址（同源代理端点，<img src> 直引） */
+/** 源素材缩略图地址（file 端点，<img src> 直引；列表/卡片小图用。
+ * 图片源首次访问触发按需归档 #114） */
 export function sourceThumbnailURL(sourceID: string): string {
   return `${MATERIAL_BASE}/sources/${encodeURIComponent(sourceID)}/file`
+}
+
+/** 源素材文件地址（file 端点，音频/视频播放与图片预览的 src 直引；语义上
+ * 是取文件本体而非缩略图，与 sourceThumbnailURL 同端点不同用途） */
+export function sourceFileURL(sourceID: string): string {
+  return `${MATERIAL_BASE}/sources/${encodeURIComponent(sourceID)}/file`
+}
+
+/** 3D 源素材 zip 包内条目地址（#114）：path 缺省为根路径（服务端解析包内
+ * 主 gltf），贴图等相对路径条目由 model-viewer 依该地址自行解析。 */
+export function sourceZipEntryURL(sourceID: string, path = ''): string {
+  return `${MATERIAL_BASE}/sources/${encodeURIComponent(sourceID)}/files/${path}`
 }
 
 export function triggerRefinement(req: TriggerRefinementReq): Promise<TriggerRefinementRsp> {
@@ -143,16 +156,28 @@ export interface SourceMaterialRsp {
   caption?: string
   status: SourceStatus
   refineError?: string
+  /** 来源缩略图（外链；3D 源预览失败回退用，#114） */
+  thumbnailURL?: string
+  /** 图片源按需归档完成时间（#114），未归档缺省 */
+  archivedAt?: string
+  /** 最近一次按需归档失败原因（#114），失败时提示「仅外链」 */
+  archiveError?: string
   collectedAt: string
 }
 
-/** 变体详情：生成参数可追溯（ADR-0003），不含感知指纹字段 */
+/** 变体详情：生成参数可追溯（ADR-0003），不含感知指纹字段。
+ * fileURL/snapshotURL 由路由层补全（票 #113）：文件与 3D 快照端点地址，
+ * 供全模态预览直引；snapshotURL 仅 3D 变体有对应对象（其余 404，作回退用）。
+ * attempt 为所属改造尝试（票 #115，存量数据为 1）；superseded 状态的旧尝试
+ * 变体不进待审/浏览，可切换预览。 */
 export interface AssetRsp {
   assetID: string
   sourceID: string
   taskID: string
   variantNo: number
-  status: 'pending_review' | 'published' | 'rejected'
+  attempt: number
+  mediaType?: string
+  status: 'pending_review' | 'published' | 'rejected' | 'superseded'
   storageKey: string
   profile: string
   model: string
@@ -160,20 +185,131 @@ export interface AssetRsp {
   seed: number
   score: number
   rejectReason?: string
+  /** 终审审计（票 #120，spec §6）：待审与存量无审计素材缺省 */
+  reviewedBy?: string
+  reviewedAt?: string
+  reviewNote?: string
+  fileURL?: string
+  snapshotURL?: string
   createdAt: string
 }
 
-/** 全过程详情：源素材 → 采集任务（可 null）→ 改造任务 → 全部变体（含被拒） */
+/** 改造尝试（票 #115，spec §2.1）：同一源素材每次改造的尝试记录，
+ * caption 按尝试留存；trace 按开始时间倒序给出（最新在前）。 */
+export interface SourceAttemptRsp {
+  sourceID: string
+  attempt: number
+  taskID: string
+  mediaType: string
+  mode: 'regeneration' | 'transform'
+  captionProfile: string
+  generateProfile: string
+  model: string
+  caption?: string
+  status: 'pending' | 'running' | 'succeeded' | 'failed'
+  error?: string
+  startedAt: string
+  finishedAt: string
+}
+
+/** 全过程详情：源素材 → 采集任务（可 null）→ 改造任务 → 改造尝试（最新在前）
+ * → 全部变体（含被拒/被取代） */
 export interface MaterialTraceRsp {
   source: SourceMaterialRsp
   collect: CollectTaskRsp | null
   refinements: RefinementRsp[]
+  attempts: SourceAttemptRsp[]
   assets: AssetRsp[]
 }
 
 /** 全过程详情：单请求返回该源素材的完整链路（采集→改造→变体→裁决） */
 export function getMaterialTrace(sourceID: string): Promise<MaterialTraceRsp> {
   return getJSON<MaterialTraceRsp>(`${MATERIAL_BASE}/trace/${encodeURIComponent(sourceID)}`)
+}
+
+/* ---- 流程日志（票 #116，spec material-lineage §5）---- */
+
+/** 流程事件详情摘要：写入侧脱敏后的白名单字段（与后端 dto.MaterialEventDetail 同构） */
+export interface MaterialEventDetail {
+  keyword?: string
+  pages?: number
+  page?: number
+  found?: number
+  saved?: number
+  mediaType?: string
+  source?: string
+  bytes?: number
+  durationMs?: number
+  /** 改造方式（regeneration|transform）/profile/模型名（#117） */
+  mode?: string
+  profile?: string
+  model?: string
+  /** 变体序号、随机种子（#117） */
+  variantNo?: number
+  seed?: number
+  /** 初筛分数、本地规则命中短标识、淘汰原因（#117） */
+  score?: number
+  rule?: string
+  rejectReason?: string
+  /** 终审决策（publish|reject，#117）与审计摘要（审核人/理由，#120） */
+  decision?: string
+  reviewer?: string
+  note?: string
+  reason?: string
+  error?: string
+}
+
+/** 流程事件条目：事件码为稳定标识（spec §5），文案由语言包渲染 */
+export interface MaterialEventRsp {
+  id: string
+  sourceID?: string
+  taskID?: string
+  assetID?: string
+  attempt?: number
+  stage: 'collect' | 'archive' | 'caption' | 'refine' | 'screen' | 'review' | 'export'
+  event: string
+  level: 'info' | 'warn' | 'error'
+  at: string
+  detail: MaterialEventDetail
+}
+
+export interface ListMaterialEventsReq {
+  sourceID?: string
+  /** 按任务 ID 过滤（可多个，服务端多锚点 OR——采集任务与历次改造任务一起取全） */
+  taskIDs?: string[]
+  assetID?: string
+  /** 按阶段过滤，缺省全部 */
+  stage?: string
+  /** 按级别过滤（info/warn/error），缺省全部（#117） */
+  level?: string
+  /** 增量游标（RFC3339）：只返回 at > after 的事件 */
+  after?: string
+  offset?: number
+  /** 1~200，缺省 100 */
+  limit?: number
+}
+
+export interface ListMaterialEventsRsp {
+  events: MaterialEventRsp[]
+}
+
+/** 流程事件查询：按 at 升序；after 游标供任务进行中 3s 轮询增量 */
+export function listMaterialEvents(req: ListMaterialEventsReq): Promise<ListMaterialEventsRsp> {
+  const q = new URLSearchParams()
+  if (req.sourceID) q.set('sourceID', req.sourceID)
+  for (const id of req.taskIDs ?? []) q.append('taskID', id)
+  if (req.assetID) q.set('assetID', req.assetID)
+  if (req.stage) q.set('stage', req.stage)
+  if (req.level) q.set('level', req.level)
+  if (req.after) q.set('after', req.after)
+  if (req.offset) q.set('offset', String(req.offset))
+  if (req.limit) q.set('limit', String(req.limit))
+  return getJSON<ListMaterialEventsRsp>(`${MATERIAL_BASE}/events?${q.toString()}`)
+}
+
+/** 采集任务终态（succeeded/failed 之后进度不再变化，停止日志轮询） */
+export function isCollectTerminal(status: string): boolean {
+  return status === 'succeeded' || status === 'failed'
 }
 
 /* ---- 变体列表（票 #53，spec 用户故事 7）---- */
@@ -188,9 +324,16 @@ export function listVariants(sourceID: string): Promise<ListVariantsRsp> {
   return getJSON<ListVariantsRsp>(`${MATERIAL_BASE}/sources/${encodeURIComponent(sourceID)}/variants`)
 }
 
-/** 变体文件地址（同源代理端点，<img> 直引；被拒变体不可访问该端点） */
+/** 变体文件地址（同源代理端点，<img>/<audio>/<video> 直引；票 #113 起已淘汰
+ * 变体也开放预览，仅下载端点维持上架门槛） */
 export function assetFileURL(assetID: string): string {
   return `${MATERIAL_BASE}/assets/${encodeURIComponent(assetID)}/file`
+}
+
+/** 3D 变体快照地址（票 #113）：model-viewer 加载失败时的回退预览帧；
+ * 未产快照的变体该端点 404，调用方自行降级 */
+export function assetSnapshotURL(assetID: string): string {
+  return `${MATERIAL_BASE}/assets/${encodeURIComponent(assetID)}/snapshot`
 }
 
 /* ---- 自有素材上传（#79，TTS 源语音唯一入口）---- */

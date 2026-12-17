@@ -13,7 +13,12 @@ package material
 // 与 Handler 字段均未导出；也不能 import services/managergin，会造成环）。
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -70,7 +75,13 @@ func newInternalTestStores(t *testing.T) *Handler {
 	require.NoError(t, err)
 	sourceColl, err := mgo.GetCollection(db, mdb.SourceMaterialCollection)
 	require.NoError(t, err)
-	return &Handler{store: store, asset: assetColl, expo: expoColl, source: sourceColl}
+	attemptColl, err := mgo.GetCollection(db, mdb.SourceAttemptCollection)
+	require.NoError(t, err)
+	refineColl, err := mgo.GetCollection(db, mdb.RefineTaskCollection)
+	require.NoError(t, err)
+	eventColl, err := mgo.GetCollection(db, mdb.MaterialEventCollection)
+	require.NoError(t, err)
+	return &Handler{store: store, asset: assetColl, expo: expoColl, source: sourceColl, attempt: attemptColl, refine: refineColl, events: eventColl}
 }
 
 // TestCreateExportRejectsOversizedVariantObjects 源图小、变体大仍被拒：
@@ -152,7 +163,24 @@ func TestCreateExportMissingObjectAtRequest(t *testing.T) {
 	h := newInternalTestStores(t)
 
 	now := time.Now()
-	_, err := h.asset.InsertOne(context.Background(), mdb.Asset{
+	// 源素材已归档（本地对象在）：让 404 精确落在缺失的变体对象上，
+	// 而非上游解析的源素材缺失
+	err := h.store.Put(context.Background(), "sources/tiny.jpg", []byte("tiny jpg"), "image/jpeg")
+	require.NoError(t, err)
+	_, err = h.source.InsertOne(context.Background(), mdb.SourceMaterial{
+		Id_:         "src-tiny",
+		MediaType:   "image",
+		Keyword:     "dog",
+		Title:       "tiny source",
+		SourceURL:   "https://example.org/tiny.jpg",
+		StorageKey:  "sources/tiny.jpg",
+		License:     "by",
+		Status:      mdb.SourceMaterialCollected,
+		CollectedAt: now,
+		UpdatedAt:   now,
+	})
+	require.NoError(t, err)
+	_, err = h.asset.InsertOne(context.Background(), mdb.Asset{
 		Id_:        "asset-no-object",
 		MediaType:  "image",
 		SourceID:   "src-tiny",
@@ -178,7 +206,24 @@ func TestRunExportMarksFailedWhenObjectMissing(t *testing.T) {
 	h := newInternalTestStores(t)
 
 	now := time.Now()
-	_, err := h.asset.InsertOne(context.Background(), mdb.Asset{
+	// 源素材已归档（本地对象在），排除按需归档的网络路径——本用例只钉
+	// 「打包期变体对象缺失」分支
+	err := h.store.Put(context.Background(), "sources/tiny.jpg", []byte("tiny jpg"), "image/jpeg")
+	require.NoError(t, err)
+	_, err = h.source.InsertOne(context.Background(), mdb.SourceMaterial{
+		Id_:         "src-tiny",
+		MediaType:   "image",
+		Keyword:     "dog",
+		Title:       "tiny source",
+		SourceURL:   "https://example.org/tiny.jpg",
+		StorageKey:  "sources/tiny.jpg",
+		License:     "by",
+		Status:      mdb.SourceMaterialCollected,
+		CollectedAt: now,
+		UpdatedAt:   now,
+	})
+	require.NoError(t, err)
+	_, err = h.asset.InsertOne(context.Background(), mdb.Asset{
 		Id_:        "asset-vanished",
 		MediaType:  "image",
 		SourceID:   "src-tiny",
@@ -206,4 +251,159 @@ func TestRunExportMarksFailedWhenObjectMissing(t *testing.T) {
 	require.Equal(t, mdb.ExportFailed, got.Status)
 	require.NotEmpty(t, got.Error, "失败原因应落库")
 	require.Contains(t, got.Error, "get asset")
+
+	// 流程事件（spec §5，票 #118）：按涉及源落 export.failed（error 级）
+	var evt mdb.MaterialEvent
+	require.NoError(t, h.events.FindOne(context.Background(), bson.D{
+		{Key: "source_id", Value: "src-tiny"},
+		{Key: "event", Value: mdb.EventExportFailed},
+	}).Decode(&evt))
+	require.Equal(t, mdb.EventStageExport, evt.Stage)
+	require.Equal(t, mdb.EventLevelError, evt.Level)
+	require.Contains(t, evt.Detail.Error, "get asset")
+}
+
+// TestRunExportFailsWhenArchiveBlowsSizeLimit 打包期体积二次校验（票 #118）：
+// 未归档图片源的请求期体积无法计量（对象尚不存在），归档后按实际字节累计，
+// 超过上限整包置 failed（明确报错、不静默截断）。
+func TestRunExportFailsWhenArchiveBlowsSizeLimit(t *testing.T) {
+	h := newInternalTestStores(t)
+
+	// 收口上限到 1 KiB；归档目标 2 KiB（请求期无法 Stat，打包期归档后超限）
+	oldLimit := exportSizeLimit
+	exportSizeLimit = 1 << 10
+	defer func() { exportSizeLimit = oldLimit }()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(make([]byte, 2<<10))
+	}))
+	t.Cleanup(upstream.Close)
+
+	now := time.Now()
+	_, err := h.source.InsertOne(context.Background(), mdb.SourceMaterial{
+		Id_:         "src-unarchived",
+		MediaType:   "image",
+		Keyword:     "dog",
+		Title:       "unarchived source",
+		SourceURL:   upstream.URL + "/original.png",
+		License:     "by",
+		Status:      mdb.SourceMaterialCollected,
+		CollectedAt: now,
+		UpdatedAt:   now,
+	})
+	require.NoError(t, err)
+	err = h.store.Put(context.Background(), "assets/small.png", []byte("small png"), "image/png")
+	require.NoError(t, err)
+	_, err = h.asset.InsertOne(context.Background(), mdb.Asset{
+		Id_:        "asset-small",
+		MediaType:  "image",
+		SourceID:   "src-unarchived",
+		Status:     mdb.AssetPublished,
+		StorageKey: "assets/small.png",
+		CreatedAt:  now,
+	})
+	require.NoError(t, err)
+
+	exp := mdb.Export{
+		Id_: "export-size-overflow",
+		Items: []mdb.ExportItem{
+			{Kind: mdb.ExportKindSource, ID: "src-unarchived"},
+			{Kind: mdb.ExportKindVariant, ID: "asset-small"},
+		},
+		IncludeUpstream: false,
+		IncludeLogs:     false,
+		Status:          mdb.ExportPending,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	_, err = h.expo.InsertOne(context.Background(), exp)
+	require.NoError(t, err)
+
+	h.runExport(exp)
+
+	var got mdb.Export
+	require.NoError(t, h.expo.FindOne(context.Background(),
+		bson.D{{Key: "_id", Value: exp.Id_}}).Decode(&got))
+	require.Equal(t, mdb.ExportFailed, got.Status)
+	require.Contains(t, got.Error, "bytes limit", "超限应明确报错")
+}
+
+// TestRunExportPacksSnapshotAndLegacyAttempt snapshot 项打包 3D 快照
+// （spec §4.2）；attempt 缺失的存量变体路径按 1 规整（回填语义）。
+func TestRunExportPacksSnapshotAndLegacyAttempt(t *testing.T) {
+	h := newInternalTestStores(t)
+
+	now := time.Now()
+	snapshotPNG := []byte("snapshot png bytes") // 快照对象内容（值本身无意义）
+	err := h.store.Put(context.Background(), "sources/tiny.jpg", []byte("tiny jpg"), "image/jpeg")
+	require.NoError(t, err)
+	_, err = h.source.InsertOne(context.Background(), mdb.SourceMaterial{
+		Id_:         "src-3d",
+		MediaType:   "model",
+		Keyword:     "rock",
+		Title:       "3d source",
+		SourceURL:   "https://example.org/model.zip",
+		StorageKey:  "sources/tiny.jpg",
+		License:     "cc0",
+		Status:      mdb.SourceMaterialCollected,
+		CollectedAt: now,
+		UpdatedAt:   now,
+	})
+	require.NoError(t, err)
+	err = h.store.Put(context.Background(), "assets/src-3d/v1.snapshot.png", snapshotPNG, "image/png")
+	require.NoError(t, err)
+	// 存量形状：无 attempt 字段（解码为 0）、快照为其唯一产物对象
+	_, err = h.asset.InsertOne(context.Background(), mdb.Asset{
+		Id_:         "asset-3d",
+		MediaType:   "model",
+		SourceID:    "src-3d",
+		VariantNo:   1,
+		Status:      mdb.AssetPublished,
+		SnapshotKey: "assets/src-3d/v1.snapshot.png",
+		CreatedAt:   now,
+	})
+	require.NoError(t, err)
+
+	exp := mdb.Export{
+		Id_: "export-snapshot",
+		Items: []mdb.ExportItem{
+			{Kind: mdb.ExportKindSnapshot, ID: "asset-3d"},
+		},
+		IncludeUpstream: true,
+		IncludeLogs:     true,
+		Status:          mdb.ExportPending,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	_, err = h.expo.InsertOne(context.Background(), exp)
+	require.NoError(t, err)
+
+	h.runExport(exp)
+
+	var got mdb.Export
+	require.NoError(t, h.expo.FindOne(context.Background(),
+		bson.D{{Key: "_id", Value: exp.Id_}}).Decode(&got))
+	require.Equal(t, mdb.ExportReady, got.Status, "error: %s", got.Error)
+
+	data, err := h.store.Get(context.Background(), got.ObjectKey)
+	require.NoError(t, err)
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	require.NoError(t, err)
+	files := map[string][]byte{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		require.NoError(t, err)
+		content, err := io.ReadAll(rc)
+		require.NoError(t, rc.Close())
+		require.NoError(t, err)
+		files[f.Name] = content
+	}
+	// 快照（存量 attempt 规整为 1）+ 上游源文件 + 每源日志（#119）+ manifest
+	require.Contains(t, files, "snapshots/src-3d/a1/v1.png")
+	require.Equal(t, snapshotPNG, files["snapshots/src-3d/a1/v1.png"])
+	require.Contains(t, files, "sources/src-3d/original.jpg")
+	require.Contains(t, files, "logs/src-3d.jsonl", "includeLogs 开时每源一份流程日志（#119）")
+	require.Contains(t, files, "manifest.json")
+	require.Len(t, files, 4)
 }

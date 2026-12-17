@@ -59,6 +59,7 @@ func newAdminRefineTestEngine(t *testing.T, fakeOV *fakeOpenverse, fakeGen *fake
 		JWTSecret: reviewQueueTestSecret,
 		TokenTTL:  time.Hour,
 	}
+	disableTestRateLimit()
 	svc := services.NewHandler(cfg, mgo)
 	return managergin.NewGinEngine(svc).CreateHandler(), mgo
 }

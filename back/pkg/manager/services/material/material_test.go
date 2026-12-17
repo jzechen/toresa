@@ -29,6 +29,7 @@ import (
 	"github.com/jzechen/toresa/pkg/manager/config"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	managergin "github.com/jzechen/toresa/pkg/manager/server/engine/gin"
+	"github.com/jzechen/toresa/pkg/manager/server/rate"
 	"github.com/jzechen/toresa/pkg/manager/services"
 	"github.com/jzechen/toresa/pkg/manager/storage"
 	"github.com/stretchr/testify/require"
@@ -323,8 +324,17 @@ func startMongo(t *testing.T) mdb.Interface {
 // newTestEngine 装配真实的 gin 引擎 + 素材域服务，供 HTTP API 序列驱动。
 func newTestEngine(t *testing.T, cfg *config.CollectorManager, mgo mdb.Interface) http.Handler {
 	t.Helper()
+	disableTestRateLimit()
 	svc := services.NewHandler(cfg, mgo)
 	return managergin.NewGinEngine(svc).CreateHandler()
+}
+
+// disableTestRateLimit 解除进程级限流共享桶：限流器为全进程单例（默认
+// 10/s 突发 100），HTTP 驱动的用例共享同一桶，高频轮询用例累计消耗后
+// 会在后续用例上偶发 429（TestRefinementValidation 等基线 flake 的成因，
+// #118 新增导出用例后触发更频繁）。测试引擎一律解除限流。
+func disableTestRateLimit() {
+	rate.InitRateLimiter(&config.ServerConfig{Limit: 100000, Burst: 1000000})
 }
 
 func newTestConfig(baseURL string) *config.CollectorManager {
@@ -599,14 +609,17 @@ type fakeGeneration struct {
 	server        *httptest.Server
 	captionReqs   []map[string]interface{}
 	generateReqs  []map[string]interface{}
-	failCaption   int // >0 时 caption 返回该状态码
-	failGenerate  int // >0 时生成返回该状态码
-	generateCalls int
+	failCaption   int    // >0 时 caption 返回该状态码
+	failGenerate  int    // >0 时生成返回该状态码
+	generateCalls int    // 生成调用计数
+	captionText   string // caption 响应文本（可注入，尝试留史测试按尝试改写）
 }
 
 func newFakeGeneration(t *testing.T) *fakeGeneration {
 	t.Helper()
-	f := &fakeGeneration{}
+	f := &fakeGeneration{
+		captionText: "A watercolor painting of a golden retriever running in a sunny meadow.",
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/chat/completions", func(w http.ResponseWriter, r *http.Request) {
@@ -618,6 +631,7 @@ func newFakeGeneration(t *testing.T) *fakeGeneration {
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		f.mu.Lock()
 		f.captionReqs = append(f.captionReqs, body)
+		text := f.captionText
 		f.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -625,7 +639,7 @@ func newFakeGeneration(t *testing.T) *fakeGeneration {
 			"choices": []map[string]interface{}{
 				{"message": map[string]interface{}{
 					"role":    "assistant",
-					"content": "A watercolor painting of a golden retriever running in a sunny meadow.",
+					"content": text,
 				}},
 			},
 		})
@@ -687,6 +701,14 @@ func (f *fakeGeneration) setFailures(captionStatus, generateStatus int) {
 	defer f.mu.Unlock()
 	f.failCaption = captionStatus
 	f.failGenerate = generateStatus
+}
+
+// setCaptionText 注入 caption 响应文本（尝试留史测试按尝试改写，
+// 使两次改造的特征描述可区分）。
+func (f *fakeGeneration) setCaptionText(text string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.captionText = text
 }
 
 func (f *fakeGeneration) captions() []map[string]interface{} {
@@ -781,6 +803,7 @@ func newRefineTestEngine(t *testing.T, fakeOV *fakeOpenverse, fakeGen *fakeGener
 		},
 	}
 	cfg.Storage = storageCfg
+	disableTestRateLimit()
 	svc := services.NewHandler(cfg, mgo)
 	return managergin.NewGinEngine(svc).CreateHandler(), mgo
 }
@@ -1048,14 +1071,15 @@ func TestRefinementValidation(t *testing.T) {
 	// 先断言本次改造成功：否则源素材未到待审，下面的 404 断言会误报
 	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "refinement must succeed before sources become pending_review")
 
-	// 全部源素材已在待审，不可重复改造
+	// 待审源素材可再次改造（票 #115 尝试留史：每次改造是一次新尝试，旧待审
+	// 变体届时标 superseded，spec §2.1）
 	code = trigger(map[string]interface{}{
 		"sourceIDs":       sourceIDs,
 		"captionProfile":  "vlm-caption",
 		"generateProfile": "image-gen",
 		"variantCount":    4,
 	})
-	require.Equal(t, http.StatusNotFound, code, "pending_review sources are not eligible for refinement")
+	require.Equal(t, http.StatusOK, code, "pending_review sources are eligible for another attempt (#115)")
 
 	// generate profile 配了未注册的 adapter 名（ADR-0002）：触发时立即拒绝
 	code = trigger(map[string]interface{}{

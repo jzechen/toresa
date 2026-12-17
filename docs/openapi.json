@@ -756,7 +756,7 @@
                         "required": true
                     },
                     {
-                        "description": "裁决结果（decision: publish | reject）",
+                        "description": "裁决结果（decision: publish | reject；note 可选裁决理由）",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -866,7 +866,7 @@
         },
         "/v1/collector/manager/material/assets/{assetID}/file": {
             "get": {
-                "description": "返回素材文件本体（审核页图片预览），Content-Type 与素材媒体类型一致。",
+                "description": "返回素材文件本体（审核页图片预览），Content-Type 与素材媒体类型一致。支持单段 HTTP Range（bytes=start-end / start- / -suffix）：命中返回 206 与 Content-Range，非法或不可满足的范围回退整文件 200。",
                 "produces": [
                     "application/octet-stream"
                 ],
@@ -881,11 +881,23 @@
                         "name": "assetID",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "单段字节范围，如 bytes=0-1023",
+                        "name": "Range",
+                        "in": "header"
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "文件本体（Content-Type 按素材类型）",
+                        "description": "整文件（Content-Type 按素材类型）",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "206": {
+                        "description": "Range 片段（Content-Range 指明范围）",
                         "schema": {
                             "type": "string"
                         }
@@ -898,6 +910,53 @@
                     },
                     "404": {
                         "description": "素材不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/collector/manager/material/assets/{assetID}/snapshot": {
+            "get": {
+                "description": "返回 3D 变体生成时顺带产出的快照预览帧（PNG）。未产快照（非 3D 变体或工作流未输出）、素材不存在或快照对象缺失均返回 404。",
+                "produces": [
+                    "image/png"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "获取 3D 变体快照",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "素材 ID",
+                        "name": "assetID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "快照 PNG（image/png）",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "素材不存在 / 未产快照 / 快照对象缺失",
                         "schema": {
                             "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
                         }
@@ -1078,9 +1137,114 @@
                 }
             }
         },
+        "/v1/collector/manager/material/events": {
+            "get": {
+                "description": "按谱系锚点（sourceID/taskID/assetID，至少一个）查询素材流程事件，多锚点之间为 OR（同一素材的谱系事件分散在三个维度，详情页按谱系聚合一次取全）；taskID 可重复传（采集任务与历次改造任务一并纳入，任务级事件只落 task_id）；stage 可选过滤，after 为 RFC3339 增量游标（返回 at \u003e after 的事件，供任务进行中 3s 轮询增量），按 at 升序，limit ≤200。detail 为写入侧脱敏后的小对象（不含密钥/请求头/原始堆栈），业务端与管理端同形。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "流程日志查询",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "按源素材 ID 过滤",
+                        "name": "sourceID",
+                        "in": "query"
+                    },
+                    {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        },
+                        "collectionFormat": "multi",
+                        "description": "按任务 ID 过滤（可重复传，多值之间 OR）",
+                        "name": "taskID",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按变体素材 ID 过滤",
+                        "name": "assetID",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按阶段过滤：collect/archive/caption/refine/screen/review/export",
+                        "name": "stage",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "info",
+                            "warn",
+                            "error"
+                        ],
+                        "type": "string",
+                        "description": "按级别过滤：info/warn/error",
+                        "name": "level",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "增量游标（RFC3339，返回 at \u003e after 的事件）",
+                        "name": "after",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "default": 0,
+                        "description": "跳过条数",
+                        "name": "offset",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "default": 100,
+                        "description": "单次上限（1~200，缺省 100）",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "流程事件列表（at 升序）",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ListMaterialEventsRsp"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败（缺锚点 / limit 超限 / after 非 RFC3339）",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/collector/manager/material/exports": {
             "post": {
-                "description": "对勾选的已上架素材发起异步打包导出；单包上限 500 条且 1 GiB。返回导出包 ID，状态经轮询端点查询。",
+                "description": "按 items 勾选谱系阶段产物（source/caption/variant/snapshot/log）异步打包导出，旧 assetIDs 契约兼容；includeUpstream 缺省补全上游；includeDownstream 对选中 source 带入该源全部尝试（变体/快照/caption/日志，展开后条目计入上限）；includeLogs 缺省随包每源一份 JSONL 谱系日志。任意状态可导出。单包上限 500 项且 1 GiB。返回导出包 ID，状态经轮询端点查询。",
                 "consumes": [
                     "application/json"
                 ],
@@ -1093,7 +1257,7 @@
                 "summary": "发起批量导出",
                 "parameters": [
                     {
-                        "description": "勾选的已上架素材 ID 列表（≤500）",
+                        "description": "导出选择项（items 或旧 assetIDs）",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -1122,13 +1286,13 @@
                         }
                     },
                     "400": {
-                        "description": "参数校验失败（条数超限等）",
+                        "description": "参数校验失败（条数超限、kind 非法、体积超限等）",
                         "schema": {
                             "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
                         }
                     },
-                    "409": {
-                        "description": "与当前状态冲突",
+                    "404": {
+                        "description": "选择项引用的对象不存在",
                         "schema": {
                             "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
                         }
@@ -1144,7 +1308,7 @@
         },
         "/v1/collector/manager/material/exports/{exportID}": {
             "get": {
-                "description": "轮询导出包打包状态（异步打包，直到 ready/failed）；ready 后 downloadURL 指向 zip 流端点。",
+                "description": "轮询导出包打包状态（异步打包，直到 ready/failed）；ready 后 downloadURL 指向 zip 流端点。warnings 为打包警告（图片源归档失败等，票 #119：与 manifest.warnings 同步，其余项照常打包）；summary 为展开后的清单摘要（spec §2.2，ready 后按 manifest 实际打包条目按 kind 计数回读）。",
                 "produces": [
                     "application/json"
                 ],
@@ -1203,7 +1367,7 @@
         },
         "/v1/collector/manager/material/exports/{exportID}/file": {
             "get": {
-                "description": "下载导出包 zip（素材文件 + metadata.json 清单），以附件形式返回。",
+                "description": "下载导出包 zip（按谱系组织的阶段产物 + manifest.json 清单），以附件形式返回。",
                 "produces": [
                     "application/zip"
                 ],
@@ -1716,7 +1880,7 @@
         },
         "/v1/collector/manager/material/sources/{sourceID}/file": {
             "get": {
-                "description": "返回源素材文件本体：图像走缩略图/原图实时代理；音频在采集时已下载入 MinIO，直接返回存储的对象（#63）。Content-Type 与素材类型一致。",
+                "description": "返回源素材文件本体：图像走缩略图/原图实时代理（无本地文件时按需抓取并归档进 MinIO，失败回退代理，#114）；音频/视频在采集时已下载入 MinIO，直接返回存储的对象（#63/#74）。支持单段 HTTP Range（bytes=start-end / start- / -suffix）：命中返回 206 与 Content-Range，非法或不可满足的范围回退整文件 200。",
                 "produces": [
                     "application/octet-stream"
                 ],
@@ -1731,11 +1895,23 @@
                         "name": "sourceID",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "单段字节范围，如 bytes=0-1023",
+                        "name": "Range",
+                        "in": "header"
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "文件本体（Content-Type 按素材类型）",
+                        "description": "整文件（Content-Type 按素材类型）",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "206": {
+                        "description": "Range 片段（Content-Range 指明范围）",
                         "schema": {
                             "type": "string"
                         }
@@ -1761,9 +1937,69 @@
                 }
             }
         },
+        "/v1/collector/manager/material/sources/{sourceID}/files/{path}": {
+            "get": {
+                "description": "按包内相对路径直出 3D 源素材 zip 的条目（gltf 主文件、贴图、.bin），供 model-viewer 加载：src 指向根路径（/files/，服务端解析包内主 gltf），gltf 内相对路径引用的贴图/.bin 由同端点按相对路径解析。仅对 media_type=model 且 storage_key 为 .zip 的源素材开放（其余 404）；路径规范化拒绝 `..` 与绝对路径（400）；包内条目缺失 404，zip 缺失 404、损坏 5xx（前端据此回退来源缩略图）。",
+                "produces": [
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "material"
+                ],
+                "summary": "获取 3D 源素材 zip 包内条目",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "源素材 ID",
+                        "name": "sourceID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "包内相对路径（根路径 / 解析主 gltf）",
+                        "name": "path",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "条目内容（Content-Type 按扩展名）",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "路径含 .. 或绝对路径等非法形态",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "源素材不存在 / 非 3D zip 源 / 条目或 zip 缺失",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "触发限流",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    },
+                    "500": {
+                        "description": "zip 损坏或对象存储故障",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_server_engine_gin_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/collector/manager/material/sources/{sourceID}/variants": {
             "get": {
-                "description": "列出某源素材产出的全部变体（含完整生成参数与初筛结果，含被拒变体）。",
+                "description": "列出某源素材产出的全部变体（含完整生成参数与初筛结果，含被拒变体）。fileURL/snapshotURL 指向文件与 3D 快照端点，供全模态预览直引。",
                 "produces": [
                     "application/json"
                 ],
@@ -1822,7 +2058,7 @@
         },
         "/v1/collector/manager/material/trace/{sourceID}": {
             "get": {
-                "description": "单请求聚合 源素材 → 采集任务 → 改造任务 → 全部变体（含被拒）的完整链路（spec §7.4，素材库详情页数据源）。",
+                "description": "单请求聚合 源素材 → 采集任务 → 改造任务 → 全部变体（含被拒）的完整链路（spec §7.4，素材库详情页数据源）。变体带 fileURL/snapshotURL，供详情页全模态预览直引。",
                 "produces": [
                     "application/json"
                 ],
@@ -2090,8 +2326,26 @@
                     "type": "string",
                     "example": "665f1a2b3c4d5e6f70819999"
                 },
+                "attempt": {
+                    "type": "integer",
+                    "example": 1
+                },
                 "createdAt": {
                     "type": "string"
+                },
+                "fileURL": {
+                    "type": "string",
+                    "example": "/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/file"
+                },
+                "mediaType": {
+                    "type": "string",
+                    "enum": [
+                        "image",
+                        "audio",
+                        "video",
+                        "model"
+                    ],
+                    "example": "image"
                 },
                 "model": {
                     "type": "string",
@@ -2108,6 +2362,18 @@
                 "rejectReason": {
                     "type": "string"
                 },
+                "reviewNote": {
+                    "type": "string",
+                    "example": "构图完整，色彩符合主题"
+                },
+                "reviewedAt": {
+                    "type": "string"
+                },
+                "reviewedBy": {
+                    "description": "终审审计三件套（票 #120，spec material-lineage §6）：谱系详情/变体列表\n透出；待审与存量无审计素材缺省",
+                    "type": "string",
+                    "example": "admin"
+                },
                 "score": {
                     "type": "number",
                     "example": 8.1
@@ -2115,6 +2381,10 @@
                 "seed": {
                     "type": "integer",
                     "example": 42
+                },
+                "snapshotURL": {
+                    "type": "string",
+                    "example": "/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/snapshot"
                 },
                 "sourceID": {
                     "type": "string",
@@ -2126,7 +2396,8 @@
                         "generated",
                         "pending_review",
                         "published",
-                        "rejected"
+                        "rejected",
+                        "superseded"
                     ],
                     "example": "generated"
                 },
@@ -2375,14 +2646,11 @@
         },
         "github_com_jzechen_toresa_pkg_manager_dto.CreateExportReq": {
             "type": "object",
-            "required": [
-                "assetIDs"
-            ],
             "properties": {
                 "assetIDs": {
+                    "description": "旧契约（票 #36）：等价于一组 variant 项，与 items 合并后归一",
                     "type": "array",
                     "maxItems": 500,
-                    "minItems": 1,
                     "items": {
                         "type": "string"
                     },
@@ -2390,6 +2658,28 @@
                         "665f1a2b3c4d5e6f70819999",
                         "665f1a2b3c4d5e6f70819998"
                     ]
+                },
+                "includeDownstream": {
+                    "description": "IncludeDownstream 完整谱系（#119）：选中 source 时带入该源全部尝试的\n变体/快照/caption/日志（含 superseded 与 rejected），缺省 false",
+                    "type": "boolean",
+                    "example": false
+                },
+                "includeLogs": {
+                    "description": "IncludeLogs 随包附流程日志（每源一份 JSONL，spec §5），缺省 true",
+                    "type": "boolean",
+                    "example": true
+                },
+                "includeUpstream": {
+                    "description": "IncludeUpstream 补全选中项的上游（源文件与对应尝试 caption），缺省 true",
+                    "type": "boolean",
+                    "example": true
+                },
+                "items": {
+                    "type": "array",
+                    "maxItems": 500,
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ExportItem"
+                    }
                 }
             }
         },
@@ -2421,6 +2711,40 @@
                         "reject"
                     ],
                     "example": "publish"
+                },
+                "note": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "example": "构图完整，色彩符合主题"
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ExportItem": {
+            "type": "object",
+            "required": [
+                "id",
+                "kind"
+            ],
+            "properties": {
+                "attempt": {
+                    "type": "integer",
+                    "example": 2
+                },
+                "id": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "example": "665f1a2b3c4d5e6f70819999"
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "source",
+                        "caption",
+                        "variant",
+                        "snapshot",
+                        "log"
+                    ],
+                    "example": "variant"
                 }
             }
         },
@@ -2443,6 +2767,45 @@
                         "failed"
                     ],
                     "example": "ready"
+                },
+                "summary": {
+                    "description": "Summary 展开后的清单摘要（spec §2.2，票 #119）：打包完成后按 manifest\n实际打包条目按 kind 计数回读（含 upstream/downstream 补全项）",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.ExportSummaryRsp"
+                        }
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ExportSummaryRsp": {
+            "type": "object",
+            "properties": {
+                "captionCount": {
+                    "type": "integer",
+                    "example": 2
+                },
+                "logCount": {
+                    "type": "integer",
+                    "example": 1
+                },
+                "snapshotCount": {
+                    "type": "integer",
+                    "example": 1
+                },
+                "sourceCount": {
+                    "type": "integer",
+                    "example": 1
+                },
+                "variantCount": {
+                    "type": "integer",
+                    "example": 8
                 }
             }
         },
@@ -2481,6 +2844,17 @@
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.CollectTaskRsp"
+                    }
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.ListMaterialEventsRsp": {
+            "type": "object",
+            "properties": {
+                "events": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.MaterialEventRsp"
                     }
                 }
             }
@@ -2540,6 +2914,161 @@
                 }
             }
         },
+        "github_com_jzechen_toresa_pkg_manager_dto.MaterialEventDetail": {
+            "type": "object",
+            "properties": {
+                "bytes": {
+                    "type": "integer",
+                    "example": 1048576
+                },
+                "decision": {
+                    "type": "string",
+                    "enum": [
+                        "publish",
+                        "reject"
+                    ],
+                    "example": "publish"
+                },
+                "durationMs": {
+                    "type": "integer",
+                    "example": 1250
+                },
+                "error": {
+                    "type": "string"
+                },
+                "found": {
+                    "type": "integer",
+                    "example": 20
+                },
+                "keyword": {
+                    "type": "string",
+                    "example": "sunset"
+                },
+                "mediaType": {
+                    "type": "string",
+                    "example": "image"
+                },
+                "mode": {
+                    "description": "改造/初筛/终审摘要（#117，与 mdb.EventDetail 同步扩展）",
+                    "type": "string",
+                    "example": "regeneration"
+                },
+                "model": {
+                    "type": "string",
+                    "example": "wanx-v1"
+                },
+                "note": {
+                    "type": "string",
+                    "example": "构图完整，色彩符合主题"
+                },
+                "page": {
+                    "type": "integer",
+                    "example": 2
+                },
+                "pages": {
+                    "type": "integer",
+                    "example": 3
+                },
+                "profile": {
+                    "type": "string",
+                    "example": "image-gen"
+                },
+                "reason": {
+                    "type": "string",
+                    "example": "duplicate"
+                },
+                "rejectReason": {
+                    "type": "string",
+                    "example": "score_below_threshold"
+                },
+                "reviewer": {
+                    "description": "终审审计摘要（票 #120，spec §6）：审核人与理由摘要随 review.decision\n事件透出；空理由（旧调用）缺省",
+                    "type": "string",
+                    "example": "admin"
+                },
+                "rule": {
+                    "type": "string",
+                    "example": "min_duration"
+                },
+                "saved": {
+                    "type": "integer",
+                    "example": 15
+                },
+                "score": {
+                    "type": "number",
+                    "example": 7.2
+                },
+                "seed": {
+                    "type": "integer",
+                    "example": 123456789
+                },
+                "source": {
+                    "type": "string",
+                    "example": "openverse"
+                },
+                "variantNo": {
+                    "type": "integer",
+                    "example": 1
+                }
+            }
+        },
+        "github_com_jzechen_toresa_pkg_manager_dto.MaterialEventRsp": {
+            "type": "object",
+            "properties": {
+                "assetID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819999"
+                },
+                "at": {
+                    "type": "string"
+                },
+                "attempt": {
+                    "type": "integer",
+                    "example": 1
+                },
+                "detail": {
+                    "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.MaterialEventDetail"
+                },
+                "event": {
+                    "type": "string",
+                    "example": "collect.task.started"
+                },
+                "id": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819293"
+                },
+                "level": {
+                    "type": "string",
+                    "enum": [
+                        "info",
+                        "warn",
+                        "error"
+                    ],
+                    "example": "info"
+                },
+                "sourceID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819293"
+                },
+                "stage": {
+                    "type": "string",
+                    "enum": [
+                        "collect",
+                        "archive",
+                        "caption",
+                        "refine",
+                        "screen",
+                        "review",
+                        "export"
+                    ],
+                    "example": "collect"
+                },
+                "taskID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819444"
+                }
+            }
+        },
         "github_com_jzechen_toresa_pkg_manager_dto.MaterialTraceRsp": {
             "type": "object",
             "properties": {
@@ -2547,6 +3076,12 @@
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.AssetRsp"
+                    }
+                },
+                "attempts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_jzechen_toresa_pkg_manager_dto.SourceAttemptRsp"
                     }
                 },
                 "collect": {
@@ -2699,6 +3234,9 @@
                 },
                 "seed": {
                     "type": "integer"
+                },
+                "snapshotURL": {
+                    "type": "string"
                 },
                 "sourceID": {
                     "type": "string"
@@ -2931,6 +3469,75 @@
                 }
             }
         },
+        "github_com_jzechen_toresa_pkg_manager_dto.SourceAttemptRsp": {
+            "type": "object",
+            "properties": {
+                "attempt": {
+                    "type": "integer",
+                    "example": 2
+                },
+                "caption": {
+                    "type": "string"
+                },
+                "captionProfile": {
+                    "type": "string",
+                    "example": "vlm-caption"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "finishedAt": {
+                    "type": "string"
+                },
+                "generateProfile": {
+                    "type": "string",
+                    "example": "image-gen"
+                },
+                "mediaType": {
+                    "type": "string",
+                    "enum": [
+                        "image",
+                        "audio",
+                        "video",
+                        "model"
+                    ],
+                    "example": "image"
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": [
+                        "regeneration",
+                        "transform"
+                    ],
+                    "example": "regeneration"
+                },
+                "model": {
+                    "type": "string",
+                    "example": "flux-schnell"
+                },
+                "sourceID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819293"
+                },
+                "startedAt": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "pending",
+                        "running",
+                        "succeeded",
+                        "failed"
+                    ],
+                    "example": "succeeded"
+                },
+                "taskID": {
+                    "type": "string",
+                    "example": "665f1a2b3c4d5e6f70819444"
+                }
+            }
+        },
         "github_com_jzechen_toresa_pkg_manager_dto.SourceMaterialListRsp": {
             "type": "object",
             "properties": {
@@ -2972,6 +3579,14 @@
         "github_com_jzechen_toresa_pkg_manager_dto.SourceMaterialRsp": {
             "type": "object",
             "properties": {
+                "archiveError": {
+                    "description": "最近一次按需归档失败原因（#114）",
+                    "type": "string"
+                },
+                "archivedAt": {
+                    "description": "图片源按需归档完成时间（#114），未归档为 nil",
+                    "type": "string"
+                },
                 "attribution": {
                     "type": "string",
                     "example": "Sunset over the bay by Jane Doe, CC0"
@@ -3039,6 +3654,11 @@
                         "pending_review"
                     ],
                     "example": "collected"
+                },
+                "thumbnailURL": {
+                    "description": "来源缩略图（外链；3D 源预览失败回退用，#114）",
+                    "type": "string",
+                    "example": "https://example.org/thumbs/sunset.jpg"
                 },
                 "title": {
                     "type": "string",

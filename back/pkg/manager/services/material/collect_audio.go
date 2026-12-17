@@ -50,6 +50,7 @@ func (h *Handler) collectAudioPage(ctx context.Context, task mdb.CollectTask, pa
 		func(i openverse.AudioResult) (bool, error) {
 			return h.saveAudioSourceMaterial(ctx, task, i)
 		},
+		nil, // 下载/入库失败在 saveAudioSourceMaterial 内已发 download_failed，防双发
 	)
 	found += f
 	saved += s
@@ -69,6 +70,7 @@ func (h *Handler) saveAudioSourceMaterial(ctx context.Context, task mdb.CollectT
 	switch {
 	case err == nil:
 		klog.V(4).InfoS("skip duplicated audio source material", "sourceURL", item.URL)
+		h.emitCollectItemSkipped(ctx, task.Id_, item.ID, "duplicate", "")
 		return false, nil
 	case !errors.Is(err, mongo.ErrNoDocuments):
 		return false, fmt.Errorf("check duplicated audio source failed with %w", err)
@@ -80,10 +82,13 @@ func (h *Handler) saveAudioSourceMaterial(ctx context.Context, task mdb.CollectT
 	// 采集即下载：音频文件入 MinIO，源站失效后素材仍可用（#61 第 6 条）
 	data, contentType, err := h.downloadAudio(ctx, item.URL)
 	if err != nil {
+		h.emitCollectItemSkipped(ctx, task.Id_, item.ID, "download_failed", err.Error())
 		return false, err
 	}
 	if err := h.store.Put(ctx, key, data, contentType); err != nil {
-		return false, fmt.Errorf("store audio file: %w", err)
+		err = fmt.Errorf("store audio file: %w", err)
+		h.emitCollectItemSkipped(ctx, task.Id_, item.ID, "download_failed", err.Error())
+		return false, err
 	}
 
 	sm := mdb.SourceMaterial{
@@ -114,10 +119,12 @@ func (h *Handler) saveAudioSourceMaterial(ctx context.Context, task mdb.CollectT
 		if isDuplicateKeyError(err) {
 			// 并发竞争穿透预查：同 URL 已入库，本次下载的对象复用确定性 key，无需清理
 			klog.V(4).InfoS("skip duplicated audio source material", "sourceURL", sm.SourceURL)
+			h.emitCollectItemSkipped(ctx, task.Id_, sm.Id_, "duplicate", "")
 			return false, nil
 		}
 		return false, err
 	}
+	h.emitCollectItemSaved(ctx, task.Id_, sm.Id_)
 	return true, nil
 }
 

@@ -37,6 +37,9 @@ export interface PublishedAsset {
   score?: number
   downloadURL: string
   fileURL: string
+  /** 3D 快照端点地址（票 #113，路由层补全）：model-viewer 加载失败时回退；
+   * 非 3D 变体请求该端点 404 */
+  snapshotURL?: string
   createdAt: string
   /** Caption 来自源素材（改造阶段生成，ADR-0003） */
   caption: string

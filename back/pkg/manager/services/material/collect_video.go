@@ -44,6 +44,9 @@ func (h *Handler) collectNASAPage(ctx context.Context, task mdb.CollectTask, pag
 	f, s, err := saveEach(entries, "nasa videos",
 		func(e nasaEntry) string { return e.result.NASAID },
 		func(e nasaEntry) (bool, error) { return h.saveNASAVideo(ctx, task, e.result, e.thumb) },
+		func(e nasaEntry, saveErr error) {
+			h.emitCollectItemSkipped(ctx, task.Id_, "nasa:"+e.result.NASAID, "save_failed", saveErr.Error())
+		},
 	)
 	found += f
 	saved += s
@@ -64,6 +67,7 @@ func (h *Handler) saveNASAVideo(ctx context.Context, task mdb.CollectTask, item 
 	}
 	if exists {
 		klog.V(4).InfoS("skip duplicated nasa source material", "sourceID", id)
+		h.emitCollectItemSkipped(ctx, task.Id_, id, "duplicate", "")
 		return false, nil
 	}
 
@@ -74,6 +78,7 @@ func (h *Handler) saveNASAVideo(ctx context.Context, task mdb.CollectTask, item 
 	target := ccsources.PickVideoFile(files)
 	if target == "" {
 		klog.V(4).InfoS("skip nasa entry without mp4 asset", "nasaID", item.NASAID)
+		h.emitCollectItemSkipped(ctx, task.Id_, id, "no_file", "")
 		return false, nil
 	}
 
@@ -129,6 +134,9 @@ func (h *Handler) collectArchivePage(ctx context.Context, task mdb.CollectTask, 
 	f, s, err := saveEach(items, "archive videos",
 		func(i ccsources.ArchiveSearchItem) string { return i.Identifier },
 		func(i ccsources.ArchiveSearchItem) (bool, error) { return h.saveArchiveVideo(ctx, task, i) },
+		func(i ccsources.ArchiveSearchItem, saveErr error) {
+			h.emitCollectItemSkipped(ctx, task.Id_, "archive:"+i.Identifier, "save_failed", saveErr.Error())
+		},
 	)
 	found += f
 	saved += s
@@ -145,6 +153,7 @@ func (h *Handler) saveArchiveVideo(ctx context.Context, task mdb.CollectTask, it
 	license, version, ok := ccsources.LicenseFromDeedURL(item.LicenseURL)
 	if !ok {
 		klog.V(4).InfoS("skip archive entry with disallowed/missing license", "identifier", item.Identifier, "licenseurl", item.LicenseURL)
+		h.emitCollectItemSkipped(ctx, task.Id_, "archive:"+item.Identifier, "license_excluded", "")
 		return false, nil
 	}
 	id := "archive:" + item.Identifier
@@ -154,6 +163,7 @@ func (h *Handler) saveArchiveVideo(ctx context.Context, task mdb.CollectTask, it
 	}
 	if exists {
 		klog.V(4).InfoS("skip duplicated archive source material", "sourceID", id)
+		h.emitCollectItemSkipped(ctx, task.Id_, id, "duplicate", "")
 		return false, nil
 	}
 
@@ -164,6 +174,7 @@ func (h *Handler) saveArchiveVideo(ctx context.Context, task mdb.CollectTask, it
 	file := md.PickVideoFile()
 	if file == "" {
 		klog.V(4).InfoS("skip archive entry without mp4 file", "identifier", item.Identifier)
+		h.emitCollectItemSkipped(ctx, task.Id_, id, "no_file", "")
 		return false, nil
 	}
 	downloadURL := h.archive.DownloadURL(item.Identifier, file)
@@ -219,6 +230,9 @@ func (h *Handler) collectCommonsPage(ctx context.Context, task mdb.CollectTask, 
 	f, s, err := saveEach(results, "commons videos",
 		func(i ccsources.CommonsResult) string { return i.Title },
 		func(i ccsources.CommonsResult) (bool, error) { return h.saveCommonsVideo(ctx, task, i) },
+		func(i ccsources.CommonsResult, saveErr error) {
+			h.emitCollectItemSkipped(ctx, task.Id_, fmt.Sprintf("commons:%d", i.PageID), "save_failed", saveErr.Error())
+		},
 	)
 	found += f
 	saved += s
@@ -235,6 +249,7 @@ func (h *Handler) collectCommonsPage(ctx context.Context, task mdb.CollectTask, 
 func (h *Handler) saveCommonsVideo(ctx context.Context, task mdb.CollectTask, res ccsources.CommonsResult) (bool, error) {
 	if len(res.ImageInfo) == 0 {
 		klog.V(4).InfoS("skip commons entry without imageinfo", "title", res.Title)
+		h.emitCollectItemSkipped(ctx, task.Id_, fmt.Sprintf("commons:%d", res.PageID), "no_file", "")
 		return false, nil
 	}
 	ii := res.ImageInfo[0]
@@ -245,6 +260,7 @@ func (h *Handler) saveCommonsVideo(ctx context.Context, task mdb.CollectTask, re
 	}
 	if !ok {
 		klog.V(4).InfoS("skip commons entry with unidentifiable license", "title", res.Title)
+		h.emitCollectItemSkipped(ctx, task.Id_, fmt.Sprintf("commons:%d", res.PageID), "license_excluded", "")
 		return false, nil
 	}
 
@@ -255,6 +271,7 @@ func (h *Handler) saveCommonsVideo(ctx context.Context, task mdb.CollectTask, re
 	}
 	if exists {
 		klog.V(4).InfoS("skip duplicated commons source material", "sourceID", id)
+		h.emitCollectItemSkipped(ctx, task.Id_, id, "duplicate", "")
 		return false, nil
 	}
 
@@ -313,15 +330,18 @@ func (h *Handler) sourceExistsByID(ctx context.Context, id string) (bool, error)
 
 // insertSourceMaterial 落库源素材；_id/source_url 唯一约束冲突视为重复
 // （并发竞争穿透预查：本次下载的对象 key 确定性，复写同对象无孤儿副作用）。
+// 流程事件（#116）：视频/3D 各源保存函数共用的入库漏斗，saved/skipped 在此统一埋点。
 func (h *Handler) insertSourceMaterial(ctx context.Context, sm mdb.SourceMaterial) (bool, error) {
 	_, err := h.source.InsertOne(ctx, sm)
 	if isDuplicateKeyError(err) {
 		klog.V(4).InfoS("skip duplicated source material", "sourceID", sm.Id_, "sourceURL", sm.SourceURL)
+		h.emitCollectItemSkipped(ctx, sm.TaskID, sm.Id_, "duplicate", "")
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	h.emitCollectItemSaved(ctx, sm.TaskID, sm.Id_)
 	return true, nil
 }
 

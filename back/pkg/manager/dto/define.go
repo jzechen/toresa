@@ -139,6 +139,9 @@ type RefinementRsp struct {
 // GetSourceMaterialReq 查询单条源素材（含 Caption 与改造状态）。
 type GetSourceMaterialReq struct {
 	SourceID string `uri:"sourceID" binding:"required,max=64"`
+	// Range 未经解析的 HTTP Range 请求头（空表示整文件）；仅对已落本地对象
+	// 存储的源素材生效（音频/视频拖动播放，#112/#114），代理路径忽略。
+	Range string `json:"-"`
 }
 
 // UploadAudioSourceReq 业务端语音上传（multipart 文件在 HTTP 层读出后传入，
@@ -167,23 +170,26 @@ type UploadAudioSourceRsp struct {
 
 // SourceMaterialRsp 源素材详情。
 type SourceMaterialRsp struct {
-	SourceID          string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
-	MediaType         string    `json:"mediaType" example:"image"`
-	Duration          int32     `json:"duration,omitempty" example:"180000"` // 音频时长毫秒（#63），图像无此值
-	Filetype          string    `json:"filetype,omitempty" example:"mp3"`    // 音频容器格式（#63）
-	Title             string    `json:"title" example:"Sunset over the bay"`
-	SourceURL         string    `json:"sourceURL" example:"https://example.org/images/sunset.jpg"`
-	ForeignLandingURL string    `json:"foreignLandingURL" example:"https://example.org/photos/sunset"`
-	License           string    `json:"license" example:"cc0"`
-	LicenseVersion    string    `json:"licenseVersion" example:"1.0"`
-	LicenseURL        string    `json:"licenseURL" example:"https://creativecommons.org/publicdomain/zero/1.0/"`
-	Creator           string    `json:"creator" example:"Jane Doe"`
-	CreatorURL        string    `json:"creatorURL" example:"https://example.org/~jane"`
-	Attribution       string    `json:"attribution" example:"Sunset over the bay by Jane Doe, CC0"`
-	Caption           string    `json:"caption,omitempty"`
-	Status            string    `json:"status" example:"collected" enums:"collected,refining,pending_review"`
-	RefineError       string    `json:"refineError,omitempty"`
-	CollectedAt       time.Time `json:"collectedAt"`
+	SourceID          string     `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
+	MediaType         string     `json:"mediaType" example:"image"`
+	Duration          int32      `json:"duration,omitempty" example:"180000"` // 音频时长毫秒（#63），图像无此值
+	Filetype          string     `json:"filetype,omitempty" example:"mp3"`    // 音频容器格式（#63）
+	Title             string     `json:"title" example:"Sunset over the bay"`
+	SourceURL         string     `json:"sourceURL" example:"https://example.org/images/sunset.jpg"`
+	ForeignLandingURL string     `json:"foreignLandingURL" example:"https://example.org/photos/sunset"`
+	License           string     `json:"license" example:"cc0"`
+	LicenseVersion    string     `json:"licenseVersion" example:"1.0"`
+	LicenseURL        string     `json:"licenseURL" example:"https://creativecommons.org/publicdomain/zero/1.0/"`
+	Creator           string     `json:"creator" example:"Jane Doe"`
+	CreatorURL        string     `json:"creatorURL" example:"https://example.org/~jane"`
+	Attribution       string     `json:"attribution" example:"Sunset over the bay by Jane Doe, CC0"`
+	Caption           string     `json:"caption,omitempty"`
+	Status            string     `json:"status" example:"collected" enums:"collected,refining,pending_review"`
+	RefineError       string     `json:"refineError,omitempty"`
+	ThumbnailURL      string     `json:"thumbnailURL,omitempty" example:"https://example.org/thumbs/sunset.jpg"` // 来源缩略图（外链；3D 源预览失败回退用，#114）
+	ArchivedAt        *time.Time `json:"archivedAt,omitempty"`                                                   // 图片源按需归档完成时间（#114），未归档为 nil
+	ArchiveError      string     `json:"archiveError,omitempty"`                                                 // 最近一次按需归档失败原因（#114）
+	CollectedAt       time.Time  `json:"collectedAt"`
 }
 
 // ListSourceMaterialsReq 源素材分页列表查询（素材库页数据源）。
@@ -221,8 +227,27 @@ type ListSourceMaterialsRsp struct {
 	Sources []SourceMaterialListRsp `json:"sources"`
 }
 
-// SourceFileRsp 源素材文件内容（缩略图/原图代理，由 HTTP 层直接写响应体）。
+// SourceFileRsp 源素材文件内容（缩略图/原图代理或对象存储取流，由 HTTP 层
+// 直接写响应体）。Range 命中时 Data 为对应切片，Partial=true，Start 为切片
+// 起始偏移，TotalSize 为对象完整字节数；否则 Data 为整文件。
 type SourceFileRsp struct {
+	Data        []byte
+	ContentType string
+	TotalSize   int64
+	Start       int64
+	Partial     bool
+}
+
+// GetSourceZipEntryReq 取 3D 源素材 zip 包内条目（#114）。
+type GetSourceZipEntryReq struct {
+	SourceID string `uri:"sourceID" binding:"required,max=64"`
+	// Path 包内相对路径（gin 通配符原样传入，含前导 /；根路径由服务层解析
+	// 包内主 gltf 文件）。规范化拒绝 `..` 与绝对路径。
+	Path string `json:"-"`
+}
+
+// SourceZipEntryRsp 源素材 zip 包内条目内容（由 HTTP 层直接写响应体）。
+type SourceZipEntryRsp struct {
 	Data        []byte
 	ContentType string
 }
@@ -238,14 +263,35 @@ type GetMaterialTraceReq struct {
 }
 
 // MaterialTraceRsp 源素材全过程详情：单请求覆盖 源素材 → 采集任务 →
-// 改造任务 → 全部变体（含被拒）的完整链路。
+// 改造任务 → 全部变体（含被拒/被取代）的完整链路。
 // collect 由 source.task_id 反查，任务缺失时为 null；
-// refinements 为涉及该源素材的全部改造任务（含失败与重试，按创建时间升序）。
+// refinements 为涉及该源素材的全部改造任务（含失败与重试，按创建时间升序）；
+// attempts 为该源素材的改造尝试（票 #115，按开始时间倒序，最新在前）。
 type MaterialTraceRsp struct {
 	Source      *SourceMaterialRsp `json:"source"`
 	Collect     *CollectTaskRsp    `json:"collect"`
 	Refinements []RefinementRsp    `json:"refinements"`
+	Attempts    []SourceAttemptRsp `json:"attempts"`
 	Assets      []AssetRsp         `json:"assets"`
+}
+
+// SourceAttemptRsp 改造尝试详情（票 #115，spec material-lineage §2.1/§2.2）：
+// 同一源素材每次改造的尝试记录，特征描述按尝试留存，界面可切换历次。
+// 按开始时间倒序给出（最新尝试在前）。
+type SourceAttemptRsp struct {
+	SourceID        string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
+	Attempt         int32     `json:"attempt" example:"2"`
+	TaskID          string    `json:"taskID" example:"665f1a2b3c4d5e6f70819444"`
+	MediaType       string    `json:"mediaType" example:"image" enums:"image,audio,video,model"`
+	Mode            string    `json:"mode" example:"regeneration" enums:"regeneration,transform"`
+	CaptionProfile  string    `json:"captionProfile" example:"vlm-caption"`
+	GenerateProfile string    `json:"generateProfile" example:"image-gen"`
+	Model           string    `json:"model" example:"flux-schnell"`
+	Caption         string    `json:"caption,omitempty"`
+	Status          string    `json:"status" example:"succeeded" enums:"pending,running,succeeded,failed"`
+	Error           string    `json:"error,omitempty"`
+	StartedAt       time.Time `json:"startedAt"`
+	FinishedAt      time.Time `json:"finishedAt"`
 }
 
 // ListVariantsRsp 源素材的变体列表。
@@ -254,21 +300,32 @@ type ListVariantsRsp struct {
 }
 
 // AssetRsp 变体详情：生成参数（profile、模型、prompt、seed）可追溯（ADR-0003），
-// 含初筛结果（美学分与淘汰原因）。
+// 含初筛结果（美学分与淘汰原因）。fileURL/snapshotURL 由路由层补全（票 #113），
+// 指向文件与 3D 快照端点，供全模态预览直引。attempt 为所属改造尝试
+// （票 #115，存量数据为 1），status 含已被取代（superseded）。
 type AssetRsp struct {
-	AssetID      string    `json:"assetID" example:"665f1a2b3c4d5e6f70819999"`
-	SourceID     string    `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
-	TaskID       string    `json:"taskID" example:"665f1a2b3c4d5e6f70819444"`
-	VariantNo    int32     `json:"variantNo" example:"1"`
-	Status       string    `json:"status" example:"generated" enums:"generated,pending_review,published,rejected"`
-	StorageKey   string    `json:"storageKey" example:"assets/665f/variant-1.png"`
-	Profile      string    `json:"profile" example:"gen-default"`
-	Model        string    `json:"model" example:"flux-schnell"`
-	Prompt       string    `json:"prompt" example:"watercolor painting of a sunset over the bay"`
-	Seed         int64     `json:"seed" example:"42"`
-	Score        float64   `json:"score" example:"8.1"`
-	RejectReason string    `json:"rejectReason,omitempty"`
-	CreatedAt    time.Time `json:"createdAt"`
+	AssetID      string  `json:"assetID" example:"665f1a2b3c4d5e6f70819999"`
+	SourceID     string  `json:"sourceID" example:"665f1a2b3c4d5e6f70819293"`
+	TaskID       string  `json:"taskID" example:"665f1a2b3c4d5e6f70819444"`
+	VariantNo    int32   `json:"variantNo" example:"1"`
+	Attempt      int32   `json:"attempt" example:"1"`
+	MediaType    string  `json:"mediaType,omitempty" example:"image" enums:"image,audio,video,model"`
+	Status       string  `json:"status" example:"generated" enums:"generated,pending_review,published,rejected,superseded"`
+	StorageKey   string  `json:"storageKey" example:"assets/665f/variant-1.png"`
+	Profile      string  `json:"profile" example:"gen-default"`
+	Model        string  `json:"model" example:"flux-schnell"`
+	Prompt       string  `json:"prompt" example:"watercolor painting of a sunset over the bay"`
+	Seed         int64   `json:"seed" example:"42"`
+	Score        float64 `json:"score" example:"8.1"`
+	RejectReason string  `json:"rejectReason,omitempty"`
+	// 终审审计三件套（票 #120，spec material-lineage §6）：谱系详情/变体列表
+	// 透出；待审与存量无审计素材缺省
+	ReviewedBy  string    `json:"reviewedBy,omitempty" example:"admin"`
+	ReviewedAt  time.Time `json:"reviewedAt,omitempty"`
+	ReviewNote  string    `json:"reviewNote,omitempty" example:"构图完整，色彩符合主题"`
+	FileURL     string    `json:"fileURL,omitempty" example:"/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/file"`
+	SnapshotURL string    `json:"snapshotURL,omitempty" example:"/v1/collector/manager/material/assets/665f1a2b3c4d5e6f70819999/snapshot"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 // GetReviewQueueReq 审核队列查询：待审素材列表（审核页数据源）。
@@ -314,9 +371,14 @@ type AssetURIReq struct {
 
 // DecideAssetReq 终审裁决：publish（通过 → 上架）或 reject（淘汰）。
 // 同时接受 JSON 与表单编码（审核页按钮为表单 POST）；路径参数经 AssetURIReq 绑定。
+// Note 为可空裁决理由（票 #120，spec material-lineage §6）：不传 = 无理由，
+// 照常记录审核人与时间；Reviewer 由路由层从管理端 JWT username 注入，
+// 不接受客户端传入。
 type DecideAssetReq struct {
 	AssetID  string `uri:"assetID" binding:"required,max=64" example:"665f1a2b3c4d5e6f70819999"`
 	Decision string `json:"decision" form:"decision" binding:"required,oneof=publish reject" example:"publish" enums:"publish,reject"`
+	Note     string `json:"note,omitempty" form:"note,omitempty" binding:"omitempty,max=500" example:"构图完整，色彩符合主题"`
+	Reviewer string `json:"-"`
 }
 
 // BrowseAssetsReq 浏览已上架素材。
@@ -334,6 +396,7 @@ type BrowseAssetsReq struct {
 
 // PublishedAssetRsp 已上架素材：含来自源素材的许可证与署名信息
 // （来源 URL、作者、license，履行署名义务，ADR-0001）。
+// SnapshotURL 由路由层补全（票 #113），3D 变体加载失败时回退快照。
 type PublishedAssetRsp struct {
 	AssetID     string    `json:"assetID"`
 	SourceID    string    `json:"sourceID"`
@@ -347,6 +410,7 @@ type PublishedAssetRsp struct {
 	Score       *float64  `json:"score,omitempty"`
 	DownloadURL string    `json:"downloadURL"`
 	FileURL     string    `json:"fileURL"`
+	SnapshotURL string    `json:"snapshotURL,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
 
 	// Caption 来自源素材（改造阶段生成，ADR-0003），详情页与署名信息一并展示
@@ -369,13 +433,21 @@ type BrowseAssetsRsp struct {
 	Assets []PublishedAssetRsp `json:"assets"`
 }
 
-// GetAssetFileReq 取素材文件（审核页预览与下载共用路径参数）。
-type GetAssetFileReq = AssetURIReq
+// GetAssetFileReq 取素材文件：路径参数 + 原始 HTTP Range 头（空表示整文件）。
+type GetAssetFileReq struct {
+	AssetID string `uri:"assetID" binding:"required,max=64"`
+	// Range 未经解析的 Range 请求头，服务层解析为偏移/长度后按段读取对象。
+	Range string `json:"-"`
+}
 
-// AssetFileRsp 素材文件内容。
+// AssetFileRsp 素材文件内容。Range 命中时 Data 为对应切片，Partial=true，
+// Start 为切片起始偏移，TotalSize 为对象完整字节数；否则 Data 为整文件。
 type AssetFileRsp struct {
 	Data        []byte
 	ContentType string
+	TotalSize   int64
+	Start       int64
+	Partial     bool
 }
 
 // DownloadAssetRsp 下载已上架素材：文件内容 + 许可证与署名元数据
@@ -392,10 +464,31 @@ type DownloadAssetRsp struct {
 	Attribution    string
 }
 
-// CreateExportReq 发起批量导出（spec §7.4，票 #36）：勾选的已上架素材。
-// 单包上限 500 条且 1 GiB（条数绑定层校验；体积由服务层对素材对象 Head 真实大小求和校验）。
+// ExportItem 导出选择项（票 #118，spec material-lineage §4.1）：谱系上的
+// 阶段产物。kind 覆盖 source/caption/variant/snapshot/log；caption 的 attempt
+// 指第几次尝试（缺省最新），variant/snapshot 的 attempt 随素材文档。
+type ExportItem struct {
+	Kind    string `json:"kind" binding:"required,oneof=source caption variant snapshot log" example:"variant"`
+	ID      string `json:"id" binding:"required,max=128" example:"665f1a2b3c4d5e6f70819999"`
+	Attempt int32  `json:"attempt,omitempty" example:"2"`
+}
+
+// CreateExportReq 发起批量导出（票 #36 引入；票 #118 扩展为按谱系选择，spec
+// material-lineage §4.1）：items 勾选阶段产物，assetIDs 为旧契约（兼容，折算为
+// variant 项与 items 合并）。单包选择项上限 500 条且打包字节上限 1 GiB（条数
+// 绑定层逐字段校验 + 服务层合并总数校验；体积由服务层对对象 Head 真实大小求和）。
+// 任意状态可导出；未上架项由调用方显式选择。
 type CreateExportReq struct {
-	AssetIDs []string `json:"assetIDs" binding:"required,min=1,max=500" example:"665f1a2b3c4d5e6f70819999,665f1a2b3c4d5e6f70819998"`
+	Items []ExportItem `json:"items,omitempty" binding:"omitempty,max=500,dive"`
+	// 旧契约（票 #36）：等价于一组 variant 项，与 items 合并后归一
+	AssetIDs []string `json:"assetIDs,omitempty" binding:"omitempty,max=500,dive,max=128" example:"665f1a2b3c4d5e6f70819999,665f1a2b3c4d5e6f70819998"`
+	// IncludeUpstream 补全选中项的上游（源文件与对应尝试 caption），缺省 true
+	IncludeUpstream *bool `json:"includeUpstream,omitempty" example:"true"`
+	// IncludeDownstream 完整谱系（#119）：选中 source 时带入该源全部尝试的
+	// 变体/快照/caption/日志（含 superseded 与 rejected），缺省 false
+	IncludeDownstream *bool `json:"includeDownstream,omitempty" example:"false"`
+	// IncludeLogs 随包附流程日志（每源一份 JSONL，spec §5），缺省 true
+	IncludeLogs *bool `json:"includeLogs,omitempty" example:"true"`
 }
 
 // CreateExportRsp 发起导出的返回：导出包 ID，状态经轮询端点查询。
@@ -409,11 +502,26 @@ type GetExportReq struct {
 }
 
 // ExportRsp 导出包状态（打包异步进行，轮询直到 ready/failed）。
-// DownloadURL 由路由层补全，指向 zip 流端点。
+// DownloadURL 由路由层补全，指向 zip 流端点。Warnings 为打包警告（图片源
+// 归档失败等，票 #119：与 manifest.warnings 同步透出，其余项照常打包）。
 type ExportRsp struct {
-	ExportID    string `json:"exportID" example:"665f1a2b3c4d5e6f70819777"`
-	Status      string `json:"status" example:"ready" enums:"packing,ready,failed"`
-	DownloadURL string `json:"downloadURL" example:"/v1/collector/manager/material/exports/665f1a2b3c4d5e6f70819777/file"`
+	ExportID    string   `json:"exportID" example:"665f1a2b3c4d5e6f70819777"`
+	Status      string   `json:"status" example:"ready" enums:"packing,ready,failed"`
+	DownloadURL string   `json:"downloadURL" example:"/v1/collector/manager/material/exports/665f1a2b3c4d5e6f70819777/file"`
+	Warnings    []string `json:"warnings,omitempty"`
+	// Summary 展开后的清单摘要（spec §2.2，票 #119）：打包完成后按 manifest
+	// 实际打包条目按 kind 计数回读（含 upstream/downstream 补全项）
+	Summary *ExportSummaryRsp `json:"summary,omitempty"`
+}
+
+// ExportSummaryRsp 导出包展开后的清单摘要（打包完成 ready 后回读；spec §2.2）：
+// 按 manifest 实际打包条目按 kind 计数，warnings 与 zip 字节数在响应顶层。
+type ExportSummaryRsp struct {
+	SourceCount   int32 `json:"sourceCount" example:"1"`
+	CaptionCount  int32 `json:"captionCount" example:"2"`
+	VariantCount  int32 `json:"variantCount" example:"8"`
+	SnapshotCount int32 `json:"snapshotCount" example:"1"`
+	LogCount      int32 `json:"logCount" example:"1"`
 }
 
 // ExportFileRsp 导出包 zip 内容（HTTP 层直接写响应体）。
@@ -421,4 +529,71 @@ type ExportFileRsp struct {
 	Data        []byte
 	ContentType string
 	FileName    string
+}
+
+// ListMaterialEventsReq 流程事件查询（spec material-lineage §5，票 #116/#117）：
+// 谱系锚点 sourceID/taskID/assetID 至少一个（避免全集合扫描），多锚点之间
+// 为 OR（同一素材的谱系事件分散在三个维度，详情页按谱系聚合一次取全）；
+// taskID 可重复传（?taskID=a&taskID=b，#117：日志页签把采集任务与历次改造
+// 任务一并纳入，任务级事件只落 task_id）；stage 可选过滤、after 为 RFC3339
+// 增量游标（返回 at > after 的事件）与锚点取值为 AND；offset/limit 分页，
+// limit ≤200，按 at 升序。
+type ListMaterialEventsReq struct {
+	SourceID string   `form:"sourceID" binding:"omitempty,max=64"`
+	TaskIDs  []string `form:"taskID" binding:"omitempty,max=64,dive,max=64"`
+	AssetID  string   `form:"assetID" binding:"omitempty,max=64"`
+	Stage    string   `form:"stage" binding:"omitempty,oneof=collect archive caption refine screen review export"`
+	Level    string   `form:"level" binding:"omitempty,oneof=info warn error"`
+	After    string   `form:"after" binding:"omitempty,max=64"` // RFC3339，服务端解析
+	Offset   int64    `form:"offset" binding:"omitempty,min=0"`
+	Limit    int      `form:"limit" binding:"omitempty,min=1,max=200"`
+}
+
+// MaterialEventDetail 流程事件详情摘要（白名单字段，spec §5）：
+// 与 mdb.EventDetail 同构（写入侧已脱敏，读取端原样透出）。
+type MaterialEventDetail struct {
+	Keyword    string `json:"keyword,omitempty" example:"sunset"`
+	Pages      int32  `json:"pages,omitempty" example:"3"`
+	Page       int32  `json:"page,omitempty" example:"2"`
+	Found      int32  `json:"found,omitempty" example:"20"`
+	Saved      int32  `json:"saved,omitempty" example:"15"`
+	MediaType  string `json:"mediaType,omitempty" example:"image"`
+	Source     string `json:"source,omitempty" example:"openverse"`
+	Bytes      int64  `json:"bytes,omitempty" example:"1048576"`
+	DurationMs int64  `json:"durationMs,omitempty" example:"1250"`
+	// 改造/初筛/终审摘要（#117，与 mdb.EventDetail 同步扩展）
+	Mode         string  `json:"mode,omitempty" example:"regeneration"`
+	Profile      string  `json:"profile,omitempty" example:"image-gen"`
+	Model        string  `json:"model,omitempty" example:"wanx-v1"`
+	VariantNo    int32   `json:"variantNo,omitempty" example:"1"`
+	Seed         int64   `json:"seed,omitempty" example:"123456789"`
+	Score        float64 `json:"score,omitempty" example:"7.2"`
+	Rule         string  `json:"rule,omitempty" example:"min_duration"`
+	RejectReason string  `json:"rejectReason,omitempty" example:"score_below_threshold"`
+	Decision     string  `json:"decision,omitempty" example:"publish" enums:"publish,reject"`
+	// 终审审计摘要（票 #120，spec §6）：审核人与理由摘要随 review.decision
+	// 事件透出；空理由（旧调用）缺省
+	Reviewer string `json:"reviewer,omitempty" example:"admin"`
+	Note     string `json:"note,omitempty" example:"构图完整，色彩符合主题"`
+	Reason   string `json:"reason,omitempty" example:"duplicate"`
+	Error    string `json:"error,omitempty"`
+}
+
+// MaterialEventRsp 流程事件条目（业务端与管理端同形：detail 写入侧已脱敏）。
+type MaterialEventRsp struct {
+	ID       string              `json:"id" example:"665f1a2b3c4d5e6f70819293"`
+	SourceID string              `json:"sourceID,omitempty" example:"665f1a2b3c4d5e6f70819293"`
+	TaskID   string              `json:"taskID,omitempty" example:"665f1a2b3c4d5e6f70819444"`
+	AssetID  string              `json:"assetID,omitempty" example:"665f1a2b3c4d5e6f70819999"`
+	Attempt  int32               `json:"attempt,omitempty" example:"1"`
+	Stage    string              `json:"stage" example:"collect" enums:"collect,archive,caption,refine,screen,review,export"`
+	Event    string              `json:"event" example:"collect.task.started"`
+	Level    string              `json:"level" example:"info" enums:"info,warn,error"`
+	At       time.Time           `json:"at"`
+	Detail   MaterialEventDetail `json:"detail"`
+}
+
+// ListMaterialEventsRsp 流程事件列表（按 at 升序）。
+type ListMaterialEventsRsp struct {
+	Events []MaterialEventRsp `json:"events"`
 }

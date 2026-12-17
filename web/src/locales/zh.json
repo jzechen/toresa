@@ -176,6 +176,7 @@
     "exportPacking": "打包中，请稍候…",
     "exportFailed": "打包失败，请重试或减少勾选数量",
     "exportReady": "导出包已开始下载",
+    "exportReadyWithWarnings": "导出包已开始下载，但部分内容有警告：{{warnings}}",
     "exportError": "导出失败，请稍后重试",
     "pageInfo": "第 {{page}} 页 / 共 {{pages}} 页",
     "errLoad": "加载已上架素材失败",
@@ -185,11 +186,16 @@
     "creatorLink": "作者主页",
     "sourceLanding": "源站落地页",
     "licenseText": "许可证文本",
-    "publishedAt": "上架时间"
+    "publishedAt": "上架时间",
+    "viewLineage": "查看谱系"
+  },
+  "preview": {
+    "snapshotFallback": "3D 加载失败，已回退快照",
+    "unavailable": "预览不可用"
   },
   "trace": {
     "back": "← 返回素材库",
-    "title": "素材全过程",
+    "title": "素材详情 / 谱系",
     "notFound": "未找到该源素材。",
     "intro": "从素材库点开源素材，查看它的采集 → 改造 → 上架全过程。",
     "detailFallback": "全过程聚合暂不可用，以下为源素材详情（单条）。",
@@ -199,6 +205,7 @@
     "collectedAt": "采集于 {{time}}",
     "licenseStatement": "许可声明",
     "captionPending": "尚未生成",
+    "captionProfiles": "特征描述配置",
     "refineError": "改造失败：{{msg}}",
     "collectTask": "采集任务",
     "collectMissing": "采集任务记录缺失。",
@@ -213,11 +220,157 @@
     "noVariants": "尚无变体。",
     "batch": "批次 {{id}}",
     "variantAlt": "变体 {{no}}",
-    "hiddenTitle": "已淘汰变体不提供文件访问",
-    "hidden": "不可见",
+    "variantNo": "变体 #{{no}}",
+    "previewHint": "点击预览",
+    "audioThumb": "音频变体",
+    "modelThumb": "3D 变体",
+    "modelSourcePending": "3D 源素材为打包文件，交互式预览将在后续版本提供。",
     "score": "美学分 {{score}}",
     "rejectReason": "淘汰原因：{{reason}}",
-    "taskTime": "任务 {{id}} · {{time}}"
+    "taskTime": "任务 {{id}} · {{time}}",
+    "audit": "终审记录",
+    "reviewedBy": "审核人 {{reviewer}} · {{time}}",
+    "reviewNote": "理由：{{note}}",
+    "attempt": "尝试 {{n}}",
+    "attemptSelector": "改造尝试",
+    "attemptHistoryHint": "正在查看历史尝试，其产物仅供预览与对比。",
+    "attemptNoCaption": "该尝试未生成特征描述",
+    "sourcePreview": "源素材",
+    "archiveErrorHint": "源站文件暂未归档，当前以外链形式预览：{{msg}}",
+    "modelFallbackAlt": "3D 预览不可用，显示来源缩略图",
+    "previewUnavailable": "暂无可预览的内容",
+    "exportSelectedCount": "已选 {{count}} 项",
+    "exportSelected": "导出所选",
+    "exportIncludeUpstream": "含上游产物",
+    "exportIncludeLogs": "含流程日志",
+    "exportSelectSource": "导出源素材",
+    "exportFullLineage": "导出完整谱系",
+    "exportConfirmLineage": "完整谱系将包含该源全部尝试的 {{count}} 个未上架项（已淘汰或已被取代），导出包清单将如实标注其状态。继续导出？",
+    "exportSelectCaption": "导出该特征描述",
+    "exportSelectVariant": "导出变体 #{{no}}",
+    "exportConfirmTitle": "确认导出未上架素材",
+    "exportConfirmNonPublic": "所选包含 {{count}} 个未上架项（已淘汰或已被取代），导出包清单将如实标注其状态。继续导出？",
+    "exportConfirmGo": "继续导出",
+    "tab": {
+      "overview": "概览",
+      "source": "源素材",
+      "caption": "特征描述",
+      "variants": "改造产物",
+      "log": "流程日志"
+    },
+    "stage": {
+      "collect": "采集",
+      "caption": "特征描述",
+      "refine": "改造",
+      "screen": "初筛",
+      "review": "终审",
+      "published": "上架",
+      "archive": "归档",
+      "export": "导出"
+    },
+    "stageState": {
+      "done": "已完成",
+      "running": "进行中",
+      "failed": "失败",
+      "pending": "未开始",
+      "missing": "缺失"
+    },
+    "log": {
+      "filter": "按阶段筛选",
+      "levelFilter": "按级别筛选",
+      "filterAll": "全部",
+      "empty": "暂无事件。",
+      "loadFailed": "加载流程日志失败",
+      "level": {
+        "info": "信息",
+        "warn": "警告",
+        "error": "错误"
+      },
+      "reason": {
+        "duplicate": "重复",
+        "license_excluded": "许可不符",
+        "no_file": "无可用文件",
+        "download_failed": "下载失败",
+        "oversize": "超出体积上限",
+        "save_failed": "入库失败",
+        "score_below_threshold": "低于分数阈值"
+      },
+      "score": "得分 {{score}}",
+      "rule": {
+        "min_duration": "时长低于下限",
+        "max_duration": "时长超出上限",
+        "silence_ratio": "静音占比过高",
+        "clip_ratio": "削波占比过高",
+        "payload_limit": "超出评分载荷上限",
+        "max_width": "分辨率宽度超出上限",
+        "max_height": "分辨率高度超出上限",
+        "container": "容器不可解码",
+        "file_size": "文件体积超出上限",
+        "glb_parse": "glb 不可解析",
+        "min_triangles": "面数低于下限",
+        "max_triangles": "面数超出上限"
+      },
+      "decision": {
+        "publish": "上架",
+        "reject": "淘汰"
+      },
+      "reviewer": "审核人 {{reviewer}}",
+      "note": "理由：{{note}}",
+      "event": {
+        "collect": {
+          "task": {
+            "started": "采集任务开始：{{keyword}} · {{pages}} 页 · {{source}}",
+            "failed": "采集任务失败：{{error}}"
+          },
+          "page": {
+            "done": "第 {{page}} 页完成：命中 {{found}} · 入库 {{saved}}"
+          },
+          "item": {
+            "saved": "素材入库",
+            "skipped": "素材跳过"
+          }
+        },
+        "archive": {
+          "source": {
+            "started": "源文件归档开始",
+            "succeeded": "源文件归档成功（{{bytes}} 字节 · 耗时 {{durationMs}}ms）",
+            "failed": "源文件归档失败：{{error}}"
+          }
+        },
+        "caption": {
+          "started": "特征描述开始（{{profile}}）",
+          "succeeded": "特征描述完成",
+          "failed": "特征描述失败：{{error}}"
+        },
+        "refine": {
+          "task": {
+            "started": "改造任务开始（{{profile}}）",
+            "finished": "改造任务结束"
+          },
+          "attempt": {
+            "started": "第 {{attempt}} 次改造开始（{{model}}）",
+            "failed": "第 {{attempt}} 次改造失败：{{error}}"
+          },
+          "variant": {
+            "generated": "变体 {{variantNo}} 已生成",
+            "failed": "变体 {{variantNo}} 生成失败：{{error}}"
+          }
+        },
+        "screen": {
+          "variant": {
+            "result": "变体 {{variantNo}} 初筛"
+          }
+        },
+        "review": {
+          "decision": "终审裁决：{{decision}}"
+        },
+        "export": {
+          "created": "导出包创建",
+          "ready": "导出包就绪，可下载",
+          "failed": "导出打包失败：{{error}}"
+        }
+      }
+    }
   },
   "review": {
     "title": "终审队列",
@@ -235,7 +388,9 @@
     "sourceAlt": "源素材",
     "sourceLanding": "来源落地页",
     "processing": "处理中…",
-    "approve": "通过（上架）"
+    "approve": "通过（上架）",
+    "noteLabel": "裁决理由",
+    "notePlaceholder": "裁决理由（可空，随裁决记录）"
   },
   "settings": {
     "title": "密钥设置",
@@ -325,10 +480,17 @@
       "succeeded": "已完成",
       "failed": "存在失败"
     },
+    "attempt": {
+      "pending": "排队中",
+      "running": "进行中",
+      "succeeded": "已完成",
+      "failed": "失败"
+    },
     "asset": {
       "pending_review": "待审",
       "published": "已上架",
-      "rejected": "已淘汰"
+      "rejected": "已淘汰",
+      "superseded": "已被取代"
     }
   },
   "error": {

@@ -44,7 +44,9 @@ type Handler struct {
 	task      *mongo.Collection // 采集任务集合
 	refine    *mongo.Collection // 改造任务集合
 	asset     *mongo.Collection // 素材（变体）集合
+	attempt   *mongo.Collection // 改造尝试集合（票 #115，spec §2.2）
 	expo      *mongo.Collection // 导出包集合
+	events    *mongo.Collection // 流程事件集合（spec material-lineage §5，#116）
 	// gpuMu/gpuDomains 模态域槽（ADR-0010）：key 为模态域名（generation.
 	// DomainComfyUI / DomainACEStep），value 为该域运行中的本地任务数。
 	// 域内不互斥（ComfyUI 域并发提交入队，串行由其自身任务队列保证）；域间
@@ -72,7 +74,15 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 	if err != nil {
 		klog.Fatal(err)
 	}
+	attempt, err := mongo.GetCollection(cfg.Mongo.Database, mdb.SourceAttemptCollection)
+	if err != nil {
+		klog.Fatal(err)
+	}
 	expo, err := mongo.GetCollection(cfg.Mongo.Database, mdb.ExportCollection)
+	if err != nil {
+		klog.Fatal(err)
+	}
+	events, err := mongo.GetCollection(cfg.Mongo.Database, mdb.MaterialEventCollection)
 	if err != nil {
 		klog.Fatal(err)
 	}
@@ -102,7 +112,9 @@ func NewMaterialHandler(cfg *config.CollectorManager, mongo mdb.Interface) *Hand
 		task:       task,
 		refine:     refine,
 		asset:      asset,
+		attempt:    attempt,
 		expo:       expo,
+		events:     events,
 		gpuDomains: map[string]int{},
 	}
 	h.ensureIndexes()
@@ -129,8 +141,10 @@ func (h *Handler) acquireGPUDomain(domain string) (release func(), ok bool) {
 	}, true
 }
 
-// ensureIndexes 唯一约束：重复采集不产生重复源素材；
-// 同一源素材的同一变体序号只有一条记录（改造重试/并发触发不产生重复变体）。
+// ensureIndexes 唯一约束：重复采集不产生重复源素材；同一源素材同一尝试的
+// 同一变体序号只有一条记录（改造重试/并发触发不产生重复变体）。
+// 变体唯一索引随尝试留史（票 #115）由 migrateAssetAttempts 迁移：
+// (source_id, variant_no) → (source_id, attempt, variant_no)，存量回填 attempt=1。
 func (h *Handler) ensureIndexes() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -143,15 +157,8 @@ func (h *Handler) ensureIndexes() {
 		klog.Fatalf("create source_material unique index failed with %v", err)
 	}
 
-	_, err = h.asset.Indexes().CreateOne(ctx, mongo.IndexModel{
-		Keys: bson.D{
-			{Key: "source_id", Value: 1},
-			{Key: "variant_no", Value: 1},
-		},
-		Options: options.Index().SetUnique(true),
-	})
-	if err != nil {
-		klog.Fatalf("create asset unique index failed with %v", err)
+	if err := h.migrateAssetAttempts(ctx); err != nil {
+		klog.Fatalf("migrate asset attempts failed with %v", err)
 	}
 
 	// 上架网格查询（票 #35）：keyword 过滤 prompt/title（大小写不敏感），
@@ -194,6 +201,18 @@ func (h *Handler) ensureIndexes() {
 	})
 	if err != nil {
 		klog.Fatalf("create refine_task source_ids index failed with %v", err)
+	}
+
+	// 流程事件（spec material-lineage §2.2，#116）：三个谱系锚点各配 (锚点, at)
+	// 复合索引，供按时间升序的增量查询；只增日志无 TTL，随素材长期保留
+	for _, idx := range []mongo.IndexModel{
+		{Keys: bson.D{{Key: "source_id", Value: 1}, {Key: "at", Value: 1}}},
+		{Keys: bson.D{{Key: "task_id", Value: 1}, {Key: "at", Value: 1}}},
+		{Keys: bson.D{{Key: "asset_id", Value: 1}, {Key: "at", Value: 1}}},
+	} {
+		if _, err := h.events.Indexes().CreateOne(ctx, idx); err != nil {
+			klog.Fatalf("create material_events index failed with %v", err)
+		}
 	}
 }
 
@@ -332,6 +351,7 @@ func (h *Handler) run(task mdb.CollectTask) {
 		klog.ErrorS(err, "mark collect task running failed", "taskID", task.Id_)
 		return
 	}
+	h.emitCollectTaskStarted(ctx, task)
 
 	if task.MediaType != mdb.MediaTypeImage {
 		// 音频（#63）与视频/3D（#73）采集把文件下载入 MinIO；桶在任务级确保一次
@@ -342,6 +362,7 @@ func (h *Handler) run(task mdb.CollectTask) {
 	}
 	found, saved := int32(0), int32(0)
 	for page := int32(1); page <= task.Pages; page++ {
+		prevFound, prevSaved := found, saved
 		var err error
 		switch task.Type {
 		case mdb.CollectTaskTypeNASA:
@@ -369,6 +390,8 @@ func (h *Handler) run(task mdb.CollectTask) {
 		if err := h.updateProgress(task.Id_, page, found, saved); err != nil {
 			klog.ErrorS(err, "update collect task progress failed", "taskID", task.Id_)
 		}
+		// 流程事件（#116）：页级命中/入库数（页内增量，非累计）
+		h.emitCollectPageDone(ctx, task.Id_, page, found-prevFound, saved-prevSaved)
 	}
 
 	if err := h.updateStatus(task.Id_, mdb.CollectTaskSucceeded, ""); err != nil {
@@ -425,11 +448,13 @@ func (h *Handler) saveSourceMaterial(ctx context.Context, task mdb.CollectTask, 
 	_, err := h.source.InsertOne(ctx, sm)
 	if isDuplicateKeyError(err) {
 		klog.V(4).InfoS("skip duplicated source material", "sourceURL", sm.SourceURL)
+		h.emitCollectItemSkipped(ctx, task.Id_, sm.Id_, "duplicate", "")
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	h.emitCollectItemSaved(ctx, task.Id_, sm.Id_)
 	return true, nil
 }
 
@@ -481,4 +506,6 @@ func (h *Handler) fail(taskID string, cause error) {
 	if err := h.updateStatus(taskID, mdb.CollectTaskFailed, cause.Error()); err != nil {
 		klog.ErrorS(err, "mark collect task failed failed", "taskID", taskID)
 	}
+	// 流程事件（#116）：任务失败落错误消息（emit 内截断，旁路不中断）
+	h.emitCollectTaskFailed(context.Background(), taskID, cause.Error())
 }

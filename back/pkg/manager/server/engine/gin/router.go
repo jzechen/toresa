@@ -33,10 +33,14 @@ func (g *Engine) CreateHandler() http.Handler {
 	material.GET("/sources/:sourceID", g.getSourceMaterial)
 	material.GET("/sources", g.listSourceMaterials)
 	material.GET("/sources/:sourceID/file", g.getSourceFile)
+	material.GET("/sources/:sourceID/files/*path", g.getSourceZipEntry)
 	material.GET("/sources/:sourceID/variants", g.listVariants)
 
 	// 素材域：源素材全过程详情聚合（素材库详情页数据源，spec §7.4）
 	material.GET("/trace/:sourceID", g.getMaterialTrace)
+
+	// 素材域：流程日志（业务端匿名可见脱敏事件，spec material-lineage §5，票 #116）
+	material.GET("/events", g.listMaterialEvents)
 
 	// 素材域：终审（管理端能力，ADR-0006 挂 JWT；HTML 审核页已下线，票 #39）
 	materialAuthed := material.Group("")
@@ -50,6 +54,7 @@ func (g *Engine) CreateHandler() http.Handler {
 	// 素材域：上架浏览与下载
 	material.GET("/assets", g.browseAssets)
 	material.GET("/assets/:assetID/file", g.getAssetFile)
+	material.GET("/assets/:assetID/snapshot", g.getAssetSnapshot)
 	material.GET("/assets/:assetID/download", g.downloadAsset)
 
 	// 素材域：批量导出（业务端匿名，spec §7.4，票 #36）：
@@ -428,7 +433,7 @@ func (g *Engine) getSourceMaterial(ctx *gin.Context) {
 // listVariants
 //
 //	@Summary		查询源素材的全部变体
-//	@Description	列出某源素材产出的全部变体（含完整生成参数与初筛结果，含被拒变体）。
+//	@Description	列出某源素材产出的全部变体（含完整生成参数与初筛结果，含被拒变体）。fileURL/snapshotURL 指向文件与 3D 快照端点，供全模态预览直引。
 //	@Tags			material
 //	@Produce		json
 //	@Param			sourceID	path		string							true	"源素材 ID"
@@ -444,13 +449,16 @@ func (g *Engine) listVariants(ctx *gin.Context) {
 
 	klog.V(4).InfoS("material/listVariants", "req", req)
 	rsp, err := g.services.ListVariants(ctx.Request.Context(), &req)
+	if err == nil {
+		fillAssetURLs(rsp.Assets)
+	}
 	response.JsonResponse(ctx, "material/listVariants", rsp, err)
 }
 
 // getMaterialTrace
 //
 //	@Summary		源素材全过程详情聚合
-//	@Description	单请求聚合 源素材 → 采集任务 → 改造任务 → 全部变体（含被拒）的完整链路（spec §7.4，素材库详情页数据源）。
+//	@Description	单请求聚合 源素材 → 采集任务 → 改造任务 → 全部变体（含被拒）的完整链路（spec §7.4，素材库详情页数据源）。变体带 fileURL/snapshotURL，供详情页全模态预览直引。
 //	@Tags			material
 //	@Produce		json
 //	@Param			sourceID	path		string							true	"源素材 ID"
@@ -466,5 +474,8 @@ func (g *Engine) getMaterialTrace(ctx *gin.Context) {
 
 	klog.V(4).InfoS("material/getMaterialTrace", "req", req)
 	rsp, err := g.services.GetMaterialTrace(ctx.Request.Context(), &req)
+	if err == nil {
+		fillAssetURLs(rsp.Assets)
+	}
 	response.JsonResponse(ctx, "material/getMaterialTrace", rsp, err)
 }

@@ -74,9 +74,10 @@ jobs:
         working-directory: back
         run: go test -p 1 -timeout 20m ./...
 
-  # web/ SPA（toresa-shop）：类型检查 + 构建是前端唯一自动检查（spec 决定不引入
-  # 前端测试框架），必须进 CI 才算 guardrail。包管理器统一 bun，bun.lock 是唯一
-  # 依赖事实来源；check:locales 校验中英语言包键位一致（ADR-0009）。
+  # web/ SPA（toresa-shop）：eslint + 类型检查 + 构建是前端自动检查（spec 决定
+  # 不引入前端测试框架），必须进 CI 才算 guardrail，且与本地 make test-web 同款
+  # （含 lint）。包管理器统一 bun，bun.lock 是唯一依赖事实来源；check:locales
+  # 校验中英语言包键位一致（ADR-0009）。
   web-build:
     runs-on: ubuntu-latest
     steps:

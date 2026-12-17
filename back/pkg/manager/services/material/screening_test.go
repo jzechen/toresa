@@ -435,10 +435,11 @@ func countPendingAssetsOf(t *testing.T, mgo mdb.Interface, sourceID string) int6
 	return n
 }
 
-// TestPartialFailureRetryLeavesOneVariantSet 部分失败重试：第 3 个变体失败时
-// 前 2 个变体已入库待审；重试成功后同一源素材只有一套待审变体（审核队列
-// 无重复），MinIO 对象 key 与任务无关、重试覆盖同一对象。
-func TestPartialFailureRetryLeavesOneVariantSet(t *testing.T) {
+// TestPartialFailureRetryKeepsAttemptHistory 部分失败重试（票 #115 尝试留史）：
+// 第 3 个变体失败时前 2 个变体已入库待审；重试成为新尝试——旧尝试的待审变体
+// 标 superseded（记录与 MinIO 对象保留，不再删除），新尝试产出新的一套待审
+// 变体（审核队列恰好一套，无重复），对象键按 attempt 区分。
+func TestPartialFailureRetryKeepsAttemptHistory(t *testing.T) {
 	fakeOV := newFakeOpenverse(t)
 	fakes := newScreeningFakes(t,
 		func(call int) []byte { return patternPNG(t, call*8) },
@@ -481,49 +482,56 @@ func TestPartialFailureRetryLeavesOneVariantSet(t *testing.T) {
 		require.Equal(t, mdb.AssetPendingReview, asset["status"], "variant %d", i+1)
 		key := asset["storageKey"].(string)
 		require.Equal(t, fmt.Sprintf("assets/%s/v%d.png", sourceID, i+1), key,
-			"storage key 应由 source_id + variant_no 决定，与任务无关")
+			"storage key 应由 source_id + attempt + variant_no 决定")
 		partialKeys = append(partialKeys, key)
 	}
 	require.Equal(t, int64(2), countPendingAssetsOf(t, mgo, sourceID), "失败后审核队列已有部分待审变体")
 
-	// 重试：故障恢复
+	// 重试：故障恢复 → 新尝试
 	fakes.failGenerateAt = nil
 	terminal = waitRefinementTerminal(t, h, trigger())
 	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "retry data: %v", terminal)
 
-	// 恰好一套待审变体：4 条，variant_no 1..4 各一次，审核队列无重复
+	// 留史：旧尝试 2 条 superseded + 新尝试 4 条 pending = 6 条记录
 	variants := listVariantsOf(t, h, sourceID)
-	require.Len(t, variants, 4, "retry must not duplicate variants: %v", variants)
-	seen := map[float64]bool{}
+	require.Len(t, variants, 6, "old batch is retained (superseded), retry adds its own: %v", variants)
+	seenPending := map[float64]bool{}
 	for i, asset := range variants {
-		require.Equal(t, mdb.AssetPendingReview, asset["status"], "variant %d: %v", i+1, asset)
 		no := asset["variantNo"].(float64)
-		require.False(t, seen[no], "variant %d appears twice in review queue", int(no))
-		seen[no] = true
-		require.Equal(t, float64(i+1), no, "variants sorted by variant_no")
+		if i < 2 {
+			// 旧尝试：待审 → superseded，对象与记录保留
+			require.Equal(t, mdb.AssetSuperseded, asset["status"], "variant %d should be superseded: %v", i+1, asset)
+			require.Equal(t, partialKeys[i], asset["storageKey"].(string), "旧尝试对象键保持历史布局")
+		} else {
+			// 新尝试：恰好一套待审变体，variant_no 1..4 各一次
+			require.Equal(t, mdb.AssetPendingReview, asset["status"], "variant %d: %v", i+1, asset)
+			require.False(t, seenPending[no], "variant %d appears twice in review queue", int(no))
+			seenPending[no] = true
+			require.Equal(t, float64(i-1), no, "新尝试变体 variant_no 1..4")
+			require.Equal(t, fmt.Sprintf("assets/%s/a2/v%d.png", sourceID, int(no)), asset["storageKey"].(string),
+				"新尝试对象键带 attempt 层")
+		}
 	}
+	require.Len(t, seenPending, 4)
 	require.Equal(t, int64(4), countPendingAssetsOf(t, mgo, sourceID), "审核队列恰好一套待审变体")
 
-	// 重试覆盖同一 MinIO 对象：key 不变且对象真实存在（无孤儿对象）
+	// 留史不删除：两批变体的 MinIO 对象全部真实存在（无孤儿也无丢失）
 	ctx := context.Background()
-	for i, asset := range variants {
-		key := asset["storageKey"].(string)
-		if i < len(partialKeys) {
-			require.Equal(t, partialKeys[i], key, "retry should rewrite the same object key")
-		}
-		stored, err := store.Get(ctx, key)
-		require.NoError(t, err, "object %s should exist", key)
+	for _, asset := range variants {
+		stored, err := store.Get(ctx, asset["storageKey"].(string))
+		require.NoError(t, err, "object %s should exist", asset["storageKey"])
 		require.NotEmpty(t, stored)
 	}
 
-	// 唯一索引兜底：同 (source_id, variant_no) 二次插入被数据库拒绝
+	// 唯一索引兜底：同 (source_id, attempt, variant_no) 二次插入被数据库拒绝
 	coll, err := mgo.GetCollection("toresa_test", mdb.AssetCollection)
 	require.NoError(t, err)
 	_, err = coll.InsertOne(ctx, bson.D{
 		{Key: "source_id", Value: sourceID},
+		{Key: "attempt", Value: int32(1)},
 		{Key: "variant_no", Value: int32(1)},
 	})
-	require.Error(t, err, "(source_id, variant_no) should be protected by a unique index")
+	require.Error(t, err, "(source_id, attempt, variant_no) should be protected by a unique index")
 	// 驱动可能以 CommandError 或 WriteException 形态上报 E11000
 	isDup := false
 	var cmdErr mongo.CommandError
@@ -595,4 +603,58 @@ func TestScreeningDedupIgnoresFingerprintless(t *testing.T) {
 	// v4：与 v3 雷同，判重仍然生效
 	require.Equal(t, mdb.AssetRejected, assets[3]["status"], "v4: %v", assets[3])
 	require.Equal(t, mdb.AssetRejectDuplicate, strOf(assets[3], "rejectReason"))
+}
+
+// TestScreeningDedupIgnoresSuperseded 已被取代的变体不作为判重基准（票 #115）：
+// 旧尝试留史后 superseded 记录仍在库，若进入判重基准集，新尝试产出与旧变体
+// 相同图案的变体会被「与已被取代者雷同」连坐淘汰——旧尝试待审变体已被取代、
+// 不上架，不应挡住新尝试的同等产物（判重对未取代变体仍然生效）。
+func TestScreeningDedupIgnoresSuperseded(t *testing.T) {
+	fakeOV := newFakeOpenverse(t)
+	// 两次改造产出同一图案（同 call 输入），指纹完全相同
+	fakes := newScreeningFakes(t,
+		func(int) []byte { return patternPNG(t, 32) },
+		func(int) float64 { return 8.0 },
+	)
+	h, mgo, _ := screeningEngine(t, fakeOV, fakes, config.ScreeningConfig{
+		Profile:       "aesthetic",
+		DedupDistance: 0, // 仅完全相同指纹判重
+	}, false)
+
+	sourceID := firstSource(t, h, mgo, "mist")
+	terminal := triggerRefinement(t, h, []string{sourceID}, 4)
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "task data: %v", terminal)
+
+	// 第一次改造：同一图案产出 4 个变体，v1 待审、v2–v4 判重淘汰
+	assets := listVariantsOf(t, h, sourceID)
+	require.Len(t, assets, 4)
+	require.Equal(t, mdb.AssetPendingReview, assets[0]["status"], "v1: %v", assets[0])
+	require.Equal(t, mdb.AssetRejected, assets[1]["status"], "v2 应判重淘汰: %v", assets[1])
+
+	// 第二次改造（新尝试）：旧待审变体被取代（已淘汰保持 rejected 原状态）；
+	// 同图案的新变体不得被已取代者连坐判重（新尝试内 v1 待审、v2–v4 仍按
+	// 变体间判重淘汰）
+	terminal = triggerRefinement(t, h, []string{sourceID}, 4)
+	require.Equal(t, mdb.RefineTaskSucceeded, terminal["status"], "retry: %v", terminal)
+
+	assets = listVariantsOf(t, h, sourceID)
+	require.Len(t, assets, 8)
+	for i, asset := range assets {
+		if i < 4 {
+			// 旧尝试：原待审的 v1 标 superseded，已淘汰的 v2–v4 保持原状态
+			want := mdb.AssetRejected
+			if i == 0 {
+				want = mdb.AssetSuperseded
+			}
+			require.Equal(t, want, asset["status"], "旧尝试变体 %d 状态: %v", i+1, asset)
+			continue
+		}
+		// 新尝试：v1 待审（不被已取代者连坐判重——关键断言）；v2–v4 与本尝试
+		// 待审的 v1 雷同，判重照常生效
+		want := mdb.AssetRejected
+		if i == 4 {
+			want = mdb.AssetPendingReview
+		}
+		require.Equal(t, want, asset["status"], "新尝试变体 %d 状态: %v", i-3, asset)
+	}
 }
