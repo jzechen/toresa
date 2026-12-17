@@ -7,6 +7,7 @@ import {
   isTerminal,
 } from '../../api/collect'
 import { useCollectTasksQuery, useCreateCollectTaskMutation } from '@/queries/collect'
+import { errorMessage } from '@/lib/errors'
 import { ProgressBar } from '@/components/progress-bar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -66,11 +67,7 @@ export default function CollectPage() {
   const createMutation = useCreateCollectTaskMutation()
   const tasks = tasksQuery.data?.tasks ?? null
   // 单次轮询失败（网络抖动/限流）不清空已有列表，下一轮继续
-  const listError = tasksQuery.error
-    ? tasksQuery.error instanceof Error
-      ? tasksQuery.error.message
-      : t('collect.errPoll')
-    : ''
+  const listError = errorMessage(tasksQuery.error, t('collect.errPoll'))
 
   const toggleLicense = (code: string) => {
     setForm((prev) => ({
@@ -107,7 +104,7 @@ export default function CollectPage() {
         source: mediaType === 'video' ? form.source || 'nasa' : mediaType === 'model' ? 'polyhaven' : undefined,
       })
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : t('collect.errCreate'))
+      setFormError(errorMessage(err, t('collect.errCreate')))
     } finally {
       setCreating(false)
     }

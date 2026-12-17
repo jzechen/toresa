@@ -13,6 +13,7 @@ import { EXPORT_COUNT_LIMIT } from '../../api/exports'
 import { resolveAPIURL } from '../../api/client'
 import { useBrowseAssetsQuery } from '@/queries/assets'
 import { useExportJob } from '@/hooks/useExportJob'
+import { errorMessage } from '@/lib/errors'
 import { AgentSelectionItem, setAgentSelection, openAgentDrawer } from '../../state/agent'
 import { MediaPreview } from '@/components/library/MediaPreview'
 import { Badge } from '@/components/ui/badge'
@@ -66,11 +67,7 @@ export default function PublishedGridPage() {
   })
   const rsp = query.data ?? null
   const loading = query.isFetching
-  const error = query.error
-    ? query.error instanceof Error
-      ? query.error.message
-      : t('published.errLoad')
-    : ''
+  const error = errorMessage(query.error, t('published.errLoad'))
 
   // 批量导出（票 #36）：勾选集合 + 打包进度（共享导出流程）
   const [checked, setChecked] = useState<Set<string>>(new Set())

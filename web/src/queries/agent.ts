@@ -3,7 +3,7 @@
  * 流式回复（SSE）不进入 Query，由 AgentDrawer 本地状态消费。
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { createChat, getChatMessages, listChats } from '@/api/agent'
+import { AgentChatSummary, createChat, getChatMessages, listChats } from '@/api/agent'
 
 export const agentKeys = {
   all: ['agent'] as const,
@@ -31,15 +31,17 @@ export function useCreateChatMutation() {
   return useMutation({
     mutationFn: () => createChat(),
     onSuccess: (rsp) => {
-      const summary = {
+      const summary: AgentChatSummary = {
         chatID: rsp.chatID,
         summary: '',
         updatedAt: new Date().toISOString(),
       }
-      queryClient.setQueryData<typeof summary[]>(agentKeys.chats(), (prev) => [
+      queryClient.setQueryData<AgentChatSummary[]>(agentKeys.chats(), (prev) => [
         summary,
         ...(prev ?? []),
       ])
+      // 新建后以服务端列表为准刷新（同时清除此前会话列表查询错误）
+      void queryClient.invalidateQueries({ queryKey: agentKeys.chats() })
     },
   })
 }
