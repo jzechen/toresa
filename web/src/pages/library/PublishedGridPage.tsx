@@ -166,6 +166,9 @@ export default function PublishedGridPage() {
             >
               <option value="">{t('common.all')}</option>
               <option value="image">{t('common.image')}</option>
+              <option value="audio">{t('common.audio')}</option>
+              <option value="video">{t('common.video')}</option>
+              <option value="model">{t('common.model3d')}</option>
             </select>
             <Label className="text-xs font-normal text-muted-foreground">{t('common.sort')}</Label>
             <select

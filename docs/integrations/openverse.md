@@ -62,6 +62,13 @@
 （固定 `string` 会让整页 JSON 解码失败，报 `cannot unmarshal number into
 ... sample_rate of type string`）。
 
+中文关键词检索质量（2026-12-17 实测）：Openverse 搜索索引以英文为主，中文
+`q`（如「冬天音效」）常返回 0 条或仅 `fields_matched=["description"]` 的
+弱相关结果（如「海浪声」只命中一条标题无关的新闻播客，且响应的
+`description` 字段为 `null`，无法在客户端复核）。对应英文查询
+（`ocean waves` / `winter sound effects`）结果正常。采集器原样转发关键词，
+不在客户端做相关度过滤。
+
 ## ToS 落点（docs.openverse.org/terms_of_service.html）
 
 - 禁止绕过限速或抓取 Openverse 目录本体；遵守 429 退避
