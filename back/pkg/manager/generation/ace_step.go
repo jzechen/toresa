@@ -99,13 +99,20 @@ type ACEStepAdapter struct {
 
 var _ Interface = (*ACEStepAdapter)(nil)
 
-// NewACEStepAdapter 按 profile 构造 ACE-Step 适配器。
+// NewACEStepAdapter 按 profile 构造 ACE-Step 适配器。SSE 等待上限读
+// profile 的 WaitTimeout（秒，与 comfyui Adapter 同机制，ADR-0010）——
+// 缺省 10 分钟；真机实测 8GB 满血（无 offload）60 步长音频单曲可超 10 分钟
+// （#66），长音频批次建议配 1800–3600。
 func NewACEStepAdapter(profile ProviderProfile) *ACEStepAdapter {
+	waitTimeout := aceStepWaitTimeout
+	if profile.WaitTimeout > 0 {
+		waitTimeout = time.Duration(profile.WaitTimeout) * time.Second
+	}
 	return &ACEStepAdapter{
 		profile:     profile,
 		submit:      &http.Client{Timeout: DefaultTimeout},
 		stream:      &http.Client{},
-		waitTimeout: aceStepWaitTimeout,
+		waitTimeout: waitTimeout,
 	}
 }
 
