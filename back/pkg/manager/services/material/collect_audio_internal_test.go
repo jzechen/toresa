@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jzechen/toresa/pkg/manager/contants"
 	"github.com/jzechen/toresa/pkg/manager/openverse"
 	"github.com/stretchr/testify/require"
 )
@@ -75,4 +76,25 @@ func TestDownloadAudioUsesDedicatedTimeoutClient(t *testing.T) {
 // 积在慢链路（~55 KB/s）下需分钟级预算，10min 为下限。
 func TestSourceAudioDownloadTimeoutBudget(t *testing.T) {
 	require.GreaterOrEqual(t, sourceAudioDownloadTimeout, 10*time.Minute)
+}
+
+// TestDownloadAudioSendsUserAgent 回归：音频下载必须带可识别 UA。默认
+// Go-http-client/1.1 会被 Wikimedia upload.wikimedia.org 直接 403（实测
+// 2026-12-17），导致 Openverse 音频采集任务整页失败；带 toresa UA 返回 200。
+func TestDownloadAudioSendsUserAgent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("User-Agent") != contants.DefaultSourcesUserAgent {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "audio/ogg")
+		_, _ = w.Write([]byte("ogg-bytes"))
+	}))
+	defer srv.Close()
+
+	h := &Handler{}
+	data, contentType, err := h.downloadAudio(context.Background(), srv.URL+"/De-Winter.ogg")
+	require.NoError(t, err, "带可识别 UA 应通过源站校验")
+	require.Equal(t, []byte("ogg-bytes"), data)
+	require.Equal(t, "audio/ogg", contentType)
 }

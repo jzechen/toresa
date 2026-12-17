@@ -16,7 +16,7 @@ import (
 // Interface 素材域服务接口：覆盖采集任务、改造触发、审核队列、终审裁决、
 // 上架浏览五组端点。
 type Interface interface {
-	// CreateCollectTask 创建并触发一次 Openverse 源素材采集任务
+	// CreateCollectTask 创建并触发一次源素材采集任务（image/audio/video/model）
 	CreateCollectTask(ctx context.Context, req *dto.CreateCollectTaskReq) (*dto.CreateCollectTaskRsp, error)
 	// GetCollectTask 查询采集任务进度
 	GetCollectTask(ctx context.Context, req *dto.GetCollectTaskReq) (*dto.CollectTaskRsp, error)

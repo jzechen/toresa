@@ -108,27 +108,55 @@ type ImageResult struct {
 	Height            int    `json:"height"`
 }
 
+// FlexibleString 兼容 JSON 标量类型漂移的字符串字段：解码字符串原样保存，
+// 数字转文本保存，null 归空串。Openverse 音频结果的 sample_rate 实测同
+// 一端点会按来源下发 "44100"（字符串）、44100（数字）或 null，固定 string
+// 会让整页搜索直接解码失败。
+type FlexibleString string
+
+// UnmarshalJSON 接受 JSON 字符串、数字与 null。
+func (s *FlexibleString) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = ""
+		return nil
+	}
+	if len(data) > 0 && data[0] == '"' {
+		var v string
+		if err := json.Unmarshal(data, &v); err != nil {
+			return err
+		}
+		*s = FlexibleString(v)
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(data, &n); err != nil {
+		return fmt.Errorf("flexible string: %w", err)
+	}
+	*s = FlexibleString(n.String())
+	return nil
+}
+
 // AudioResult Openverse 音频搜索结果（GET /v1/audio/，#63）。
 // duration 为毫秒；filetype 为容器/编码格式（mp3/ogg/wav…）；
-// sample_rate 官方以字符串下发（如 "44100"），保持原样不转换。
+// sample_rate 按来源可能是字符串、数字或 null（见 FlexibleString）。
 type AudioResult struct {
-	ID                string `json:"id"`
-	Title             string `json:"title"`
-	ForeignLandingURL string `json:"foreign_landing_url"`
-	URL               string `json:"url"`
-	Thumbnail         string `json:"thumbnail"`
-	Creator           string `json:"creator"`
-	CreatorURL        string `json:"creator_url"`
-	License           string `json:"license"`
-	LicenseVersion    string `json:"license_version"`
-	LicenseURL        string `json:"license_url"`
-	Provider          string `json:"provider"`
-	Source            string `json:"source"`
-	Attribution       string `json:"attribution"`
-	Duration          int    `json:"duration"` // 毫秒
-	BitRate           int    `json:"bit_rate"`
-	SampleRate        string `json:"sample_rate"`
-	Filetype          string `json:"filetype"`
+	ID                string         `json:"id"`
+	Title             string         `json:"title"`
+	ForeignLandingURL string         `json:"foreign_landing_url"`
+	URL               string         `json:"url"`
+	Thumbnail         string         `json:"thumbnail"`
+	Creator           string         `json:"creator"`
+	CreatorURL        string         `json:"creator_url"`
+	License           string         `json:"license"`
+	LicenseVersion    string         `json:"license_version"`
+	LicenseURL        string         `json:"license_url"`
+	Provider          string         `json:"provider"`
+	Source            string         `json:"source"`
+	Attribution       string         `json:"attribution"`
+	Duration          int            `json:"duration"` // 毫秒
+	BitRate           int            `json:"bit_rate"`
+	SampleRate        FlexibleString `json:"sample_rate"`
+	Filetype          string         `json:"filetype"`
 }
 
 // SearchImages 按关键词、许可范围与分页搜索图片。

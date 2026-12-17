@@ -56,6 +56,12 @@
 
 音频端点 `GET /v1/audio/` 同构（音频第二里程碑直接复用客户端）。
 
+音频响应的类型怪癖（2026-12-17 实测）：`sample_rate` 同一端点在不同来源下
+可能是字符串（`"44100"`）、数字（`44100`）或 `null`；`bit_rate` / `duration`
+为数字或 `null`。客户端 `AudioResult` 用 `FlexibleString` 兼容这三种形态
+（固定 `string` 会让整页 JSON 解码失败，报 `cannot unmarshal number into
+... sample_rate of type string`）。
+
 ## ToS 落点（docs.openverse.org/terms_of_service.html）
 
 - 禁止绕过限速或抓取 Openverse 目录本体；遵守 429 退避

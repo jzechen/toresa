@@ -103,6 +103,28 @@ func TestSearchImagesRateLimit(t *testing.T) {
 		"consecutive requests should respect the configured interval")
 }
 
+func TestSearchAudioSampleRateTypes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/v1/audio/", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		// 同一端点实测会混发字符串/数字/null sample_rate
+		_, _ = w.Write([]byte(`{"result_count":3,"page_count":1,"page_size":20,"page":1,"results":[
+			{"id":"str","sample_rate":"44100","filetype":"mp3"},
+			{"id":"num","sample_rate":48000,"filetype":"mp3"},
+			{"id":"null","sample_rate":null,"filetype":"mp3"}
+		]}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(&ClientConfig{BaseURL: srv.URL + "/v1", RequestInterval: time.Millisecond})
+	rsp, err := c.SearchAudio(context.Background(), "winter", "by,cc0", 1, 20)
+	require.NoError(t, err)
+	require.Len(t, rsp.Results, 3)
+	require.Equal(t, FlexibleString("44100"), rsp.Results[0].SampleRate)
+	require.Equal(t, FlexibleString("48000"), rsp.Results[1].SampleRate)
+	require.Equal(t, FlexibleString(""), rsp.Results[2].SampleRate)
+}
+
 func TestClientTokenFlow(t *testing.T) {
 	var tokenCalls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

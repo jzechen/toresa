@@ -61,16 +61,21 @@ func ToolDefs() []agent.ToolDef {
 			Type: "function",
 			Function: agent.ToolDefFunc{
 				Name: ToolCreateCollect,
-				Description: "创建源素材采集任务：按关键词与许可范围从 Openverse 检索并入库。" +
+				Description: "创建源素材采集任务：按素材类型（image/audio 走 Openverse，video 走 NASA/Internet Archive/Wikimedia Commons，model 走 Poly Haven）、关键词与许可范围检索并入库。" +
+					"用户要采集音频（音乐/音效）、视频或 3D 模型时必须传入对应的 mediaType，不能省略（省略将按 image 采集）。" +
 					"这是写操作，需要用户在确认卡上确认后才会真正执行。",
 				Parameters: json.RawMessage(`{
 					"type": "object",
 					"required": ["keyword"],
 					"properties": {
 						"keyword": {"type": "string", "description": "检索关键词", "maxLength": 200},
+						"mediaType": {"type": "string", "enum": ["image", "audio", "video", "model"],
+							"description": "素材类型：image=图片（缺省）/ audio=音频（音乐/音效）/ video=视频 / model=3D 模型"},
+						"source": {"type": "string", "enum": ["openverse", "nasa", "archive", "commons", "polyhaven"],
+							"description": "专用来源（可选）：image/audio 仅 openverse；video 缺省 nasa，可选 nasa/archive/commons；model 仅 polyhaven"},
 						"pages": {"type": "integer", "description": "采集页数 1~12，缺省 1"},
 						"licenses": {"type": "array", "items": {"type": "string"},
-							"description": "许可代码列表（by/by-sa/by-nc/cc0/pdm 等），缺省为商用安全集合"}
+							"description": "许可代码列表（by/by-sa/by-nc/cc0/pdm 等），缺省为商用安全集合；仅 image/audio 生效"}
 					}
 				}`),
 			},
@@ -231,9 +236,8 @@ func (s *turnState) dispatch(ctx context.Context, call agent.ToolCall) agent.Too
 		}
 		s.collects++
 		return agent.ToolOutcome{Pause: &agent.PendingWrite{
-			Call: call,
-			Summary: fmt.Sprintf("创建采集任务：关键词「%s」，%d 页，许可范围 %s",
-				args.Keyword, args.Pages, strings.Join(args.Licenses, "、")),
+			Call:    call,
+			Summary: collectSummary(args),
 		}}
 
 	case ToolTriggerRefine:
@@ -384,6 +388,7 @@ func (s *turnState) executeConfirmed(ctx context.Context, tool, args string) str
 		}
 		rsp, err := s.h.material.CreateCollectTask(ctx, &dto.CreateCollectTaskReq{
 			Keyword: argsv.Keyword, Pages: argsv.Pages, Licenses: argsv.Licenses,
+			MediaType: argsv.MediaType, Source: argsv.Source,
 		})
 		if err != nil {
 			return writeFailure(err)
@@ -486,9 +491,11 @@ func (s *turnState) executeConfirmed(ctx context.Context, tool, args string) str
 // ---- 参数解析与校验 ----
 
 type collectArgs struct {
-	Keyword  string   `json:"keyword"`
-	Pages    int      `json:"pages"`
-	Licenses []string `json:"licenses"`
+	Keyword   string   `json:"keyword"`
+	MediaType string   `json:"mediaType"`
+	Source    string   `json:"source"`
+	Pages     int      `json:"pages"`
+	Licenses  []string `json:"licenses"`
 }
 
 func parseCollectArgs(raw string) (collectArgs, string) {
@@ -502,6 +509,32 @@ func parseCollectArgs(raw string) (collectArgs, string) {
 	if len([]rune(a.Keyword)) > 200 {
 		return a, "keyword 过长（上限 200 字符）"
 	}
+	if a.MediaType == "" {
+		a.MediaType = mdb.MediaTypeImage // 历史行为：缺省图像
+	}
+	switch a.MediaType {
+	case mdb.MediaTypeImage, mdb.MediaTypeAudio:
+		if a.Source != "" && a.Source != mdb.CollectTaskTypeOpenverse {
+			return a, fmt.Sprintf("mediaType=%s 仅支持 source=openverse（当前 %q）", a.MediaType, a.Source)
+		}
+		a.Source = "" // 由素材域缺省为 openverse，与 HTTP 接口一致
+	case mdb.MediaTypeVideo:
+		if a.Source == "" {
+			a.Source = mdb.CollectTaskTypeNASA
+		}
+		switch a.Source {
+		case mdb.CollectTaskTypeNASA, mdb.CollectTaskTypeArchive, mdb.CollectTaskTypeCommons:
+		default:
+			return a, fmt.Sprintf("video 仅支持 source=nasa/archive/commons（当前 %q）", a.Source)
+		}
+	case mdb.MediaTypeModel:
+		if a.Source != "" && a.Source != mdb.CollectTaskTypePolyHaven {
+			return a, fmt.Sprintf("model 仅支持 source=polyhaven（当前 %q）", a.Source)
+		}
+		a.Source = mdb.CollectTaskTypePolyHaven
+	default:
+		return a, fmt.Sprintf("mediaType 仅支持 image/audio/video/model（当前 %q）", a.MediaType)
+	}
 	if a.Pages == 0 {
 		a.Pages = 1
 	}
@@ -512,6 +545,28 @@ func parseCollectArgs(raw string) (collectArgs, string) {
 		a.Licenses = contants.DefaultOpenverseLicenses
 	}
 	return a, ""
+}
+
+// collectSummary 采集确认卡摘要：媒体类型/来源/关键词/页数必显，
+// 许可范围仅 image/audio（Openverse）展示，避免专用源任务误标许可范围。
+func collectSummary(args collectArgs) string {
+	label := args.MediaType
+	switch args.MediaType {
+	case mdb.MediaTypeImage:
+		label = "图片"
+	case mdb.MediaTypeAudio:
+		label = "音频"
+	case mdb.MediaTypeVideo:
+		label = "视频"
+	case mdb.MediaTypeModel:
+		label = "3D 模型"
+	}
+	if args.MediaType == mdb.MediaTypeImage || args.MediaType == mdb.MediaTypeAudio {
+		return fmt.Sprintf("创建采集任务：媒体类型：%s，关键词「%s」，%d 页，许可范围 %s",
+			label, args.Keyword, args.Pages, strings.Join(args.Licenses, "、"))
+	}
+	return fmt.Sprintf("创建采集任务：媒体类型：%s，来源：%s，关键词「%s」，%d 页",
+		label, args.Source, args.Keyword, args.Pages)
 }
 
 type refineArgs struct {

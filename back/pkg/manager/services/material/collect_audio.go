@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jzechen/toresa/pkg/manager/contants"
 	"github.com/jzechen/toresa/pkg/manager/mdb"
 	"github.com/jzechen/toresa/pkg/manager/openverse"
 	"go.mongodb.org/mongo-driver/bson"
@@ -163,6 +164,10 @@ func (h *Handler) downloadAudio(ctx context.Context, url string) ([]byte, string
 	if err != nil {
 		return nil, "", fmt.Errorf("build audio download request failed with %w", err)
 	}
+	// 必须带可识别 UA：Go 默认 Go-http-client/1.1 会被 Wikimedia
+	// upload.wikimedia.org 直接 403（实测 2026-12-17），同 downloadSourceFile/
+	// sourceImage 的 Flickr/Fastly 教训
+	req.Header.Set("User-Agent", contants.DefaultSourcesUserAgent)
 	resp, err := sourceAudioClient.Do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("download audio file failed with %w", err)
