@@ -28,6 +28,10 @@ Dev/CI environment & container deps (macOS Colima, **Windows+Podman**, testconta
 
 后端全部 HTTP 端点与请求/响应 DTO：`docs/openapi.json`（实时也经 manager `/openapi.json`；CI 校验新鲜度）。盘点前后端接入缺口、核对前端 `web/src/api/` 调用面时先看这里，勿从路由源码重扫。
 
+### Frontend
+
+前端约定（状态分层、i18n、本地门禁与冒烟）见 `web/README.md`；功能 spec 见 `docs/specs/`；状态分层决策 ADR-0014。纯 `web/` 改动合并前门禁用 `make check-web`（`make dev` 起 manager，`cd web && bun run dev` 起前端，`make smoke-web` 跑只读冒烟）。
+
 ### External integrations
 
 Openverse API verified facts (auth, rate limits, ToS): `docs/integrations/openverse.md`.
