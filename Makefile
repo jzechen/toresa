@@ -59,8 +59,10 @@ test:
 	  trap "rm -rf \"$${lock}\"" EXIT INT TERM; \
 	  go -C back test -p 1 -timeout 20m ./...'
 
+# CI web-build 同款（含 eslint）：本地漏跑 lint 而只在 CI 红（如渲染期写 ref，
+# react-hooks/refs）会拖一轮修复，故 lint 并入本地门禁
 test-web:
-	cd web && bun install --frozen-lockfile && bun run check:locales && bun run build
+	cd web && bun install --frozen-lockfile && bun run check:locales && bun run lint && bun run build
 
 # CI 同款检查：任何未格式化文件即失败（Go 模块根在 back/）
 fmt:
