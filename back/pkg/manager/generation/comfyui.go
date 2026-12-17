@@ -216,14 +216,18 @@ type comfyOutputFile struct {
 
 // comfyHistoryEntry GET /history/{prompt_id} 的单条记录：outputs 携带产物
 // 坐标（/view 下载参数），status.status_str 为 "error" 时执行失败。
+// status.messages 用 json.RawMessage 宽松解码：ComfyUI v0.48 真机实测为
+// 元组数组形态 [["execution_success", {...}]]（#66 真机核对项——离线推导
+// 假设的 []map 形状会导致整条 history 解码失败）；该字段仅用于错误日志
+// 转储，不参与成败判定（status_str/outputs 才是）。
 // 产物键不只 images：视频节点（VHS Video Combine，#74）把产物记在 gifs
 // （新版键名 videos）下，glb 等自定义输出节点亦可能用其他键（#75）——
 // 提取按 images → gifs → videos 顺序取第一个，键缺一不报错。
 type comfyHistoryEntry struct {
 	Status *struct {
-		StatusStr string                   `json:"status_str"`
-		Completed bool                     `json:"completed"`
-		Messages  []map[string]interface{} `json:"messages"`
+		StatusStr string            `json:"status_str"`
+		Completed bool              `json:"completed"`
+		Messages  []json.RawMessage `json:"messages"`
 	} `json:"status"`
 	Outputs map[string]struct {
 		Images []comfyOutputFile `json:"images"`

@@ -129,8 +129,10 @@ func TestExportFlowReadyAndZip(t *testing.T) {
 		require.Equal(t, assetIDs[i], it.ID)
 	}
 
-	// 下载 zip：4 个变体文件 + 上游 caption + manifest.json（图片源未归档且
-	// 源站不可达：源文件缺席仅 warning，不阻断，见 TestExportArchiveFailureWarning）
+	// 下载 zip：4 个变体文件 + 上游 caption + 该源日志 + 源图归档 + manifest.json
+	//（假源站现在服务图像字节（#66 caption 内嵌改造连带），导出时
+	// archiveSourceImage 抓源图成功入包：sources/{id}/original；源站不可达
+	// 时的 warning 语义另见 TestExportArchiveFailureWarning）
 	req := httptest.NewRequest(http.MethodGet, "/v1/collector/manager/material/exports/"+exportID+"/file", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -149,7 +151,8 @@ func TestExportFlowReadyAndZip(t *testing.T) {
 		require.NoError(t, rc.Close())
 		files[f.Name] = content
 	}
-	require.Len(t, files, len(assetIDs)+3, "应含全部变体文件 + 上游 caption + 该源日志 + manifest.json")
+	require.Len(t, files, len(assetIDs)+4, "应含全部变体文件 + 上游 caption + 该源日志 + 源图归档 + manifest.json")
+	require.Contains(t, files, "sources/"+sourceID+"/original.jpg", "源站可达时源图归档应入包（spec §3.1）")
 	require.Contains(t, files, "captions/"+sourceID+"/a1.txt", "变体上游应补全对应尝试 caption")
 	require.Contains(t, files, "logs/"+sourceID+".jsonl", "随包每源一份流程日志（#119）")
 	require.Contains(t, files, "manifest.json")
@@ -180,13 +183,17 @@ func TestExportFlowReadyAndZip(t *testing.T) {
 		Warnings []string `json:"warnings"`
 	}
 	require.NoError(t, json.Unmarshal(files["manifest.json"], &meta), "manifest.json 应在包内")
-	require.Len(t, meta.Items, len(assetIDs)+1, "4 个 variant 条目 + 上游 caption 条目")
-	require.Contains(t, meta.Warnings, "source "+sourceID+": external only (fetch failed)",
-		"源站不可达的归档失败应以 warning 呈现")
+	require.Len(t, meta.Items, len(assetIDs)+2, "4 个 variant 条目 + 上游 caption 条目 + 源图条目")
 	byAsset := map[string]int{}
 	variantCount := 0
 	for _, item := range meta.Items {
 		require.Contains(t, files, item.File, "清单中的文件应在包内")
+		if item.Kind == "source" {
+			// 源图归档条目（spec §3.1）：源站可达时抓源图入包
+			require.Equal(t, "sources/"+sourceID+"/original.jpg", item.File)
+			require.Equal(t, sourceID, item.ID)
+			continue
+		}
 		if item.Kind != "variant" {
 			// 上游 caption 条目：谱系标注（票 #118）
 			require.Equal(t, "caption", item.Kind)
