@@ -1,26 +1,20 @@
 /**
  * 统一 AppShell（票 #50，spec §6 变体 A「经典双栏」）：
  * 左侧分区侧栏（业务区：素材库/采集/已上架/溯源；管理区：终审/设置）+ 主内容区，
- * AI 助手为右抽屉、任意页面可唤起（壳层只负责唤起/关闭，抽屉内部见 AgentDrawer）。
+ * AI 助手为右抽屉、任意页面可唤起（开关由全局 agent store 持有，壳层按需挂载，内部见 AgentDrawer）。
  *
  * 门控分工：管理区路由的 JWT 登录门控在 App.tsx 路由层（ADR-0006），
  * 本组件只根据 loggedIn 决定侧栏「退出登录」的显隐。
  */
-import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import AgentDrawer from '@/pages/agent/AgentDrawer'
-import { AGENT_DRAWER_OPEN_EVENT } from '@/state/agentDrawer'
+import { useAgentStore } from '@/state/agent'
+import { selectLoggedIn, useAuthStore } from '@/state/auth'
 import { LangToggle } from '@/components/lang-toggle'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { Button } from '@/components/ui/button'
-import { clearSession } from '@/api/client'
 import { cn } from '@/lib/utils'
 import { useTranslation } from 'react-i18next'
-
-interface AppShellProps {
-  loggedIn: boolean
-  onLoggedOut: () => void
-}
 
 /** 侧栏分区条目：to 为路由路径，labelKey 为语言包键（展示名） */
 const BUSINESS_NAV = [
@@ -37,28 +31,20 @@ const ADMIN_NAV = [
   { to: '/admin/settings', labelKey: 'nav.settings' },
 ]
 
-export function AppShell({ loggedIn, onLoggedOut }: AppShellProps) {
-  // AI 助手抽屉开关：首次打开才挂载（懒加载），之后隐藏仅平移出屏、不卸载——
+export function AppShell() {
+  // 登录态与 AI 助手抽屉开关均由全局 store 持有：
+  // 抽屉首次打开才挂载（懒加载），之后隐藏仅平移出屏、不卸载——
   // 关闭再打开保留会话选择、消息流与发送中的请求
-  const [agentMounted, setAgentMounted] = useState(false)
-  const [agentOpen, setAgentOpen] = useState(false)
+  const loggedIn = useAuthStore(selectLoggedIn)
+  const agentMounted = useAgentStore((s) => s.drawerMounted)
+  const agentOpen = useAgentStore((s) => s.drawerOpen)
+  const openDrawer = useAgentStore((s) => s.openDrawer)
   const navigate = useNavigate()
-
-  // 页面级「发给 agent」经事件唤起抽屉（素材库/已上架页勾选后带入 selection）
-  useEffect(() => {
-    const open = () => {
-      setAgentMounted(true)
-      setAgentOpen(true)
-    }
-    window.addEventListener(AGENT_DRAWER_OPEN_EVENT, open)
-    return () => window.removeEventListener(AGENT_DRAWER_OPEN_EVENT, open)
-  }, [])
 
   const { t } = useTranslation()
 
   function handleLogout() {
-    clearSession()
-    onLoggedOut()
+    useAuthStore.getState().logout()
     navigate('/login', { replace: true })
   }
 
@@ -112,16 +98,11 @@ export function AppShell({ loggedIn, onLoggedOut }: AppShellProps) {
       </main>
 
       {/* AI 助手右抽屉：全局可唤起（spec §3 story 10）；开关按钮 + 抽屉内 ✕ 均可切换 */}
-      {agentMounted && (
-        <AgentDrawer open={agentOpen} onClose={() => setAgentOpen(false)} />
-      )}
+      {agentMounted && <AgentDrawer />}
       {!agentOpen && (
         <Button
           className="fixed right-5 bottom-5 z-30 shadow-lg"
-          onClick={() => {
-            setAgentMounted(true)
-            setAgentOpen(true)
-          }}
+          onClick={openDrawer}
           aria-label={t('nav.openAgent')}
         >
           {t('nav.agent')}

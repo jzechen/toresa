@@ -2,7 +2,7 @@
 import { type FormEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { adminLogin } from "../api/auth";
-import { saveSession } from "../api/client";
+import { useAuthStore } from "../state/auth";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -15,11 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ThemeToggle } from "@/components/theme-toggle";
 
-interface LoginPageProps {
-  onLoggedIn: () => void;
-}
-
-export function LoginPage({ onLoggedIn }: LoginPageProps) {
+export function LoginPage() {
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -32,8 +28,7 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
     setSubmitting(true);
     try {
       const rsp = await adminLogin(username, password);
-      saveSession(rsp.token, rsp.expiresAt);
-      onLoggedIn();
+      useAuthStore.getState().login(rsp.token, rsp.expiresAt);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("login.failed"));
     } finally {

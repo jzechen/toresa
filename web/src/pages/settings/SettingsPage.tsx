@@ -6,17 +6,19 @@
  * 密钥框：占位符显示当前掩码（*** + 末 4 位），留空提交 = 保留旧值，
  * 填写新值 = 覆盖。页面不回显、不持有明文密钥。
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   AgentSettings,
   GenerationSettings,
   ProviderProfileSetting,
-  getAgentSettings,
-  getGenerationSettings,
-  putAgentSettings,
-  putGenerationSettings,
 } from '../../api/settings'
+import {
+  useAgentSettingsQuery,
+  useGenerationSettingsQuery,
+  useSaveAgentSettingsMutation,
+  useSaveGenerationSettingsMutation,
+} from '@/queries/settings'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -32,28 +34,26 @@ const PROFILE_TYPE_KEYS: Record<string, string> = {
 
 export default function SettingsPage() {
   const { t } = useTranslation()
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState('')
-  const [gen, setGen] = useState<GenerationSettings | null>(null)
-  const [agent, setAgent] = useState<AgentSettings | null>(null)
+  const genQuery = useGenerationSettingsQuery()
+  const agentQuery = useAgentSettingsQuery()
+  const gen = genQuery.data ?? null
+  const agent = agentQuery.data ?? null
+  const loading =
+    genQuery.isPending ||
+    agentQuery.isPending ||
+    (genQuery.isFetching && !genQuery.data) ||
+    (agentQuery.isFetching && !agentQuery.data)
+  const errorObj = genQuery.error ?? agentQuery.error
+  const loadError = errorObj
+    ? errorObj instanceof Error
+      ? errorObj.message
+      : t('settings.errLoad')
+    : ''
 
-  const reload = useCallback(async () => {
-    setLoading(true)
-    setLoadError('')
-    try {
-      const [g, a] = await Promise.all([getGenerationSettings(), getAgentSettings()])
-      setGen(g)
-      setAgent(a)
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : t('settings.errLoad'))
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void reload()
-  }, [reload])
+  const reload = () => {
+    void genQuery.refetch()
+    void agentQuery.refetch()
+  }
 
   if (loading) {
     return (
@@ -68,7 +68,7 @@ export default function SettingsPage() {
       <section>
         <h2 className="text-xl font-semibold">{t('settings.title')}</h2>
         <p className="mt-3 text-sm text-destructive" role="alert">{loadError || t('settings.errLoad')}</p>
-        <Button variant="outline" size="sm" className="mt-2" onClick={() => void reload()}>
+        <Button variant="outline" size="sm" className="mt-2" onClick={reload}>
           {t('common.retry')}
         </Button>
       </section>
@@ -93,6 +93,7 @@ function GenerationSection({ initial }: { initial: GenerationSettings }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
+  const saveMutation = useSaveGenerationSettingsMutation()
 
   const updateProfile = (index: number, patch: Partial<ProviderProfileSetting>) => {
     setSaved(false)
@@ -105,10 +106,9 @@ function GenerationSection({ initial }: { initial: GenerationSettings }) {
     setError('')
     setSaved(false)
     try {
-      await putGenerationSettings({ profiles, screening })
+      // 保存后重新拉取以刷新掩码占位（新配置的密钥已生效，本地不持有明文）
+      const fresh = await saveMutation.mutateAsync({ profiles, screening })
       setSaved(true)
-      // 重新拉取以刷新掩码占位（新配置的密钥已生效，本地不持有明文）
-      const fresh = await getGenerationSettings()
       setProfiles(fresh.profiles)
       setScreening(fresh.screening)
     } catch (err) {
@@ -236,6 +236,7 @@ function AgentSection({ initial }: { initial: AgentSettings }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
+  const saveMutation = useSaveAgentSettingsMutation()
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -243,14 +244,13 @@ function AgentSection({ initial }: { initial: AgentSettings }) {
     setError('')
     setSaved(false)
     try {
-      await putAgentSettings({
+      const fresh = await saveMutation.mutateAsync({
         primary,
         fallback,
         maxToolRounds,
         maxRefineSources,
       })
       setSaved(true)
-      const fresh = await getAgentSettings()
       setPrimary(fresh.primary)
       setFallback(fresh.fallback)
       setMaxToolRounds(fresh.maxToolRounds)

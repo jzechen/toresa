@@ -3,26 +3,28 @@
  * （Caption/生成 Profile 与变体数）→ 改造进度轮询（成功/失败计数）
  * → 失败素材同参一键重发（重发语义 = 同参 POST /refinements，spec §7.2）。
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   ListSourcesReq,
-  ListSourcesRsp,
   RefinementRsp,
   SourceMaterialListRsp,
   isRefineFailed,
   isRefineTerminal,
-  listRefinements,
-  listSources,
   sourceThumbnailURL,
-  triggerRefinement,
-  uploadAudioSource,
 } from '../../api/library'
-import { ApiError, resolveAPIURL } from '../../api/client'
-import { createExport, pollExportUntilDone } from '../../api/exports'
-import { AgentSelectionItem, setAgentSelection } from '../../state/agentSelection'
-import { openAgentDrawer } from '../../state/agentDrawer'
+import { ApiError } from '../../api/client'
+import { useSourcesQuery, useRefineTasksQuery, useTriggerRefinementMutation, useUploadAudioSourceMutation, libraryKeys } from '@/queries/library'
+import { useExportJob } from '@/hooks/useExportJob'
+import { AgentSelectionItem, setAgentSelection, openAgentDrawer } from '../../state/agent'
+import {
+  RefineMode,
+  RefineMediaType,
+  RefineParams,
+  useRefineParamsStore,
+} from '../../state/preferences'
 import { ProgressBar } from '@/components/progress-bar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -31,57 +33,6 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
 const PAGE_SIZE = 20
-/** 改造任务面板轮询间隔：有进行中任务时按此刷新列表，全部终态即停 */
-const REFINE_LIST_POLL_MS = 3000
-
-/** 上次成功使用的改造参数（localStorage 持久化，重发/再次选材时带出） */
-const REFINE_PARAMS_KEY = 'toresa.refineParams'
-
-type RefineMediaType = 'image' | 'audio' | 'video' | 'model'
-type RefineMode = 'regeneration' | 'transform'
-
-const REFINED_MEDIA_TYPES: RefineMediaType[] = ['image', 'audio', 'video', 'model']
-const REFINED_MODES: RefineMode[] = ['regeneration', 'transform']
-
-interface RefineParams {
-  mediaType: RefineMediaType
-  mode: RefineMode
-  captionProfile: string
-  generateProfile: string
-  variantCount: number
-}
-
-function loadRefineParams(): RefineParams {
-  const fallback: RefineParams = {
-    mediaType: 'image',
-    mode: 'regeneration',
-    captionProfile: '',
-    generateProfile: '',
-    variantCount: 4,
-  }
-  try {
-    const raw = localStorage.getItem(REFINE_PARAMS_KEY)
-    if (raw) {
-      const p = JSON.parse(raw) as Partial<RefineParams>
-      if (p.captionProfile !== undefined || p.generateProfile !== undefined) {
-        return {
-          ...fallback,
-          ...p,
-          // 旧记录无 mediaType/mode 字段，或值越界时回退缺省（#74/#75 解锁后的兼容）
-          mediaType: REFINED_MEDIA_TYPES.includes(p.mediaType as RefineMediaType)
-            ? (p.mediaType as RefineMediaType)
-            : fallback.mediaType,
-          mode: REFINED_MODES.includes(p.mode as RefineMode)
-            ? (p.mode as RefineMode)
-            : fallback.mode,
-        }
-      }
-    }
-  } catch {
-    // 损坏的本地记录按缺省处理
-  }
-  return fallback
-}
 
 const STATUS_KEYS: Record<string, string> = {
   collected: 'status.source.collected',
@@ -99,22 +50,65 @@ const CHECK_CLS = 'size-4 cursor-pointer accent-[var(--primary)]'
 export default function LibraryPage() {
   const navigate = useNavigate()
   const { t } = useTranslation()
-  // 筛选条件（输入态）与生效态（点「查询」后应用）分离，避免边输边刷
+  const queryClient = useQueryClient()
+  // 筛选条件（输入态）与生效态（点「查询」/翻页时应用）分离，避免边输边刷
   const [filters, setFilters] = useState<ListSourcesReq>({})
-  const [list, setList] = useState<ListSourcesRsp>({ total: 0, sources: [] })
+  const [appliedReq, setAppliedReq] = useState<ListSourcesReq>({})
   const [offset, setOffset] = useState(0)
-  const [loading, setLoading] = useState(false)
-  const [loadError, setLoadError] = useState('')
+
+  const sourceQuery = useSourcesQuery({ ...appliedReq, offset, limit: PAGE_SIZE })
+  const list = sourceQuery.data ?? { total: 0, sources: [] }
+  const loading = sourceQuery.isFetching
+  const loadError = sourceQuery.error
+    ? sourceQuery.error instanceof Error
+      ? sourceQuery.error.message
+      : t('library.errLoad')
+    : ''
 
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [refineParams, setRefineParams] = useState<RefineParams>(loadRefineParams)
+  const refineParams = useRefineParamsStore((s) => s.params)
+  const setRefineParams = useRefineParamsStore((s) => s.setParams)
+  const saveRefineParams = useRefineParamsStore((s) => s.saveParams)
   const [triggerError, setTriggerError] = useState('')
-  const [exporting, setExporting] = useState(false)
-  const [exportStatus, setExportStatus] = useState('')
+
+  // 翻页/筛选成功后清掉已不在当前页的选择，避免幽灵勾选
+  const sourceUpdatedAt = sourceQuery.dataUpdatedAt
+  useEffect(() => {
+    if (sourceUpdatedAt > 0) setSelected(new Set())
+  }, [sourceUpdatedAt])
 
   // 改造任务面板：近期任务列表（含历史与 agent 触发的任务），有进行中任务时轮询
-  const [refTasks, setRefTasks] = useState<RefinementRsp[] | null>(null)
-  const [refListError, setRefListError] = useState('')
+  const refTasksQuery = useRefineTasksQuery()
+  const refTasks = refTasksQuery.data?.refinements ?? null
+  // 单次轮询失败（网络抖动/限流）不清空已有列表，下一轮继续
+  const refListError = refTasksQuery.error
+    ? refTasksQuery.error instanceof Error
+      ? refTasksQuery.error.message
+      : t('library.errPoll')
+    : ''
+
+  /** 各任务上次状态：用于侦测「进入终态」→ 刷新源素材列表（refining → pending_review） */
+  const prevStatusesRef = useRef<Map<string, string>>(new Map())
+  useEffect(() => {
+    if (!refTasks) return
+    let becameTerminal = false
+    for (const task of refTasks) {
+      const prev = prevStatusesRef.current.get(task.taskID)
+      if (prev && !isRefineTerminal(prev) && isRefineTerminal(task.status)) becameTerminal = true
+      prevStatusesRef.current.set(task.taskID, task.status)
+    }
+    if (becameTerminal) {
+      void queryClient.invalidateQueries({ queryKey: libraryKeys.sourcesRoot() })
+    }
+  }, [refTasks, queryClient])
+
+  const triggerMutation = useTriggerRefinementMutation()
+  const uploadMutation = useUploadAudioSourceMutation()
+  const {
+    exporting,
+    message: exportStatus,
+    runExport,
+  } = useExportJob()
 
   // 自有音频上传（#79，POST /sources/upload，管理端 JWT 门禁）
   const [uploadOpen, setUploadOpen] = useState(false)
@@ -125,68 +119,18 @@ export default function LibraryPage() {
   const [uploadWarning, setUploadWarning] = useState('')
   const [uploadNeedLogin, setUploadNeedLogin] = useState(false)
 
-  const fetchList = useCallback(
-    async (req: ListSourcesReq, off: number) => {
-      setLoading(true)
-      setLoadError('')
-      try {
-        const rsp = await listSources({ ...req, offset: off, limit: PAGE_SIZE })
-        setList(rsp)
-        // 翻页/筛选后清掉已不在当前页的选择，避免幽灵勾选
-        setSelected(new Set())
-      } catch (err) {
-        setLoadError(err instanceof Error ? err.message : t('library.errLoad'))
-      } finally {
-        setLoading(false)
-      }
-    },
-    [t],
-  )
-
-  useEffect(() => {
-    void fetchList({}, 0)
-  }, [fetchList])
-
-  /** 各任务上次状态：用于侦测「进入终态」→ 刷新源素材列表（refining → pending_review） */
-  const prevStatusesRef = useRef<Map<string, string>>(new Map())
-
-  const loadRefTasks = useCallback(async () => {
-    try {
-      const rsp = await listRefinements()
-      setRefTasks(rsp.refinements)
-      setRefListError('')
-      let becameTerminal = false
-      for (const task of rsp.refinements) {
-        const prev = prevStatusesRef.current.get(task.taskID)
-        if (prev && !isRefineTerminal(prev) && isRefineTerminal(task.status)) becameTerminal = true
-        prevStatusesRef.current.set(task.taskID, task.status)
-      }
-      if (becameTerminal) void fetchList(filters, offset)
-    } catch (err) {
-      // 单次轮询失败（网络抖动/限流）不清空已有列表，下一轮继续
-      setRefListError(err instanceof Error ? err.message : t('library.errPoll'))
-    }
-  }, [t, fetchList, filters, offset])
-
-  useEffect(() => {
-    void loadRefTasks()
-  }, [loadRefTasks])
-
-  useEffect(() => {
-    if (!refTasks?.some((task) => !isRefineTerminal(task.status))) return
-    const id = window.setInterval(() => void loadRefTasks(), REFINE_LIST_POLL_MS)
-    return () => window.clearInterval(id)
-  }, [refTasks, loadRefTasks])
-
   const applyFilters = () => {
+    // 条件与页码未变时重复点「查询」也刷新（与旧 fetchList 显式重拉一致）
+    const unchanged = offset === 0 && JSON.stringify(appliedReq) === JSON.stringify(filters)
     setOffset(0)
-    void fetchList(filters, 0)
+    setAppliedReq(filters)
+    if (unchanged) void sourceQuery.refetch()
   }
 
   const gotoPage = (page: number) => {
     const off = (page - 1) * PAGE_SIZE
     setOffset(off)
-    void fetchList(filters, off)
+    setAppliedReq(filters)
   }
 
   const toggleSelect = (sourceID: string) => {
@@ -204,19 +148,10 @@ export default function LibraryPage() {
     setSelected(allPicked ? new Set() : new Set(eligible.map((s) => s.sourceID)))
   }
 
-  const saveParams = (p: RefineParams) => {
-    setRefineParams(p)
-    try {
-      localStorage.setItem(REFINE_PARAMS_KEY, JSON.stringify(p))
-    } catch {
-      // 持久化失败不影响本页使用
-    }
-  }
-
   const trigger = async (sourceIDs: string[], params: RefineParams) => {
     setTriggerError('')
     try {
-      await triggerRefinement({
+      await triggerMutation.mutateAsync({
         sourceIDs,
         mediaType: params.mediaType,
         mode: params.mode,
@@ -224,8 +159,8 @@ export default function LibraryPage() {
         generateProfile: params.generateProfile,
         variantCount: params.variantCount,
       })
-      saveParams(params)
-      void loadRefTasks()
+      // 触发成功后持久化并回填表单（重发任务参数不同时同步到表单）
+      saveRefineParams(params)
       return true
     } catch (err) {
       setTriggerError(err instanceof ApiError ? err.message : t('library.errTrigger'))
@@ -264,39 +199,15 @@ export default function LibraryPage() {
    * 与下载复用 #36 流程；状态与警告就地展示 */
   const exportLineage = async () => {
     if (selected.size === 0 || exporting) return
-    setExporting(true)
-    setExportStatus(t('published.exportCreating'))
-    try {
-      const { exportID } = await createExport({
+    await runExport(
+      {
         items: [...selected].map((id) => ({ kind: 'source' as const, id })),
         includeUpstream: true,
         includeDownstream: true,
         includeLogs: true,
-      })
-      setExportStatus(t('published.exportPacking'))
-      const done = await pollExportUntilDone(exportID)
-      if (done.status === 'failed') {
-        setExportStatus(t('published.exportFailed'))
-        return
-      }
-      setExportStatus(
-        done.warnings && done.warnings.length > 0
-          ? t('published.exportReadyWithWarnings', { warnings: done.warnings.join('；') })
-          : t('published.exportReady'),
-      )
-      const a = document.createElement('a')
-      // downloadURL 为后端下发的相对路径，dev 下须解析到 manager 源（否则落到
-      // vite dev 源拿到 index.html，下载的 zip 无法解压）；生产同源为空串不变
-      a.href = resolveAPIURL(done.downloadURL)
-      a.download = `toresa-export-${exportID}.zip`
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-    } catch (e) {
-      setExportStatus(e instanceof ApiError && e.message ? e.message : t('published.exportError'))
-    } finally {
-      setExporting(false)
-    }
+      },
+      { includeWarnings: true, failedIsError: false },
+    )
   }
 
   /** 列表项失败同参重发：复用该任务的 sourceIDs 与参数——已成功的源素材
@@ -319,12 +230,11 @@ export default function LibraryPage() {
     setUploadWarning('')
     setUploadNeedLogin(false)
     try {
-      const rsp = await uploadAudioSource(uploadFile, uploadTitle)
+      const rsp = await uploadMutation.mutateAsync({ file: uploadFile, title: uploadTitle })
       setUploadMsg(t('library.uploadDone', { id: rsp.sourceID }))
       if (rsp.warning) setUploadWarning(rsp.warning)
       setUploadFile(null)
       setUploadTitle('')
-      void fetchList(filters, offset)
     } catch (err) {
       if (err instanceof ApiError && err.code === 401) {
         setUploadNeedLogin(true)

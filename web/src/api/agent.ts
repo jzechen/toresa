@@ -14,7 +14,7 @@
  *   error           → { code, msg }
  */
 import { MANAGER_BASE, ApiError, getJSON, postJSON } from './client'
-import type { AgentSelection } from '../state/agentSelection'
+import type { AgentSelection } from '@/state/agent'
 import i18n from '@/lib/i18n'
 
 const AGENT_BASE = `${MANAGER_BASE}/agent`

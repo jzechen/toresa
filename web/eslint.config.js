@@ -15,8 +15,8 @@ export default tseslint.config(
     plugins: { 'react-hooks': reactHooks },
     rules: {
       ...reactHooks.configs.recommended.rules,
-      // 无数据层（无 React Query 等），「挂载即拉取」的 effect 里 setState 是
-      // 本仓库页面的既有数据流惯用式；该规则要求事件驱动重构，超出取舍范围
+      // 服务端状态已收口到 TanStack Query；页面仍保留少量同步本地视图态的
+      // effect（如查询结果驱动本地气泡/勾选），该规则要求的事件驱动重构超出取舍范围
       'react-hooks/set-state-in-effect': 'off',
     },
     languageOptions: {

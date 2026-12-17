@@ -3,16 +3,15 @@
  * 大图 + Caption + 源素材参数对照卡，publish/reject 一键裁决后队列前进。
  * 数据源 GET /material/review-queue（JWT），裁决走现有 decision 端点。
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import '@google/model-viewer'
 import {
   ReviewDecision,
   ReviewItem,
   assetFileURL,
-  decideAsset,
-  listReviewQueue,
 } from '../../api/review'
+import { useDecideAssetMutation, useReviewQueueQuery } from '@/queries/review'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -22,40 +21,33 @@ const QUEUE_LIMIT = 100
 
 export default function ReviewQueuePage() {
   const { t } = useTranslation()
-  const [items, setItems] = useState<ReviewItem[]>([])
-  const [total, setTotal] = useState(0)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState('')
+  const queueQuery = useReviewQueueQuery(QUEUE_LIMIT)
+  const decideMutation = useDecideAssetMutation(QUEUE_LIMIT)
+  const items = queueQuery.data?.items ?? []
+  const total = queueQuery.data?.total ?? 0
+  const loading = queueQuery.isFetching
+  const loadError = queueQuery.error
+    ? queueQuery.error instanceof Error
+      ? queueQuery.error.message
+      : t('review.errLoad')
+    : ''
   /** 正在裁决中的素材（按钮禁用，防重复提交） */
   const [deciding, setDeciding] = useState<string | null>(null)
   const [decideError, setDecideError] = useState('')
 
-  const reload = useCallback(async () => {
-    setLoading(true)
-    try {
-      const queue = await listReviewQueue(QUEUE_LIMIT)
-      setItems(queue.items)
-      setTotal(queue.total)
-      setLoadError('')
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : t('review.errLoad'))
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void reload()
-  }, [reload])
+  const reload = () => queueQuery.refetch()
 
   const judge = async (item: ReviewItem, decision: ReviewDecision, note: string) => {
     setDeciding(item.assetID)
     setDecideError('')
     try {
-      // 裁决理由可空（票 #120，spec material-lineage §6）：空串按无理由提交
-      await decideAsset(item.assetID, decision, note.trim() || undefined)
-      // 队列实时前进：以服务端为准重新拉取
-      await reload()
+      // 裁决理由可空（票 #120，spec material-lineage §6）：空串按无理由提交；
+      // 成功后由 mutation 失效队列查询并以服务端结果重新拉取
+      await decideMutation.mutateAsync({
+        assetID: item.assetID,
+        decision,
+        note: note.trim() || undefined,
+      })
     } catch (err) {
       setDecideError(
         t('review.decideError', {

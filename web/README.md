@@ -16,6 +16,12 @@ bun run build          # tsc --noEmit && vite build，产物在 dist/
 bun run check:locales  # 校验中英语言包键位一致（ADR-0009）
 ```
 
+## 状态管理
+
+- **服务端状态**：TanStack Query（`src/queries/`，`queryClient` 默认 `retry: false`、`refetchOnWindowFocus: false`、`staleTime: 0`，挂载即后台刷新；轮询查询由 `refetchInterval` 按任务是否终态自动启停）。
+- **全局客户端状态**：Zustand（`src/state/`）——`auth`（管理端会话，localStorage 原 key）、`agent`（抽屉开关 + 勾选素材，跨标签页 `storage` 同步）、`preferences`（主题与上次改造参数，保持原有裸格式 localStorage 写入）。
+- **本地状态**：筛选草稿、分页、页签、表单缓冲、流式气泡等留在组件内；语言仍由 `lib/i18n.ts` 管理。
+
 ## i18n（ADR-0009）
 
 - 用户可见文案一律出自 `src/locales/{zh,en}.json`（单 namespace），代码内不写用户文案。

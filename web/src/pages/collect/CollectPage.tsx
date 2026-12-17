@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   CollectMediaType,
   CollectTaskRsp,
   CreateCollectTaskReq,
-  createCollectTask,
   isTerminal,
-  listCollectTasks,
 } from '../../api/collect'
+import { useCollectTasksQuery, useCreateCollectTaskMutation } from '@/queries/collect'
 import { ProgressBar } from '@/components/progress-bar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -33,9 +32,6 @@ const STATUS_KEYS: Record<string, string> = {
   succeeded: 'status.collect.succeeded',
   failed: 'status.collect.failed',
 }
-
-/** 任务面板轮询间隔：有进行中任务时按此刷新列表，全部终态即停 */
-const TASK_LIST_POLL_MS = 3000
 
 /** video 专用来源（#73，全库 PD 零许可歧义）；model 仅 polyhaven（全库 CC0） */
 const VIDEO_SOURCE_OPTIONS = [
@@ -65,29 +61,16 @@ export default function CollectPage() {
   const [formError, setFormError] = useState('')
 
   // 任务面板：近期任务列表（含历史与 agent 创建的任务），有进行中任务时轮询
-  const [tasks, setTasks] = useState<CollectTaskRsp[] | null>(null)
-  const [listError, setListError] = useState('')
-
-  const loadTasks = useCallback(async () => {
-    try {
-      const rsp = await listCollectTasks()
-      setTasks(rsp.tasks)
-      setListError('')
-    } catch (err) {
-      // 单次轮询失败（网络抖动/限流）不清空已有列表，下一轮继续
-      setListError(err instanceof Error ? err.message : t('collect.errPoll'))
-    }
-  }, [t])
-
-  useEffect(() => {
-    void loadTasks()
-  }, [loadTasks])
-
-  useEffect(() => {
-    if (!tasks?.some((task) => !isTerminal(task.status))) return
-    const id = window.setInterval(() => void loadTasks(), TASK_LIST_POLL_MS)
-    return () => window.clearInterval(id)
-  }, [tasks, loadTasks])
+  // 任务面板：近期任务列表（进行中时 3s 轮询，全部终态即停）
+  const tasksQuery = useCollectTasksQuery()
+  const createMutation = useCreateCollectTaskMutation()
+  const tasks = tasksQuery.data?.tasks ?? null
+  // 单次轮询失败（网络抖动/限流）不清空已有列表，下一轮继续
+  const listError = tasksQuery.error
+    ? tasksQuery.error instanceof Error
+      ? tasksQuery.error.message
+      : t('collect.errPoll')
+    : ''
 
   const toggleLicense = (code: string) => {
     setForm((prev) => ({
@@ -115,7 +98,7 @@ export default function CollectPage() {
     setFormError('')
     setCreating(true)
     try {
-      await createCollectTask({
+      await createMutation.mutateAsync({
         keyword,
         pages: form.pages,
         licenses: form.licenses,
@@ -123,7 +106,6 @@ export default function CollectPage() {
         // video 可选专用来源（缺省 nasa）；model 仅 polyhaven
         source: mediaType === 'video' ? form.source || 'nasa' : mediaType === 'model' ? 'polyhaven' : undefined,
       })
-      void loadTasks()
     } catch (err) {
       setFormError(err instanceof Error ? err.message : t('collect.errCreate'))
     } finally {
