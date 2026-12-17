@@ -10,5 +10,6 @@ if not exist "%COMFYUI_DIR%" (
 )
 cd /d "%COMFYUI_DIR%"
 
-REM 便携包内置 Python；端口固定 8188（与 docs/deployment.md 端口总表一致）。
-python_embeded\python.exe main.py --port 8188
+REM 便携包内置 Python；入口是 ComfyUI\main.py（v0.48 便携包布局，run_nvidia_gpu.bat 同款参数
+REM 含 -s 与 --windows-standalone-build）；端口固定 8188（与 docs/deployment.md 端口总表一致）。
+python_embeded\python.exe -s ComfyUI\main.py --windows-standalone-build --port 8188

@@ -10,6 +10,15 @@ if not exist "%ACESTEP_DIR%" (
 )
 cd /d "%ACESTEP_DIR%"
 
-REM 官方推荐：cpu_offload + overlapped_decode；端口固定 7865（Gradio 默认）。
-REM 具体入口文件名以所装版本的官方 README 启动命令为准，如有出入请对照调整。
-python app.py --port 7865 --cpu_offload true --overlapped_decode true
+REM 端口固定 7865（Gradio 默认）。v1-3.5B 代码（2025-05，#60 选型钉版）的 app.py
+REM 不接受 --cpu_offload/--overlapped_decode（#62 文档所引为官方 Space 配置，源码无此参数）；
+REM PYTHONUTF8=1 防 Windows GBK 控制台在服务日志打印 Unicode 字符时崩溃（真机踩坑 #66）；
+REM HF_HUB_DISABLE_XET=1 禁 Xet 下载协议（本网络 CAS 端点不通，走经典 HTTP；
+REM 权重已预取入 HF 缓存，启动时的元数据校验同样需要此开关，真机踩坑 #66）。
+set "PYTHONUTF8=1"
+set "HF_HUB_DISABLE_XET=1"
+if exist "%ACESTEP_DIR%\.venv\Scripts\python.exe" (
+  .venv\Scripts\python.exe app.py --port 7865
+) else (
+  python app.py --port 7865
+)

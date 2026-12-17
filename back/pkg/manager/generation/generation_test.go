@@ -219,6 +219,56 @@ func TestCaptionVideo(t *testing.T) {
 	require.Equal(t, "data:video/mp4;base64,"+base64.StdEncoding.EncodeToString(video), videoURL["url"])
 }
 
+// TestCaptionImageData 图像型 caption 字节内嵌（#66）：图像字节以 image_url
+// 内容块（data URI 内嵌 base64）随 chat/completions 下发，不依赖外部 URL
+// 可达性（Openverse/Flickr 类 CDN chunked 无 Content-Length，云端模型 URL
+// 回源被拒收，#66 真机实测）。
+func TestCaptionImageData(t *testing.T) {
+	fake := newFakeOpenAI(t)
+	client := generation.NewClient(fake.profile())
+
+	image := []byte("fake-jpeg-bytes")
+	text, err := client.Caption(context.Background(), &generation.CaptionRequest{
+		ImageData:   image,
+		ImageFormat: "jpeg",
+		Prompt:      "请描述这张图片的主体、构图、风格与色调",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "A watercolor painting of a dog in a sunny meadow.", text)
+
+	bodies := fake.captionBodies()
+	require.Len(t, bodies, 1)
+	messages := bodies[0]["messages"].([]interface{})
+	msg := messages[0].(map[string]interface{})
+	content := msg["content"].([]interface{})
+	require.Len(t, content, 2)
+
+	textPart := content[0].(map[string]interface{})
+	require.Equal(t, "text", textPart["type"])
+	require.Equal(t, "请描述这张图片的主体、构图、风格与色调", textPart["text"])
+
+	imagePart := content[1].(map[string]interface{})
+	require.Equal(t, "image_url", imagePart["type"])
+	imageURL := imagePart["image_url"].(map[string]interface{})
+	require.Equal(t, "data:image/jpeg;base64,"+base64.StdEncoding.EncodeToString(image), imageURL["url"])
+}
+
+// TestCaptionImagePayloadTooLarge 图像字节内嵌超 provider 载荷上限时客户端
+// 即报错，不发请求（#66）。
+func TestCaptionImagePayloadTooLarge(t *testing.T) {
+	fake := newFakeOpenAI(t)
+	client := generation.NewClient(fake.profile())
+
+	huge := make([]byte, generation.MaxCaptionImageRaw+1)
+	_, err := client.Caption(context.Background(), &generation.CaptionRequest{
+		ImageData:   huge,
+		ImageFormat: "jpeg",
+		Prompt:      "p",
+	})
+	require.ErrorContains(t, err, "image payload exceeds provider limit")
+	require.Empty(t, fake.captionBodies(), "被拒绝的请求不应到达 provider")
+}
+
 // TestCaptionInputValidation 请求形状校验（#80）：图像与音频混给、两者都缺
 // 都是调用方错误，直接报错不发请求。
 func TestCaptionInputValidation(t *testing.T) {
@@ -230,10 +280,17 @@ func TestCaptionInputValidation(t *testing.T) {
 		AudioData: []byte("audio"),
 		Prompt:    "p",
 	})
-	require.ErrorContains(t, err, "either ImageURL, AudioData or VideoData")
+	require.ErrorContains(t, err, "either ImageData/ImageURL, AudioData or VideoData")
 
 	_, err = client.Caption(context.Background(), &generation.CaptionRequest{Prompt: "p"})
 	require.ErrorContains(t, err, "requires ImageURL, AudioData or VideoData")
+
+	_, err = client.Caption(context.Background(), &generation.CaptionRequest{
+		ImageData: []byte("img"),
+		AudioData: []byte("audio"),
+		Prompt:    "p",
+	})
+	require.ErrorContains(t, err, "either ImageData/ImageURL, AudioData or VideoData")
 
 	require.Empty(t, fake.captionBodies(), "被拒绝的请求不应到达 provider")
 }

@@ -88,6 +88,60 @@
       "options": {"cwd": "${workspaceFolder}/back"},
       "group": {"kind": "build", "isDefault": true},
       "problemMatcher": ["$go"]
+    },
+    {
+      "label": "deploy: 容器栈一键拉起（mongo+MinIO+manager，含构建与 healthz 探活）",
+      "type": "shell",
+      "command": "podman machine start; podman compose -f deploy/docker-compose.yml -f deploy/docker-compose.override.yml up -d --build; sleep 5; curl -s http://127.0.0.1:9302/healthz",
+      "osx": {
+        "command": "podman machine start; podman compose -f deploy/docker-compose.yml up -d --build; sleep 5; curl -s http://127.0.0.1:9302/healthz"
+      },
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "deploy: 容器栈停止",
+      "type": "shell",
+      "command": "podman compose -f deploy/docker-compose.yml -f deploy/docker-compose.override.yml down",
+      "osx": {
+        "command": "podman compose -f deploy/docker-compose.yml down"
+      },
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "deploy: 冒烟探活（manager/ComfyUI/ACE-Step/GPT-SoVITS）",
+      "type": "shell",
+      "command": "for p in 9302/healthz 8188/system_stats 7865 9880; do echo -n \"127.0.0.1:${p%%/*} -> \"; curl -s -o /dev/null -w \"%{http_code}\" --max-time 4 http://127.0.0.1:$p; echo; done",
+      "windows": {
+        "command": "powershell -NoProfile -Command \"foreach ($p in @(@{n='manager';u='http://127.0.0.1:9302/healthz'},@{n='comfyui';u='http://127.0.0.1:8188/system_stats'},@{n='ace-step';u='http://127.0.0.1:7865/'},@{n='gpt-sovits';u='http://127.0.0.1:9880/'})) { $r = try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 4 -Uri $p.u).StatusCode } catch { 'DOWN' }; Write-Host ($p.n + ' -> ' + $r) }\""
+      },
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "deploy: ComfyUI 拉起（生图，原生 GPU；与 ACE-Step 换班）",
+      "type": "shell",
+      "command": "cmd /c deploy\\windows\\start-comfyui.bat",
+      "options": {"cwd": "${workspaceFolder}"},
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "deploy: ACE-Step 拉起（音乐/音效，原生 GPU；与 ComfyUI 换班）",
+      "type": "shell",
+      "command": "cmd /c deploy\\windows\\start-ace-step.bat",
+      "options": {"cwd": "${workspaceFolder}"},
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "deploy: GPT-SoVITS 拉起（TTS 唯一常驻，原生 GPU）",
+      "type": "shell",
+      "command": "cmd /c deploy\\windows\\start-gpt-sovits.bat",
+      "options": {"cwd": "${workspaceFolder}"},
+      "isBackground": true,
+      "problemMatcher": []
     }
   ]
 }

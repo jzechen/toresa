@@ -123,17 +123,37 @@ const maxCaptionVideoB64 = 40 << 20
 // MaxCaptionAudioRaw）：初筛规则层的载荷上限守卫用。
 const MaxCaptionVideoRaw = maxCaptionVideoB64 / 4 * 3
 
+// maxCaptionImageB64 图像型多模态请求（caption，#66）的 base64 载荷上限：
+// 云端 vl 模型（DashScope qwen-vl 系模型卡）要求内嵌图片 base64 < 10MB；
+// Openverse 采集图（~1024px JPEG，百 KB 级）覆盖有余。超限在客户端即报错，
+// 不让含糊的 provider 4xx 出现在异步任务里。
+const maxCaptionImageB64 = 10 << 20
+
+// MaxCaptionImageRaw 上述 base64 上限对应的原始图片字节上限（语义同
+// MaxCaptionAudioRaw）：调用方在编码前用原始尺寸预判。
+const MaxCaptionImageRaw = maxCaptionImageB64 / 4 * 3
+
 // VideoPayloadTooLarge 报告原始视频字节编码为 base64 后是否超过 provider
 // 的视频载荷上限（不实际编码，按 4/3 膨胀估算）。
 func VideoPayloadTooLarge(data []byte) bool {
 	return base64.StdEncoding.EncodedLen(len(data)) >= maxCaptionVideoB64
 }
 
-// CaptionRequest 特征描述请求。图像型（ImageURL）、音频型（AudioData）与
-// 视频型（VideoData，#74）三选一，都给或都不给是调用方错误。
+// CaptionRequest 特征描述请求。图像型（ImageData 优先，ImageURL 为外部 URL
+// 直传的兼容形态）、音频型（AudioData）与视频型（VideoData，#74）三选一，
+// 都给或都不给是调用方错误。
 type CaptionRequest struct {
-	// ImageURL 源素材原图 URL（源站 CDN）
+	// ImageURL 源素材原图 URL（源站 CDN）。Openverse/Flickr 类 CDN 以
+	// chunked 响应（无 Content-Length）居多，云端多模态模型按 URL 回源拉取
+	// 会拒收（DashScope 400 "Missing Content-Length of multimodal url"，
+	// #66 真机验收实测）——生产路径应传 ImageData 字节内嵌，URL 形态保留给
+	// 可直传的外部场景与既有调用方。
 	ImageURL string
+	// ImageData 源素材原图字节（#66：图像 caption 与音频/视频同构，不依赖
+	// 外部 URL 可达性，随 image_url 以 data URI 内嵌下发）
+	ImageData []byte
+	// ImageFormat 图像容器格式（jpg/png/webp…，随 data URI 的 MIME 下发）
+	ImageFormat string
 	// AudioData 音频源素材字节（#80：音频不依赖外部 URL，按 storage_key
 	// 从 MinIO 取流后随请求下发）
 	AudioData []byte
@@ -345,22 +365,35 @@ func (c *Client) Caption(ctx context.Context, req *CaptionRequest) (string, erro
 }
 
 // captionContent 按 CaptionRequest 的媒体形态构造多模态内容块：
-// 图像型 text + image_url，音频型 text + input_audio，视频型（#74）text +
+// 图像型 text + image_url（ImageData 字节 data URI 内嵌优先，#66——Openverse
+// 类源站 CDN 多为 chunked 无 Content-Length，云端模型按 URL 回源会被拒收；
+// ImageURL 为兼容形态），音频型 text + input_audio，视频型（#74）text +
 // video_url（data URI 内嵌 base64——视频源不依赖外部 URL 可达性，与音频
 // input_audio 同一取舍）；三者互斥。
-// 注：video_url 的 data URI 形态以 DashScope qwen-vl 系模型卡为准核对
+// 注：image_url/video_url 的 data URI 形态以 DashScope qwen-vl 系模型卡为准核对
 // （CODING_STANDARDS 规则 8，docs/integrations/comfyui-adapter.md 真机核对项）。
 func (c *Client) captionContent(req *CaptionRequest) ([]openai.ChatCompletionContentPartUnionParam, error) {
 	hasVideo := len(req.VideoData) > 0
 	hasAudio := len(req.AudioData) > 0
-	hasImage := req.ImageURL != ""
+	hasImage := req.ImageURL != "" || len(req.ImageData) > 0
 	switch {
 	case hasVideo && (hasAudio || hasImage), hasAudio && hasImage:
-		return nil, fmt.Errorf("caption request accepts either ImageURL, AudioData or VideoData, not both")
+		return nil, fmt.Errorf("caption request accepts either ImageData/ImageURL, AudioData or VideoData, not both")
 	case hasImage:
+		imageURL := req.ImageURL
+		if len(req.ImageData) > 0 {
+			part, err := imageContentPart(req.ImageData, req.ImageFormat)
+			if err != nil {
+				return nil, err
+			}
+			return []openai.ChatCompletionContentPartUnionParam{
+				openai.TextContentPart(req.Prompt),
+				part,
+			}, nil
+		}
 		return []openai.ChatCompletionContentPartUnionParam{
 			openai.TextContentPart(req.Prompt),
-			openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{URL: req.ImageURL}),
+			openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{URL: imageURL}),
 		}, nil
 	case hasAudio:
 		audio, err := audioContentPart(req.AudioData, req.AudioFormat)
@@ -426,6 +459,32 @@ func videoContentPart(data []byte, format string) (openai.ChatCompletionContentP
 		"type": "video_url",
 		"video_url": map[string]string{
 			"url": "data:video/" + mime + ";base64," + b64,
+		},
+	})
+	return part, nil
+}
+
+// imageContentPart 构造 image_url 内容块（#66）：url 字段为 data URI 内嵌
+// base64（与 video_url 同构，云端 vl 模型不依赖源站可达性——Openverse/
+// Flickr 类 CDN chunked 无 Content-Length，URL 回源会被拒收），容器格式进
+// MIME 段；缺省 jpeg。载荷上限 maxCaptionImageB64 对 caption 与初筛快照
+// 评分同样适用；超限在客户端即报错，不让含糊的 provider 4xx 出现在异步任务里。
+func imageContentPart(data []byte, format string) (openai.ChatCompletionContentPartUnionParam, error) {
+	b64 := base64.StdEncoding.EncodeToString(data)
+	if len(b64) >= maxCaptionImageB64 {
+		return openai.ChatCompletionContentPartUnionParam{}, fmt.Errorf("image payload exceeds provider limit (base64 %d bytes, limit %d)",
+			len(b64), maxCaptionImageB64)
+	}
+	mime := format
+	if mime == "" || mime == "bin" {
+		mime = "jpeg"
+	}
+	part := openai.ChatCompletionContentPartUnionParam{OfText: &openai.ChatCompletionContentPartTextParam{}}
+	part.OfText.SetExtraFields(map[string]any{
+		"text": param.Omit,
+		"type": "image_url",
+		"image_url": map[string]string{
+			"url": "data:image/" + mime + ";base64," + b64,
 		},
 	})
 	return part, nil

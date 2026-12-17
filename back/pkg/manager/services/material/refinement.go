@@ -702,7 +702,7 @@ func (h *Handler) runAttempt(
 		}
 		// 流程事件（#117）：特征描述开始（取流失败在 caption 之前，归尝试失败）
 		h.emitCaptionStarted(ctx, task, sourceID, attempt)
-		captionReq, err := h.captionRequest(sm, audioData, audioFormat, videoData, videoFormat, legs.generateProfile.Adapter)
+		captionReq, err := h.captionRequest(ctx, sm, audioData, audioFormat, videoData, videoFormat, legs.generateProfile.Adapter)
 		if err != nil {
 			return fmt.Errorf("build caption request: %w", err)
 		}
@@ -1043,13 +1043,16 @@ func (h *Handler) sourceVideo(ctx context.Context, sm *mdb.SourceMaterial) (data
 	return data, sourceContainerFormat(sm), nil
 }
 
-// captionRequest 按源素材媒体类型构造 caption 请求（#80/#74）：图像型传源站
-// URL，音频型以已取流的源音频字节（sourceAudio）随 input_audio 下发，视频型
-// 以已取流的源视频字节（sourceVideo）随 video_url data URI 下发。
+// captionRequest 按源素材媒体类型构造 caption 请求（#80/#74/#66）：图像型
+// 以 sourceImage 取流的源图字节随 image_url data URI 内嵌下发（云端模型按
+// URL 回源拉取会被 chunked 无 Content-Length 的源站 CDN 拒收，#66 真机实测；
+// sourceImage 带 Flickr 友好 UA 与 20MiB 限界），音频型以已取流的源音频字节
+// （sourceAudio）随 input_audio 下发，视频型以已取流的源视频字节（sourceVideo）
+// 随 video_url data URI 下发。
 // 音频任务的 prompt 指令随生成端走：t2a 用描述指令（#80），语音克隆
 // （gpt-sovits）用逐字转写指令（#83，转写文本即克隆输出内容与查重参照）；
 // 视频任务用视频描述指令（#74，t2v/i2v 同款）。
-func (h *Handler) captionRequest(sm *mdb.SourceMaterial, audioData []byte, audioFormat string, videoData []byte, videoFormat string, generateAdapter string) (*generation.CaptionRequest, error) {
+func (h *Handler) captionRequest(ctx context.Context, sm *mdb.SourceMaterial, audioData []byte, audioFormat string, videoData []byte, videoFormat string, generateAdapter string) (*generation.CaptionRequest, error) {
 	switch sm.MediaType {
 	case mdb.MediaTypeVideo:
 		return &generation.CaptionRequest{
@@ -1068,9 +1071,14 @@ func (h *Handler) captionRequest(sm *mdb.SourceMaterial, audioData []byte, audio
 			Prompt:      prompt,
 		}, nil
 	default:
+		imageData, err := h.sourceImage(ctx, sm)
+		if err != nil {
+			return nil, fmt.Errorf("load source image for caption: %w", err)
+		}
 		return &generation.CaptionRequest{
-			ImageURL: sm.SourceURL,
-			Prompt:   captionPrompt,
+			ImageData:   imageData,
+			ImageFormat: sm.Filetype,
+			Prompt:      captionPrompt,
 		}, nil
 	}
 }

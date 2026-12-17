@@ -179,7 +179,7 @@ func newFakeOpenverse(t *testing.T) *fakeOpenverse {
 				"id":                  id,
 				"title":               "title of " + id,
 				"foreign_landing_url": "https://www.flickr.com/photos/example/" + id,
-				"url":                 "https://live.staticflickr.com/" + id + ".jpg",
+				"url":                 f.server.URL + "/image-files/" + id + ".jpg",
 				"thumbnail":           "https://api.openverse.org/v1/images/" + id + "/thumb/",
 				"creator":             "creator-" + id,
 				"creator_url":         "https://www.flickr.com/photos/creator",
@@ -271,6 +271,14 @@ func newFakeOpenverse(t *testing.T) *fakeOpenverse {
 		}
 		w.Header().Set("Content-Type", "audio/mpeg")
 		_, _ = w.Write([]byte("fake-mp3-bytes-of-" + name))
+	})
+
+	// 图像文件本体（源站 CDN 替身，#66）：图像 caption 已改为取流内嵌
+	// （sourceImage 真实拉取源站 URL），假源站必须能服务图像字节
+	mux.HandleFunc("/image-files/", func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/image-files/")
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write([]byte("fake-jpeg-bytes-of-" + name))
 	})
 
 	// OAuth2 client credentials 换 token：仅接受 application/x-www-form-urlencoded
@@ -840,14 +848,15 @@ func TestRefinementFlow(t *testing.T) {
 	require.Equal(t, "vlm-caption", terminal["captionProfile"])
 	require.Equal(t, "image-gen", terminal["generateProfile"])
 
-	// Caption 请求应携带源素材原图 URL（视觉理解输入）
+	// Caption 请求应携带源素材原图字节（data URI 内嵌，#66：不依赖源站
+	// URL 可达性——chunked 无 Content-Length 的 CDN 会被云端模型拒收）
 	captions := fakeGen.captions()
 	require.Len(t, captions, 2)
 	for _, cap := range captions {
 		msgs := cap["messages"].([]interface{})
 		content := msgs[0].(map[string]interface{})["content"].([]interface{})
 		imageURL := content[1].(map[string]interface{})["image_url"].(map[string]interface{})["url"]
-		require.Contains(t, imageURL, "live.staticflickr.com", "caption input should be the source image URL")
+		require.Contains(t, imageURL, "data:image/jpeg;base64,", "caption input should embed the source image bytes")
 	}
 
 	// 每条源素材：状态待审、Caption 持久化可查询
