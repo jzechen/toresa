@@ -154,8 +154,11 @@ func TestCaption(t *testing.T) {
 	require.Equal(t, []string{"Bearer sk-test"}, fake.authorizations())
 }
 
-// TestCaptionAudio 音频型 caption（#80）：音频字节以 input_audio 内容块
-// （裸 base64 + format 容器标记）随 chat/completions 下发，不携带 image_url。
+// TestCaptionAudio 音频型 caption（#80，#66 真机核对修正）：音频字节以
+// input_audio 内容块（data URI 内嵌 base64 + format 容器标记）随
+// chat/completions 下发，不携带 image_url。DashScope omni 真机拒收裸
+// base64（400 "The provided URL does not appear to be valid"），data URI
+// 才被接受。
 func TestCaptionAudio(t *testing.T) {
 	fake := newFakeOpenAI(t)
 	client := generation.NewClient(fake.profile())
@@ -183,7 +186,7 @@ func TestCaptionAudio(t *testing.T) {
 	audioPart := content[1].(map[string]interface{})
 	require.Equal(t, "input_audio", audioPart["type"])
 	inputAudio := audioPart["input_audio"].(map[string]interface{})
-	require.Equal(t, base64.StdEncoding.EncodeToString(audio), inputAudio["data"], "裸 base64，无 data URI 前缀")
+	require.Equal(t, "data:audio/wav;base64,"+base64.StdEncoding.EncodeToString(audio), inputAudio["data"], "data URI 内嵌（#66 真机核对形态）")
 	require.Equal(t, "wav", inputAudio["format"])
 }
 

@@ -334,7 +334,8 @@ func TestAudioScreeningScoreRejectsLowScore(t *testing.T) {
 		require.Equal(t, 3.5, v["score"], "评分持久化供终审对照")
 	}
 
-	// 评分请求形状：text（音频评分指令）+ input_audio（裸 base64 + 格式）
+	// 评分请求形状：text（音频评分指令）+ input_audio（data URI 内嵌 base64 + 格式，
+	// #66 真机核对：DashScope omni 拒收裸 base64）
 	reqs := score.requests()
 	require.Len(t, reqs, 4)
 	first := reqs[0]["messages"].([]interface{})[0].(map[string]interface{})["content"].([]interface{})
@@ -342,7 +343,7 @@ func TestAudioScreeningScoreRejectsLowScore(t *testing.T) {
 	require.Contains(t, first[0].(map[string]interface{})["text"], "音频")
 	block := first[1].(map[string]interface{})["input_audio"].(map[string]interface{})
 	require.Equal(t, "wav", block["format"])
-	require.Equal(t, base64.StdEncoding.EncodeToString(variant), block["data"], "裸 base64，无 data URI 前缀")
+	require.Equal(t, "data:audio/wav;base64,"+base64.StdEncoding.EncodeToString(variant), block["data"], "data URI 内嵌（#66 真机核对形态）")
 }
 
 // TestAudioScreeningDedupAmongVariants 判重层·变体间（#84 验收一）：

@@ -177,7 +177,8 @@ func TestScoreAudioOpenAICompatible(t *testing.T) {
 	require.NoError(t, err)
 	require.InDelta(t, 7.2, rsp.Score, 1e-9)
 
-	// 内容块形状：text（音频评分指令）+ input_audio（裸 base64 + format）
+	// 内容块形状：text（音频评分指令）+ input_audio（data URI 内嵌 base64 + format，
+	// #66 真机核对：DashScope omni 拒收裸 base64）
 	require.Len(t, gotContent, 2)
 	text := gotContent[0].(map[string]interface{})
 	require.Contains(t, text["text"], "音频")
@@ -185,7 +186,7 @@ func TestScoreAudioOpenAICompatible(t *testing.T) {
 	require.Equal(t, "input_audio", audio["type"])
 	block := audio["input_audio"].(map[string]interface{})
 	require.Equal(t, "wav", block["format"])
-	require.Equal(t, base64.StdEncoding.EncodeToString(fakeAudioPCM), block["data"], "裸 base64，无 data URI 前缀")
+	require.Equal(t, "data:audio/wav;base64,"+base64.StdEncoding.EncodeToString(fakeAudioPCM), block["data"], "data URI 内嵌（#66 真机核对形态）")
 }
 
 // TestScoreAudioPayloadTooLarge 音频载荷超 provider 10MB 上限时客户端即报错，

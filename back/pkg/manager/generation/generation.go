@@ -418,21 +418,25 @@ func (c *Client) captionContent(req *CaptionRequest) ([]openai.ChatCompletionCon
 	}
 }
 
-// audioContentPart 构造 input_audio 内容块（OpenAI 兼容多模态消息形态）：
-// data 字段为裸 base64 字符串（不带 data: 前缀），容器格式在单独的 format
-// 字段（SDK 对空 format 按 omitzero 省略，与手写版一致）。载荷上限
-// maxCaptionAudioB64 对 caption 与评分（#84）同样适用——超限在客户端即报错，
-// 不让含糊的 provider 4xx 出现在异步任务里。
-// 注：OpenAI 规范为裸 base64；DashScope compatible-mode 对 input_audio 的
-// 实际接受形态在真机联调（#66）时核对。
+// audioContentPart 构造 input_audio 内容块：data 字段为 data URI 内嵌
+// base64（"data:audio/<fmt>;base64,…"），容器格式同时在单独的 format 字段。
+// 真机核对结论（#66，DashScope qwen3.8-omni-flash）：裸 base64（OpenAI
+// 规范形态）被拒——400 "The provided URL does not appear to be valid"；
+// data URI 形态才被接受。载荷上限 maxCaptionAudioB64 对 caption 与评分
+// （#84）同样适用——超限在客户端即报错，不让含糊的 provider 4xx 出现在
+// 异步任务里。
 func audioContentPart(data []byte, format string) (openai.ChatCompletionContentPartUnionParam, error) {
 	b64 := base64.StdEncoding.EncodeToString(data)
 	if len(b64) >= maxCaptionAudioB64 {
 		return openai.ChatCompletionContentPartUnionParam{}, fmt.Errorf("audio payload exceeds provider limit (base64 %d bytes, limit %d)",
 			len(b64), maxCaptionAudioB64)
 	}
+	mime := format
+	if mime == "" {
+		mime = "mp3"
+	}
 	return openai.InputAudioContentPart(openai.ChatCompletionContentPartInputAudioInputAudioParam{
-		Data:   b64,
+		Data:   "data:audio/" + mime + ";base64," + b64,
 		Format: format,
 	}), nil
 }
